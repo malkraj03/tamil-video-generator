@@ -1,0 +1,23 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <title>Instagram Auth Callback</title>
+    <style>
+      body { font-family: Arial, sans-serif; margin: 40px; line-height: 1.5; }
+      code, textarea { width: 100%; display: block; margin-top: 12px; }
+      textarea { height: 180px; }
+      .ok { color: green; font-weight: bold; }
+    </style>
+  </head>
+  <body>
+    <h1>Instagram Auth Callback</h1>
+    <p class="ok">If you see <code>?code=...</code> in the URL, authentication worked.</p>
+    <p>Copy the full URL from the browser address bar and send it back.</p>
+    <p>Current URL:</p>
+    <textarea id="url" readonly></textarea>
+    <script>
+      document.getElementById('url').value = window.location.href;
+    </script>
+  </body>
+</html>
