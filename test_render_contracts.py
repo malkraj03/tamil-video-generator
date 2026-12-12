@@ -2,6 +2,7 @@
 
 import json
 import base64
+import subprocess
 from io import BytesIO
 import tempfile
 import unittest
@@ -19,6 +20,39 @@ from natural_speech import GeminiNarrator, delivery_style, select_narration_prof
 
 
 class RenderContracts(unittest.TestCase):
+    def test_streamed_render_keeps_caption_timing_across_shots_and_matching_audio(self):
+        from PIL import Image
+        from video_engine import VideoEngine
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "footage.mp4"
+            subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=320x180:r=25",
+                            "-t", "0.4", "-c:v", "libx264", str(source)], check=True)
+            with (root / "check_combined.mp3").open("wb") as f:
+                Sine(220).to_audio_segment(duration=2000).export(f, format="mp3")
+            engine = VideoEngine()
+            engine.w, engine.h, engine.fps = 320, 180, 25
+            sa = SentenceAudio("test", root / "unused", 2, 0, "Hook",
+                               "one two three four five six seven eight nine ten eleven twelve", 0,
+                               shot_weights=((0, 1), (1, 1)))
+            def overlay(page, theme):
+                img = Image.new("RGBA", (320, 180))
+                img.paste("red" if page.sentence.startswith("one") else "blue", (0, 0, 32, 32))
+                return img
+            with patch("video_engine.TEMP_DIR", root), patch("video_engine.AUDIO_DIR", root), \
+                    patch("video_engine.VIDEO_DIR", root), patch.object(engine, "_make_subtitle_overlay", side_effect=overlay), \
+                    patch("video_engine.dialogue_mix", side_effect=lambda voice, *_: voice):
+                out = engine.compose([sa], [], [], "check", "check", [source, source])
+            streams = json.loads(subprocess.check_output(["ffprobe", "-v", "error", "-show_streams",
+                "-of", "json", str(out)]))["streams"]
+            self.assertEqual([s["codec_name"] for s in streams], ["h264", "aac"])
+            for stream in streams:
+                self.assertAlmostEqual(float(stream["duration"]), 4, delta=.05)
+            for t, dominant in (("0.5", 0), ("1.2", 0), ("1.8", 2)):
+                pixel = subprocess.check_output(["ffmpeg", "-v", "error", "-ss", t, "-i", str(out),
+                    "-frames:v", "1", "-vf", "crop=2:2:8:8", "-pix_fmt", "rgb24", "-f", "rawvideo", "-"])
+                self.assertGreater(pixel[dominant], 200)
+
     def test_incomplete_revision_is_withheld_before_render(self):
         from gemini_engine import GeminiEngine
         engine = GeminiEngine.__new__(GeminiEngine)

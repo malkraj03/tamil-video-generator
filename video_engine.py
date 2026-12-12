@@ -12,30 +12,21 @@ Produces a professional-looking video with:
 """
 
 import logging
-import math
 import os
 import random
-import struct
 import subprocess
-import wave
-from datetime import datetime
+import tempfile
+from dataclasses import replace
 from pathlib import Path
-from typing import List, Optional, Tuple
+from typing import List, Optional
 
-import numpy as np
-from moviepy.editor import (
-    AudioFileClip, CompositeAudioClip, CompositeVideoClip,
-    ImageClip, VideoFileClip, concatenate_videoclips,
-)
+from moviepy.editor import CompositeVideoClip, ImageClip, VideoFileClip
 from moviepy.video.fx import all as vfx
 from PIL import Image, ImageDraw, ImageEnhance, ImageFont
-from pydub import AudioSegment
-from pydub.effects import compress_dynamic_range, normalize
-from pydub.generators import Sine
 
+from caption_engine import caption_pages
 from config import (
-    AUDIO_DIR, FONT_PATHS, STOCK_VIDEO_DIR, TEMP_DIR, THUMBNAIL_DIR,
-    VIDEO_DIR, VIDEO_FPS, VIDEO_HEIGHT, VIDEO_WIDTH, STOCK_VIDEO_MAX_CLIP_SECS,
+    AUDIO_DIR, FONT_PATHS, TEMP_DIR, VIDEO_DIR,
     CHANNEL_NAME, CHANNEL_HANDLE, LONG_OUTRO_SECONDS, DELIVERY_VIDEO_PARAMS,
 )
 from tts_engine import SentenceAudio
@@ -105,8 +96,6 @@ def _infer_music_mood(text: str) -> str:
 
 def _generate_ambient_music(duration_s: float, out_path: Path, mood: str = "cinematic"):
     sr = 22050
-    samples = int(sr * duration_s)
-    t = np.linspace(0, duration_s, samples, dtype=np.float32, endpoint=False)
     profiles = {
         "cinematic": {"tones": [(65, 0.12), (98, 0.09), (147, 0.07), (220, 0.04)], "mod": 0.045, "shimmer": 330, "shimmer_amp": 0.018, "beat": 0.0, "beat_amp": 0.0},
         "mystery": {"tones": [(55, 0.14), (82, 0.10), (123, 0.07), (165, 0.05)], "mod": 0.032, "shimmer": 247, "shimmer_amp": 0.014, "beat": 0.0, "beat_amp": 0.0},
@@ -115,39 +104,23 @@ def _generate_ambient_music(duration_s: float, out_path: Path, mood: str = "cine
         "tension": {"tones": [(60, 0.12), (90, 0.09), (135, 0.07), (180, 0.05)], "mod": 0.065, "shimmer": 360, "shimmer_amp": 0.012, "beat": 0.18, "beat_amp": 0.012},
     }
     profile = profiles.get(mood, profiles["cinematic"])
-    left = np.zeros(samples, dtype=np.float32)
-    right = np.zeros(samples, dtype=np.float32)
-    for freq, amp in profile["tones"]:
-        left += amp * np.sin(2 * np.pi * freq * t)
-        right += amp * np.sin(2 * np.pi * (freq * 1.01) * t + np.pi / 7)
-    shimmer_l = profile["shimmer_amp"] * np.sin(2 * np.pi * profile["shimmer"] * t)
-    shimmer_r = profile["shimmer_amp"] * np.sin(2 * np.pi * (profile["shimmer"] * 0.985) * t + np.pi / 5)
-    mod = 0.72 + 0.28 * np.sin(2 * np.pi * profile["mod"] * t)
-    left = (left + shimmer_l) * mod
-    right = (right + shimmer_r) * mod
-    if profile["beat"] > 0:
-        beat = np.maximum(0, np.sin(2 * np.pi * profile["beat"] * t)) ** 2
-        left += beat * profile["beat_amp"]
-        right += beat * profile["beat_amp"] * 0.9
-    fade = min(int(sr * 3), samples // 2)
-    left[:fade] *= np.linspace(0, 1, fade)
-    right[:fade] *= np.linspace(0, 1, fade)
-    left[-fade:] *= np.linspace(1, 0, fade)
-    right[-fade:] *= np.linspace(1, 0, fade)
-    stereo = np.stack([left, right], axis=1)
-    stereo = np.clip(stereo, -1, 1)
-    pcm = (stereo * 32767).astype(np.int16)
-    wav_path = out_path.with_suffix(".wav")
-    with wave.open(str(wav_path), "w") as wf:
-        wf.setnchannels(2)
-        wf.setsampwidth(2)
-        wf.setframerate(sr)
-        wf.writeframes(pcm.tobytes())
-    seg = AudioSegment.from_wav(str(wav_path))
-    seg = compress_dynamic_range(seg, threshold=-28.0, ratio=2.0, attack=12, release=160)
-    seg = normalize(seg, headroom=4.0)
-    seg.export(str(out_path), format="mp3", bitrate="192k")
-    wav_path.unlink(missing_ok=True)
+    channels = []
+    for right in (False, True):
+        tones = [(amp, freq * (1.01 if right else 1), "PI/7" if right else "0")
+                 for freq, amp in profile["tones"]]
+        tones.append((profile["shimmer_amp"], profile["shimmer"] * (.985 if right else 1),
+                      "PI/5" if right else "0"))
+        chord = "+".join(f"{amp}*sin(2*PI*{freq}*t+{phase})" for amp, freq, phase in tones)
+        expr = f"({chord})*(0.72+0.28*sin(2*PI*{profile['mod']}*t))"
+        if profile["beat"]:
+            expr += f"+{profile['beat_amp']*(.9 if right else 1)}*max(0,sin(2*PI*{profile['beat']}*t))^2"
+        channels.append(expr)
+    fade = min(3, duration_s / 2)
+    subprocess.run(["ffmpeg", "-nostdin", "-y", "-v", "error", "-f", "lavfi", "-i",
+                    f"aevalsrc='{'|'.join(channels)}':s={sr}:d={duration_s}", "-af",
+                    f"acompressor=threshold=0.04:ratio=2:attack=12:release=160,afade=in:d={fade},"
+                    f"afade=out:st={duration_s-fade}:d={fade}", "-b:a", "192k", str(out_path)],
+                   check=True, timeout=240)
     logger.info(f"Generated ambient music: {duration_s:.0f}s ({mood})")
 
 
@@ -228,64 +201,67 @@ class VideoEngine:
                for sa in sentence_audios for idx, _ in sa.visual_shots):
             raise ValueError("Every narrated shot requires motion footage")
 
-        # 1. Build per-sentence video clips
-        clips = []
-
-        # Scene clips
-        for sa in sentence_audios:
-            dur = sa.clip_duration_s
-            from caption_engine import caption_clip
-            shots = [
-                self._video_sentence_clip(self._scene_video(idx, scene_videos),
-                                          sa, theme, shot_dur, with_captions=False)
-                for idx, shot_dur in sa.visual_shots
-            ]
-            moving = concatenate_videoclips(shots, method="compose")
-            subtitles = caption_clip(sa, lambda page: self._make_subtitle_overlay(page, theme))
-            clip = CompositeVideoClip([moving, subtitles], size=(self.w, self.h)).set_duration(dur)
-            clips.append(clip)
-
-        # Outro card
-        outro_img = self._make_outro(theme)
-        outro_clip = self._img_clip(outro_img, LONG_OUTRO_SECONDS, fade=True)
-        clips.append(outro_clip)
-
-        # 2. Concatenate
-        video = concatenate_videoclips(clips, method="compose")
-
-        # 3. Audio: narration + background music
         narration_path = AUDIO_DIR / f"{run_id}_combined.mp3"
-        total_dur = video.duration
-        mix = dialogue_mix(narration_path, total_dur, _infer_music_mood(title), run_id)
-        narration_audio = AudioFileClip(str(mix))
-        final_audio = CompositeAudioClip([narration_audio])
-        video = video.set_audio(final_audio.set_duration(total_dur))
-
-        # 4. Render
         out_path = VIDEO_DIR / f"tamil_video_{run_id}.mp4"
-        logger.info(f"Rendering video: {total_dur:.0f}s -> {out_path}")
-        video.write_videofile(
-            str(out_path),
-            fps=self.fps,
-            codec="libx264",
-            audio_codec="aac",
-            audio_bitrate="192k",
-            audio_fps=48000,
-            ffmpeg_params=DELIVERY_VIDEO_PARAMS,
-            verbose=False,
-            logger=None,
-            threads=2,
-            preset="medium",
-        )
+        with tempfile.TemporaryDirectory(dir=TEMP_DIR) as work:
+            root = Path(work)
+            def encode(args):
+                subprocess.run(["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
+                                "-filter_threads", "1", "-filter_complex_threads", "1", *args],
+                               cwd=root, check=True, timeout=900)
 
-        # Cleanup
-        video.close()
-        narration_audio.close()
-        for c in clips:
-            c.close()
-        self._cleanup()
-        if mix != narration_path:
-            mix.unlink(missing_ok=True)
+            segments = []
+            cursor = 0.0
+            # Round absolute timeline boundaries, not individual durations:
+            # otherwise fractional frames drift away from narration and SRT.
+            for chapter, sa in enumerate(sentence_audios):
+                pages = []
+                end = cursor
+                for i, (text, duration) in enumerate(caption_pages(sa)):
+                    start = round(end * self.fps)
+                    end += duration
+                    name = f"page-{chapter}-{i}.png"
+                    self._make_subtitle_overlay(replace(sa, sentence=text), theme).save(root / name)
+                    pages.append((start, round(end * self.fps), name))
+                for idx, duration in sa.visual_shots:
+                    first = round(cursor * self.fps)
+                    cursor += duration
+                    last = round(cursor * self.fps)
+                    if last <= first:
+                        continue
+                    listing = []
+                    for begin, finish, name in pages:
+                        frames = min(last, finish) - max(first, begin)
+                        if frames > 0:
+                            listing.extend([f"file '{name}'", f"option framerate {self.fps}",
+                                            f"duration {frames / self.fps:.9f}"])
+                    (root / "captions.txt").write_text("\n".join(listing) + "\n")
+                    target = f"shot-{len(segments)}.mp4"
+                    logger.info("Rendering %s: %d frames", target, last - first)
+                    filters = (f"[0:v]fps={self.fps},scale={self.w}:{self.h}:force_original_aspect_ratio=increase,"
+                               f"crop={self.w}:{self.h},setsar=1,eq=brightness=-0.04[bg];[bg][1:v]overlay")
+                    encode(["-stream_loop", "-1", "-threads", "2", "-i", str(Path(scene_videos[idx]).resolve()),
+                            "-f", "concat", "-safe", "0", "-i", "captions.txt", "-filter_complex", filters,
+                            "-an", "-frames:v", str(last - first), "-c:v", "libx264", "-threads", "2",
+                            *DELIVERY_VIDEO_PARAMS, target])
+                    segments.append(target)
+            self._make_outro(theme).save(root / "outro.png")
+            encode(["-loop", "1", "-framerate", str(self.fps), "-i", "outro.png", "-t", str(LONG_OUTRO_SECONDS),
+                    "-vf", f"fade=in:d=0.5,fade=out:st={LONG_OUTRO_SECONDS-.5}:d=0.5,setsar=1",
+                    "-c:v", "libx264", "-threads", "2", *DELIVERY_VIDEO_PARAMS, "outro.mp4"])
+            segments.append("outro.mp4")
+            (root / "segments.txt").write_text("".join(f"file '{s}'\n" for s in segments))
+            total = round(cursor * self.fps) / self.fps + LONG_OUTRO_SECONDS
+            mix = dialogue_mix(narration_path, total, _infer_music_mood(title), run_id)
+            try:
+                encode(["-f", "concat", "-safe", "1", "-i", "segments.txt", "-i", str(mix.resolve()),
+                        "-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy", "-af", "apad", "-t", str(total),
+                        "-c:a", "aac", "-ar", "48000", "-ac", "2", "-b:a", "192k",
+                        "-movflags", "+faststart", "final.mp4"])
+                (root / "final.mp4").replace(out_path)
+            finally:
+                if mix != narration_path:
+                    mix.unlink(missing_ok=True)
         from quality_control import master_video_audio
         master_video_audio(out_path)
 
