@@ -72,8 +72,8 @@ CHANNEL_NAME = os.getenv("CHANNEL_NAME", "Tamil Facts & History")
 CHANNEL_HANDLE = os.getenv("CHANNEL_HANDLE", "@TamilFactsHistory")
 
 # ── Automation schedule ──────────────────────────────────────
-# Default: 4:00 PM IST = 10:30 UTC, once daily.
-AUTOMATION_TIME_IST = os.getenv("AUTOMATION_TIME_IST", "16:00")
+# Default: 5:30 PM IST = 12:00 UTC, once daily.
+AUTOMATION_TIME_IST = os.getenv("AUTOMATION_TIME_IST", "17:30")
 AUTOMATION_TIMEZONE = os.getenv("AUTOMATION_TIMEZONE", "Asia/Kolkata")
 
 # ── Instagram / Reels automation ─────────────────────────────
