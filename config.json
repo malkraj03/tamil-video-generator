@@ -8,7 +8,7 @@
   "video_duration_min": 5,
   "video_duration_max": 10,
   "schedule_times": [
-    "17:30"
+    "18:15"
   ],
   "timezone": "Asia/Kolkata",
   "log_level": "INFO",

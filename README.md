@@ -1,6 +1,6 @@
 # Tamil Video Generator
 
-The production GitHub Actions workflow starts **daily at 17:30 Asia/Kolkata**,
+The production GitHub Actions workflow starts **daily at 18:15 Asia/Kolkata**,
 renders a 5–10 minute YouTube video and a shared vertical master for YouTube
 Shorts and Instagram Reels, then uploads after QC. This is a generation start
 time, not a guaranteed public release time. Pushing code runs a names-only

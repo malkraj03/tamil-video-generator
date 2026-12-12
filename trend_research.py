@@ -14,7 +14,9 @@ Public API:
 import json
 import logging
 import re
-import random
+import xml.etree.ElementTree as ET
+from datetime import datetime, timedelta, timezone
+from email.utils import parsedate_to_datetime
 from typing import List
 
 import requests
@@ -23,6 +25,29 @@ logger = logging.getLogger(__name__)
 
 _SUGGEST_URL = "https://suggestqueries.google.com/complete/search"
 _HEADERS = {"User-Agent": "Mozilla/5.0 (compatible; TamilVideoGenerator/1.0)"}
+
+
+def fresh_india_searches():
+    """Return timely topic leads, not news sources or evidence of a claim."""
+    try:
+        response = requests.get("https://trends.google.com/trending/rss",
+                                params={"geo": "IN"}, headers=_HEADERS, timeout=6)
+        response.raise_for_status()
+        items = ET.fromstring(response.content).findall("./channel/item")
+    except (requests.RequestException, ET.ParseError):
+        logger.warning("India trends feed unavailable; using category suggestions")
+        return []
+    now = datetime.now(timezone.utc)
+    leads = []
+    for item in items:
+        title = " ".join(item.findtext("title", "").split())
+        try:
+            age = now - parsedate_to_datetime(item.findtext("pubDate", ""))
+        except (ValueError, TypeError, OverflowError):
+            continue
+        if timedelta(0) <= age <= timedelta(days=2) and 1 < len(title) <= 100 and title not in leads:
+            leads.append(title)
+    return leads[:12]
 
 # Seed keywords per content category to probe for search demand.
 # Mixed English + Tamil romanisation so we capture both audiences.

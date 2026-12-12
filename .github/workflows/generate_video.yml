@@ -4,7 +4,7 @@ on:
     branches: [main]
     paths: ['**.py', 'requirements.txt', 'animation/**', '.github/workflows/generate_video.yml']
   schedule:
-    - cron: '0 12 * * *' # Start at 17:30 IST; publishing follows rendering.
+    - cron: '45 12 * * *' # Start at 18:15 IST; publishing follows rendering.
   workflow_dispatch:
     inputs:
       dry_run:
