@@ -308,6 +308,25 @@ class RenderContracts(unittest.TestCase):
         self.assertTrue(all(len(p.split()) <= 9 for p, _ in pages))
         self.assertAlmostEqual(sum(d for _, d in pages), 9.5)
 
+    def test_caption_pages_hold_complete_thought(self):
+        audio = SentenceAudio("spoken", Path("unused"), 5, 0, "Hook",
+                              "Turn it over. Now read the handwriting.", 0)
+        self.assertEqual([page for page, _ in caption_pages(audio, 6)],
+                         ["Turn it over.", "Now read the handwriting."])
+
+    def test_corrupt_caption_cache_is_repaired(self):
+        engine = SimpleNamespace(client=None, model_name="fixture", fallback_models=[])
+        audio = SentenceAudio("Hello", Path("unused"), 1, 0, "Hook")
+        with tempfile.TemporaryDirectory() as directory, patch("caption_engine._generate_with_retry",
+                return_value='[{"id":0,"text":"Hello!"}]') as translate:
+            cache = Path(directory)
+            translate_captions([audio], engine, cache)
+            next(cache.glob("*.json")).write_text("[")
+            translate_captions([audio], engine, cache)
+            translate_captions([audio], engine, cache)
+            self.assertEqual(translate.call_count, 2)
+            self.assertEqual(audio.subtitle, "Hello!")
+
     def test_failed_tts_does_not_silently_delete_dialogue(self):
         with tempfile.TemporaryDirectory() as directory:
             engine = TTSEngine(output_dir=Path(directory), provider="edge")

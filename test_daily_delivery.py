@@ -1,5 +1,7 @@
 """No-network tests of the same delivery path CI uses."""
 import json
+import os
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -52,6 +54,19 @@ class DailyDeliveryTests(unittest.TestCase):
                     self.send()
             ig.assert_called_once()
 
+    def test_staging_failure_uses_direct_ingestion_once(self):
+        from unittest.mock import Mock
+        storage = Mock()
+        storage.client.return_value.upload_file.side_effect = OSError("offline")
+        with patch.dict(os.environ, {"REEL_STAGING_BUCKET": "private", "REEL_STAGING_ENDPOINT": ""}), \
+                patch.dict("sys.modules", {"boto3": storage}), \
+                patch.object(delivery, "InstagramUploader") as client:
+            mark = Mock()
+            path = self.path.parent / "vertical.mp4"
+            delivery.send_reel(path, "Test", mark)
+            client.return_value.upload_reel.assert_called_once_with(str(path), "Test", video_url=None,
+                                                                  before_publish=mark)
+
     def test_tts_fallback_stays_on_the_selected_voice(self):
         narrator = GeminiNarrator.__new__(GeminiNarrator)
         narrator.model, narrator.voice = "primary", "Sulafat"
@@ -60,3 +75,29 @@ class DailyDeliveryTests(unittest.TestCase):
             narrator.synthesize("test", Path("unused"), "Story")
             self.assertEqual(call.call_count, 2)
             self.assertEqual((narrator.model, narrator.voice), ("companion", "Sulafat"))
+
+    def test_long_exception_still_prepares_valid_vertical(self):
+        with patch.object(delivery, "run_pipeline", side_effect=TimeoutError), \
+                patch.object(delivery, "story", return_value=self.plan["vertical"]):
+            delivery.prepare("2026-12-12", {"premiere_sent": True}, "1920x1080")
+        plan = delivery.read(delivery.BUNDLE / "plan.json")
+        self.assertEqual(plan["vertical"], self.plan["vertical"])
+        self.assertNotIn("long", plan)
+        self.assertTrue(plan["errors"])
+
+    def test_watchdog_repairs_only_inactivity(self):
+        root = self.path.parent
+        fake = root / "gh"
+        fake.write_text('#!/bin/sh\ncase "$*" in *PUT*) echo active > "$STATE";; *) cat "$STATE";; esac\n')
+        fake.chmod(0o755)
+        env = {**os.environ, "PATH": f"{root}:{os.environ['PATH']}", "STATE": str(root / "status")}
+        for initial, mode, expected in [
+                ("active", "--repair", "active"),
+                ("disabled_manually", "--repair", "disabled_manually"),
+                ("disabled_inactivity", "--check", "disabled_inactivity"),
+                ("disabled_inactivity", "--repair", "active")]:
+            (root / "status").write_text(initial)
+            proc = subprocess.run(["bash", str(delivery.ROOT / "scripts/check-schedule.sh"),
+                                   "test/repo", mode, "generate_video.yml"], env=env, capture_output=True)
+            self.assertEqual((root / "status").read_text().strip(), expected)
+            self.assertEqual(proc.returncode, int(expected != "active"))

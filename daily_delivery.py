@@ -79,8 +79,8 @@ def prepare(day, journal, resolution):
     BUNDLE.mkdir(exist_ok=True)
     plan = {"day": day, "errors": []}
     manifest = {}
-    yt = run_pipeline(skip_upload=True, resolution=resolution)
     try:
+        yt = run_pipeline(skip_upload=True, resolution=resolution)
         if not yt.get("success"):
             raise ValueError("Long render failed")
         manifest = read(Path(yt["manifest_path"]))
@@ -97,7 +97,7 @@ def prepare(day, journal, resolution):
         return pack(manifest["short_path"], "vertical", manifest["title"], manifest["description"])
 
     choices = [story, facts] if journal.get("last_vertical") != "story" else [facts, story]
-    if not journal.get("premiere_sent"):
+    if not journal.get("premiere_sent") and os.getenv("DISABLE_3D_PREMIERE") != "true":
         choices.insert(0, premiere)
     for render in choices:
         try:
@@ -120,15 +120,19 @@ def send_reel(path, caption, remember):
         raise ValueError("Instagram credentials missing")
     url = None
     if os.getenv("REEL_STAGING_BUCKET"):
-        import boto3
         endpoint = os.getenv("REEL_STAGING_ENDPOINT") or None
         if endpoint and not endpoint.startswith("https://"):
             raise ValueError("Instagram staging endpoint must use HTTPS")
-        storage = boto3.client("s3", endpoint_url=endpoint)
-        bucket, key = os.environ["REEL_STAGING_BUCKET"], f"reels/{_fingerprint(path)}.mp4"
-        storage.upload_file(str(path), bucket, key, ExtraArgs={"ContentType": "video/mp4"})
-        url = storage.generate_presigned_url("get_object", Params={"Bucket": bucket, "Key": key},
-                                             ExpiresIn=3600)
+        try:
+            import boto3
+            storage = boto3.client("s3", endpoint_url=endpoint)
+            bucket, key = os.environ["REEL_STAGING_BUCKET"], f"reels/{_fingerprint(path)}.mp4"
+            storage.upload_file(str(path), bucket, key, ExtraArgs={"ContentType": "video/mp4"})
+            url = storage.generate_presigned_url("get_object", Params={"Bucket": bucket, "Key": key},
+                                                 ExpiresIn=3600)
+        except Exception as exc:
+            # No Meta container exists yet, so switching transport cannot double-post.
+            LOG.warning("Private staging failed (%s); trying direct ingestion", type(exc).__name__)
     # Creating or ingesting a container does not post anything; record the
     # uncertain boundary immediately BEFORE media_publish, not before ingestion.
     return client.upload_reel(str(path), caption, video_url=url, before_publish=remember)

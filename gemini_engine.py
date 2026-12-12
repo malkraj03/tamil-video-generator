@@ -238,7 +238,8 @@ Key points to cover:
 Mark each section exactly as shown:
 
 [SECTION: Hook]
-First 10-15 seconds — a specific surprising question with an honest promise of a payoff.
+First 10-15 seconds — start mid-action with one detail the first moving shot can show.
+Ask a question the viewer can actually answer by the end. No greeting or invitation to keep watching.
 Example style: "2000 வருடங்களுக்கு முன்னாடி, உலகத்துல மிகப்பெரிய நகரங்களுல ஒன்னு தமிழ்நாட்டுல இருந்தது... இது நம்ம எல்லாருக்கும் தெரிஞ்ச கதை இல்ல..."
 
 [SECTION: Introduction]
@@ -257,7 +258,8 @@ Example style: "2000 வருடங்களுக்கு முன்னா�
 ~60 seconds — evidence, limitations, and a surprising detail. Explain uncertainty honestly.
 
 [SECTION: Conclusion]
-~20 seconds — deliver the opening payoff, then one specific question for comments.
+~20 seconds — return to the opening image and explain what we can now see differently;
+then ask one specific question for comments.
 
 ═══ STYLE GUIDELINES ═══
 

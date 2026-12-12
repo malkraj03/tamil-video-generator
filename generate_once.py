@@ -126,12 +126,12 @@ def run_pipeline(skip_upload: bool = False, resolution: str = "1920x1080",
 
         sentence_audios = tts.generate_scene_audio(scenes, run_id)
         combined_audio = tts.combine_audio(sentence_audios, run_id)
-        duration = sum(sa.clip_duration_s for sa in sentence_audios) + 10
+        duration = sum(sa.clip_duration_s for sa in sentence_audios) + config.LONG_OUTRO_SECONDS
         if not config.VIDEO_MIN_DURATION_SECS <= duration <= config.VIDEO_MAX_DURATION_SECS:
             raise ValueError(f"Finished narration would produce {duration:.1f}s; revise script to 300–600s")
         from caption_engine import translate_captions, write_srt
         translate_captions(sentence_audios, gemini, cache_dir=config.TEMP_DIR / "caption_cache")
-        write_srt(sentence_audios, config.VIDEO_DIR / f"tamil_video_{run_id}.en.srt", offset=5)
+        write_srt(sentence_audios, config.VIDEO_DIR / f"tamil_video_{run_id}.en.srt")
         total_audio_dur = sum(sa.duration_s for sa in sentence_audios)
         logger.info(f"Total narration: {total_audio_dur:.1f}s ({total_audio_dur/60:.1f} min)")
 

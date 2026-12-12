@@ -66,13 +66,18 @@ jobs:
           python-version: '3.12'
           cache: pip
       - uses: actions/setup-node@v4
+        continue-on-error: true # Only the optional 3D template needs Node.
         with:
           node-version: '22'
       - name: Install rendering dependencies
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y ffmpeg fonts-noto-core fonts-noto-extra
-          pip install -r requirements.txt
+          sudo apt-get -o Acquire::Retries=3 update -qq
+          sudo apt-get -o Acquire::Retries=3 install -y ffmpeg fonts-noto-core fonts-noto-extra
+          pip install --retries 3 -r requirements.txt
+      - name: Install optional 3D renderer
+        id: animation
+        continue-on-error: true
+        run: |
           npm ci --prefix animation
           animation/node_modules/.bin/playwright install --with-deps chromium
 
@@ -160,6 +165,7 @@ jobs:
       - name: Generate and validate narrated releases
         if: steps.plan.outputs.mode == 'new'
         env:
+          DISABLE_3D_PREMIERE: ${{ steps.animation.outcome != 'success' }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           PEXELS_API_KEY: ${{ secrets.PEXELS_API_KEY }}
           PIXABAY_API_KEY: ${{ secrets.PIXABAY_API_KEY }}

@@ -26,10 +26,10 @@ from PIL import Image, ImageDraw, ImageEnhance, ImageFilter, ImageFont
 import pydub
 
 from config import (
-    AUDIO_DIR, CHANNEL_HANDLE, TEMP_DIR, VIDEO_DIR, VIDEO_FPS,
+    DELIVERY_VIDEO_PARAMS, CHANNEL_HANDLE, TEMP_DIR, VIDEO_DIR, VIDEO_FPS,
 )
 from tts_engine import SentenceAudio, TTSEngine, set_audio_timeline
-from video_engine import _find_font, _wrap, _draw_centered, _THEMES, _generate_ambient_music, _infer_music_mood
+from video_engine import _find_font, _wrap, _draw_centered, _THEMES, dialogue_mix, _infer_music_mood
 
 logger = logging.getLogger(__name__)
 
@@ -250,27 +250,25 @@ def generate_short(
     video = concatenate_videoclips(clips, method="compose")
 
     # Audio: concatenate the selected sentence audios with small gaps
-    narration = AudioFileClip(str(audio_path))
-    music_path = AUDIO_DIR / f"{run_id}_short_music.mp3"
-    _generate_ambient_music(video.duration, music_path, mood=_infer_music_mood(title))
-    music = AudioFileClip(str(music_path)).volumex(0.07)
-    video = video.set_audio(CompositeAudioClip([music.set_duration(video.duration), narration]).set_duration(video.duration))
+    mix = dialogue_mix(audio_path, video.duration, _infer_music_mood(title), f"{run_id}_short")
+    narration = AudioFileClip(str(mix))
+    video = video.set_audio(CompositeAudioClip([narration]).set_duration(video.duration))
 
     out_path = VIDEO_DIR / f"short_{run_id}.mp4"
     logger.info(f"Rendering Short: {total:.0f}s -> {out_path}")
     video.write_videofile(
         str(out_path), fps=VIDEO_FPS, codec="libx264", audio_codec="aac",
-        bitrate="8000k", audio_bitrate="192k", audio_fps=48000,
-        ffmpeg_params=["-pix_fmt", "yuv420p", "-movflags", "+faststart"],
+        audio_bitrate="192k", audio_fps=48000,
+        ffmpeg_params=DELIVERY_VIDEO_PARAMS,
         verbose=False, logger=None, threads=2, preset="medium",
     )
     video.close()
     narration.close()
-    music.close()
     for c in clips:
         c.close()
     audio_path.unlink(missing_ok=True)
-    music_path.unlink(missing_ok=True)
+    if mix != audio_path:
+        mix.unlink(missing_ok=True)
     from quality_control import master_video_audio
     master_video_audio(out_path)
 

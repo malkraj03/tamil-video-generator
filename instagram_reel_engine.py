@@ -17,9 +17,9 @@ from typing import Dict, List, Optional
 
 from moviepy.editor import AudioFileClip, CompositeAudioClip, concatenate_videoclips
 
-from config import AUDIO_DIR, INSTAGRAM_REEL_MAX_SECS, INSTAGRAM_REEL_MIN_SECS, VIDEO_DIR, TEMP_DIR
+from config import DELIVERY_VIDEO_PARAMS, INSTAGRAM_REEL_MAX_SECS, INSTAGRAM_REEL_MIN_SECS, VIDEO_DIR, TEMP_DIR
 from shorts_engine import SHORT_HEIGHT, SHORT_WIDTH, _THEMES, _vertical_narration_clip
-from video_engine import _generate_ambient_music, _infer_music_mood
+from video_engine import dialogue_mix, _infer_music_mood
 from tts_engine import TTSEngine
 from visual_engine import fetch_scene_images, fetch_scene_videos, require_motion_coverage
 from caption_engine import translate_captions, write_srt
@@ -95,12 +95,10 @@ def render_instagram_reel(episode: Dict, run_id: str) -> Optional[Path]:
         clips.append(_vertical_narration_clip(scene_videos, sa, theme, SHORT_WIDTH, SHORT_HEIGHT))
 
     video = concatenate_videoclips(clips, method="compose")
-    narration = AudioFileClip(str(combined_audio))
-    music_path = AUDIO_DIR / f"{run_id}_ig_music.mp3"
     mood_text = f"{episode.get('theme', '')} {episode.get('part_title', '')}"
-    _generate_ambient_music(video.duration, music_path, mood=_infer_music_mood(mood_text))
-    music = AudioFileClip(str(music_path)).volumex(0.07)
-    video = video.set_audio(CompositeAudioClip([music.set_duration(video.duration), narration]).set_duration(video.duration))
+    mix = dialogue_mix(combined_audio, video.duration, _infer_music_mood(mood_text), run_id)
+    narration = AudioFileClip(str(mix))
+    video = video.set_audio(CompositeAudioClip([narration]).set_duration(video.duration))
 
     out_path = VIDEO_DIR / f"instagram_reel_{run_id}.mp4"
     logger.info(f"Rendering Instagram reel: {total:.0f}s -> {out_path}")
@@ -111,8 +109,7 @@ def render_instagram_reel(episode: Dict, run_id: str) -> Optional[Path]:
         audio_codec="aac",
         audio_bitrate="192k",
         audio_fps=48000,
-        bitrate="8000k",
-        ffmpeg_params=["-pix_fmt", "yuv420p", "-movflags", "+faststart"],
+        ffmpeg_params=DELIVERY_VIDEO_PARAMS,
         verbose=False,
         logger=None,
         threads=2,
@@ -120,11 +117,11 @@ def render_instagram_reel(episode: Dict, run_id: str) -> Optional[Path]:
     )
     video.close()
     narration.close()
-    music.close()
     for c in clips:
         c.close()
     tts.cleanup(run_id)
-    music_path.unlink(missing_ok=True)
+    if mix != combined_audio:
+        mix.unlink(missing_ok=True)
     from quality_control import master_video_audio
     master_video_audio(out_path)
 

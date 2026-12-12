@@ -6,6 +6,26 @@ Shorts and Instagram Reels, then uploads after QC. This is a generation start
 time, not a guaranteed public release time. Pushing code runs a names-only
 credential check, **not** a public upload. Manual dispatch defaults to dry-run.
 
+**60-day inactivity protection:** GitHub can disable scheduled workflows in
+public repos after 60 days without repository activity. A separate **Publishing
+schedule health** job runs every Monday at 03:17 UTC. After 35 days without a
+default-branch commit, it records the latest scheduled delivery status in
+`.github/schedule-health.txt` and pushes that one file, without rendering or
+publishing. Allow `GITHUB_TOKEN` to write contents and ensure branch rules allow
+the health commit. A failed push fails the health job visibly. The job can also
+re-enable the publishing workflow when its state is `disabled_inactivity`;
+it never overrides a manual disable.
+
+If **both** schedules are already disabled, no in-repo cron can revive them.
+Use the GitHub Actions UI to re-enable the health workflow, or run this from
+an independent weekly cron on an always-on machine with `gh` authenticated
+for this repo (Actions read/write; no media credentials needed):
+```bash
+bash scripts/check-schedule.sh malkraj03/tamil-video-generator --repair
+```
+Use `--check` for a read-only check. Repair only enables future triggers; it
+doesn't replay missed publications. [GitHub's inactivity rule](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/disable-and-enable-workflows).
+
 **Production setup:** enable Actions, allow the workflow to write its
 `automation-state` branch, and configure these repository secrets:
 `GEMINI_API_KEY`, either `PIXABAY_API_KEY` or `PEXELS_API_KEY`,

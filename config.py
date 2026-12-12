@@ -97,6 +97,10 @@ VIDEO_WIDTH = 1920
 VIDEO_HEIGHT = 1080
 VIDEO_FPS = 30
 VIDEO_TARGET_DURATION_MINS = 7
+LONG_OUTRO_SECONDS = 2
+# Spend more bits on moving detail than on simple title cards.
+DELIVERY_VIDEO_PARAMS = ["-crf", "18", "-maxrate", "12M", "-bufsize", "24M",
+                         "-pix_fmt", "yuv420p", "-movflags", "+faststart"]
 VIDEO_MIN_DURATION_SECS = 300
 VIDEO_MAX_DURATION_SECS = 600
 # Publishing requires moving footage for every narrated shot.

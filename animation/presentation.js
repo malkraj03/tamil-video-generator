@@ -42,7 +42,7 @@ export function installTimeline(board, renderFrame) {
     const words=beat.english.split(/\s+/),pages=[];
     for(let i=0;i<words.length;i+=7)pages.push(words.slice(i,i+7).join(' '));
     const page=Math.min(pages.length-1,Math.floor(local*words.length/7));
-    document.querySelector('#caption').textContent=pages[Math.max(0,page)];
+    document.querySelector('#caption').textContent=beat.caption_cues?.find(c=>t<c.end)?.text ?? pages[Math.max(0,page)];
     document.querySelector('#progress span').style.transform=`scaleX(${p})`;
     document.querySelector('#seek').value=p*1000;
     document.querySelector('#clock').textContent=`${Math.floor(t)} / ${Math.ceil(board.duration)}s`;

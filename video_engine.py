@@ -16,6 +16,7 @@ import math
 import os
 import random
 import struct
+import subprocess
 import wave
 from datetime import datetime
 from pathlib import Path
@@ -35,7 +36,7 @@ from pydub.generators import Sine
 from config import (
     AUDIO_DIR, FONT_PATHS, STOCK_VIDEO_DIR, TEMP_DIR, THUMBNAIL_DIR,
     VIDEO_DIR, VIDEO_FPS, VIDEO_HEIGHT, VIDEO_WIDTH, STOCK_VIDEO_MAX_CLIP_SECS,
-    CHANNEL_NAME, CHANNEL_HANDLE,
+    CHANNEL_NAME, CHANNEL_HANDLE, LONG_OUTRO_SECONDS, DELIVERY_VIDEO_PARAMS,
 )
 from tts_engine import SentenceAudio
 
@@ -152,6 +153,28 @@ def _generate_ambient_music(duration_s: float, out_path: Path, mood: str = "cine
 
 # ── color themes ─────────────────────────────────────────────
 
+def dialogue_mix(narration, duration, mood, run_id):
+    """Return a dialogue-led stereo mix, or the original voice if scoring fails."""
+    bed = TEMP_DIR / f"{run_id}_bed.mp3"
+    mix = TEMP_DIR / f"{run_id}_dialogue.m4a"
+    try:
+        _generate_ambient_music(duration, bed, mood=mood)
+        subprocess.run([
+            "ffmpeg", "-nostdin", "-y", "-v", "error", "-i", str(narration), "-i", str(bed),
+            "-filter_complex",
+            "[0:a]asplit[voice][key];[key]apad[keypad];[1:a]volume=0.09[bed];"
+            "[bed][keypad]sidechaincompress=threshold=0.035:ratio=4:attack=18:release=300[duck];"
+            "[voice][duck]amix=inputs=2:duration=longest:normalize=0[mix]",
+            "-map", "[mix]", "-t", str(duration), "-ar", "48000", "-ac", "2",
+            "-c:a", "aac", "-b:a", "192k", str(mix),
+        ], check=True, timeout=300)
+        return mix
+    except Exception as exc:
+        logger.warning("Score unavailable (%s); preserving original narration", type(exc).__name__)
+        return narration
+    finally:
+        bed.unlink(missing_ok=True)
+
 _THEMES = [
     {"title": (255, 215, 0), "text": (255, 255, 255), "sub_bg": (0, 0, 0, 180), "accent": (100, 149, 237)},
     {"title": (50, 255, 150), "text": (220, 255, 240), "sub_bg": (0, 0, 0, 180), "accent": (0, 200, 150)},
@@ -208,11 +231,6 @@ class VideoEngine:
         # 1. Build per-sentence video clips
         clips = []
 
-        # Intro card
-        intro_img = self._make_intro(title, theme)
-        intro_clip = self._img_clip(intro_img, 5.0, fade=True)
-        clips.append(intro_clip)
-
         # Scene clips
         for sa in sentence_audios:
             dur = sa.clip_duration_s
@@ -229,7 +247,7 @@ class VideoEngine:
 
         # Outro card
         outro_img = self._make_outro(theme)
-        outro_clip = self._img_clip(outro_img, 5.0, fade=True)
+        outro_clip = self._img_clip(outro_img, LONG_OUTRO_SECONDS, fade=True)
         clips.append(outro_clip)
 
         # 2. Concatenate
@@ -238,22 +256,9 @@ class VideoEngine:
         # 3. Audio: narration + background music
         narration_path = AUDIO_DIR / f"{run_id}_combined.mp3"
         total_dur = video.duration
-        music_path = AUDIO_DIR / f"{run_id}_music.mp3"
-        _generate_ambient_music(total_dur, music_path, mood=_infer_music_mood(title))
-
-        narration_audio = AudioFileClip(str(narration_path))
-        music_audio = AudioFileClip(str(music_path)).volumex(0.075)
-
-        # Pad narration with silence for intro
-        from moviepy.audio.AudioClip import AudioClip
-        intro_silence = AudioClip(lambda t: [0], duration=5.0, fps=44100)
-        intro_silence = intro_silence.set_duration(5.0)
-
-        # Compose: silence for intro, then narration, music runs full length
-        final_audio = CompositeAudioClip([
-            music_audio.set_duration(total_dur),
-            narration_audio.set_start(5.0),
-        ])
+        mix = dialogue_mix(narration_path, total_dur, _infer_music_mood(title), run_id)
+        narration_audio = AudioFileClip(str(mix))
+        final_audio = CompositeAudioClip([narration_audio])
         video = video.set_audio(final_audio.set_duration(total_dur))
 
         # 4. Render
@@ -266,8 +271,7 @@ class VideoEngine:
             audio_codec="aac",
             audio_bitrate="192k",
             audio_fps=48000,
-            bitrate="8000k",
-            ffmpeg_params=["-pix_fmt", "yuv420p", "-movflags", "+faststart"],
+            ffmpeg_params=DELIVERY_VIDEO_PARAMS,
             verbose=False,
             logger=None,
             threads=2,
@@ -277,11 +281,11 @@ class VideoEngine:
         # Cleanup
         video.close()
         narration_audio.close()
-        music_audio.close()
         for c in clips:
             c.close()
         self._cleanup()
-        music_path.unlink(missing_ok=True)
+        if mix != narration_path:
+            mix.unlink(missing_ok=True)
         from quality_control import master_video_audio
         master_video_audio(out_path)
 

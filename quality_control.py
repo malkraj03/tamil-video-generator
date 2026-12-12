@@ -14,7 +14,7 @@ from typing import List, Tuple
 
 from pydub import AudioSegment
 
-from config import QC_MAX_FILE_SIZE_MB, QC_MIN_FILE_SIZE_MB, VIDEO_MIN_DURATION_SECS, VIDEO_MAX_DURATION_SECS
+from config import LONG_OUTRO_SECONDS, QC_MAX_FILE_SIZE_MB, QC_MIN_FILE_SIZE_MB, VIDEO_MIN_DURATION_SECS, VIDEO_MAX_DURATION_SECS
 
 logger = logging.getLogger(__name__)
 
@@ -117,9 +117,9 @@ def run_qc(
     else:
         try:
             dur = len(AudioSegment.from_file(str(audio_path))) / 1000.0
-            if dur + 10 < VIDEO_MIN_DURATION_SECS or dur + 10 > VIDEO_MAX_DURATION_SECS:
+            if not VIDEO_MIN_DURATION_SECS <= dur + LONG_OUTRO_SECONDS <= VIDEO_MAX_DURATION_SECS:
                 issues.append(
-                    f"Narration plus intro/outro outside duration target ({dur + 10:.0f}s)"
+                    f"Narration plus outro outside duration target ({dur + LONG_OUTRO_SECONDS:.0f}s)"
                 )
         except Exception as e:
             issues.append(f"Cannot read audio: {e}")
