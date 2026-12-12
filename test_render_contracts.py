@@ -19,6 +19,15 @@ from natural_speech import GeminiNarrator, delivery_style, select_narration_prof
 
 
 class RenderContracts(unittest.TestCase):
+    def test_incomplete_revision_is_withheld_before_render(self):
+        from gemini_engine import GeminiEngine
+        engine = GeminiEngine.__new__(GeminiEngine)
+        engine.client, engine.model_name, engine.fallback_models = None, "test", []
+        with patch("gemini_engine._generate_with_retry", return_value="[SECTION: Hook]\nHello!") as generate:
+            with self.assertRaisesRegex(ValueError, "withheld after revision"):
+                engine.generate_script({"topic": "Tamil science"})
+            self.assertEqual(generate.call_count, 2)
+
     def test_publishing_receipt_prevents_duplicate_or_uncertain_uploads(self):
         from publish_prepared import _publish_once
         from unittest.mock import Mock

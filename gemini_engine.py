@@ -24,6 +24,27 @@ from config import (
 logger = logging.getLogger(__name__)
 
 
+def _script_issues(script):
+    """Cheap editorial checks before footage or speech quota is spent."""
+    parts = re.split(r"\[SECTION:\s*([^\]]+)\]", script)
+    headers = [p.strip().casefold() for p in parts[1::2]]
+    bodies = [p.strip() for p in parts[2::2]]
+    issues = []
+    if headers != ["hook", "introduction", "background", "main content part 1",
+                   "main content part 2", "deep dive", "conclusion"] or not all(bodies):
+        issues.append("restore all seven labelled sections in order, including a complete ending")
+    spoken = " ".join(bodies)
+    if not 650 <= len(spoken.split()) <= 950:
+        issues.append("bring the spoken text to 700-850 words without padding")
+    if not re.search(r"[\u0b80-\u0bff]", spoken) or not re.search(r"[A-Za-z]{2,}", spoken):
+        issues.append("use conversational Tamil with natural English phrases")
+    passages = [" ".join(p.casefold().split()) for body in bodies
+                for p in re.split(r"[.!?\n]+", body) if len(p.split()) >= 10]
+    if len(set(passages)) < len(passages):
+        issues.append("replace repeated passages with distinct examples or evidence")
+    return issues
+
+
 def _clean_json(text: str) -> str:
     """Strip markdown fences and leading 'json' tag from Gemini output."""
     text = text.strip()
@@ -290,11 +311,14 @@ Return ONLY the script text with [SECTION: ...] markers. No other formatting or 
         word_count = len(script.split())
         logger.info(f"Script generated: {len(script)} chars, ~{word_count} words")
 
-        # If script is too short, request an extension
-        if not 650 <= word_count <= 950:
-            logger.warning(f"Script outside word budget ({word_count}); requesting one revision")
+        issues = _script_issues(script)
+        if issues:
+            logger.warning("Script requires an editorial revision: %s", "; ".join(issues))
             ext_prompt = f"""Revise this Tamil-English host script to 700-850 spoken words
 for a 5-10 minute video. Preserve the facts, natural code-switching and complete ending.
+Editorial fixes: {'; '.join(issues)}.
+Use these exact sections: Hook, Introduction, Background, Main Content Part 1,
+Main Content Part 2, Deep Dive, Conclusion. Answer the hook in the ending.
 
 Current script ({word_count} words):
 {script}
@@ -303,7 +327,9 @@ Keep the same [SECTION: ...] markers. Cut repetition if long, add a concrete
 example if short. Return the COMPLETE revised script."""
             script2 = _generate_with_retry(self.client, self.model_name, ext_prompt, fallback_models=self.fallback_models)
             script = script2.strip()
-            logger.info(f"Extended script: {len(script)} chars, ~{len(script.split())} words")
+            remaining = _script_issues(script)
+            if remaining:
+                raise ValueError("Script withheld after revision: " + "; ".join(remaining))
 
         return script
 
