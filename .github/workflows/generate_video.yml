@@ -270,5 +270,7 @@ jobs:
         env:
           ALERT_GMAIL_ADDRESS: ${{ secrets.ALERT_GMAIL_ADDRESS }}
           ALERT_GMAIL_APP_PASSWORD: ${{ secrets.ALERT_GMAIL_APP_PASSWORD }}
+          ALERT_RESEND_API_KEY: ${{ secrets.ALERT_RESEND_API_KEY }}
+          ALERT_RESEND_FROM: ${{ vars.ALERT_RESEND_FROM }}
           FAILED_STAGE: ${{ needs.deliver.outputs.failed_stage }}
         run: python3 scripts/email_failure.py

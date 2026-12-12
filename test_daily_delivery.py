@@ -114,6 +114,28 @@ class DailyDeliveryTests(unittest.TestCase):
                 notify(env)
             smtp.assert_not_called()
 
+    def test_https_alert_never_uses_smtp_or_replays_uncertain_send(self):
+        import json
+        from scripts.email_failure import notify
+        env = dict(ALERT_GMAIL_ADDRESS="alerts@example.invalid", ALERT_RESEND_API_KEY="fixture",
+                   ALERT_RESEND_FROM="sender@example.invalid", GITHUB_REPOSITORY="test/repo",
+                   GITHUB_RUN_ID="12", GITHUB_RUN_ATTEMPT="2", GITHUB_SERVER_URL="https://github.com")
+        with patch("scripts.email_failure.http.client.HTTPSConnection") as factory, \
+                patch("smtplib.SMTP_SSL") as smtp:
+            conn = factory.return_value
+            conn.getresponse.return_value.status = 200
+            notify(env)
+            _, path, payload, headers = conn.request.call_args.args
+            self.assertEqual(path, "/emails")
+            self.assertEqual(json.loads(payload)["to"], ["alerts@example.invalid"])
+            self.assertNotIn("fixture", payload)
+            self.assertEqual(headers["Idempotency-Key"], "alert-test-repo-12-2")
+            conn.getresponse.side_effect = TimeoutError()
+            with self.assertRaisesRegex(SystemExit, "not resending"):
+                notify(env)
+            self.assertEqual(conn.request.call_count, 2)
+            smtp.assert_not_called()
+
     def test_search_promotes_only_existing_topic_tags(self):
         from discovery import search_ranked_keywords
         keywords = ["SideB", "CassetteTape", "தமிழ்கதை"]

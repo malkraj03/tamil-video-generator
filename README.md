@@ -19,6 +19,14 @@ disconnected before submission. It never sends credentials in clear text or
 replays a message whose acceptance is uncertain.
 This monitors runs that start; it cannot alert from an Actions-wide outage.
 
+If Gmail disconnects during authentication on both ports, you can avoid SMTP.
+In Resend authorize a sender and create a sending-only API key. Add the key
+as the repository **secret** `ALERT_RESEND_API_KEY` and the authorized sender
+address as the Actions **variable** `ALERT_RESEND_FROM`. Keep
+`ALERT_GMAIL_ADDRESS` as the recipient. When the API key is present, the job
+uses HTTPS instead of Gmail login and never falls back to a second send. This
+route does not require a Gmail App Password.
+
 **60-day inactivity protection:** GitHub can disable scheduled workflows in
 public repos after 60 days without repository activity. A separate **Publishing
 schedule health** job runs every Monday at 03:17 UTC. After 35 days without a

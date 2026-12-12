@@ -1,4 +1,6 @@
-"""Notify a Gmail inbox from itself; never include raw platform errors or tokens."""
+"""Send one failure alert over the configured transport; never log credentials."""
+import http.client
+import json
 import os
 import smtplib
 import ssl
@@ -9,8 +11,9 @@ from email.message import EmailMessage
 def notify(env):
     address = env.get("ALERT_GMAIL_ADDRESS", "").strip()
     password = env.get("ALERT_GMAIL_APP_PASSWORD", "").replace(" ", "")
-    if not address or not password:
-        raise SystemExit("Missing ALERT_GMAIL_ADDRESS or ALERT_GMAIL_APP_PASSWORD repository secret")
+    api_key = env.get("ALERT_RESEND_API_KEY", "").strip()
+    if not address or not (password or api_key):
+        raise SystemExit("Configure ALERT_GMAIL_ADDRESS and a Gmail App Password or HTTPS mail key")
     repo, run, attempt = env["GITHUB_REPOSITORY"], env["GITHUB_RUN_ID"], env["GITHUB_RUN_ATTEMPT"]
     message = EmailMessage()
     message["From"] = message["To"] = address
@@ -22,6 +25,25 @@ def notify(env):
         "Some destinations may already be live. Check delivery receipts before retrying; "
         "do not manually repost a video with a confirmed platform ID."
     )
+    if api_key:
+        sender = env.get("ALERT_RESEND_FROM", "").strip()
+        if not sender:
+            raise SystemExit("Set ALERT_RESEND_FROM to an authorized Resend sender")
+        connection = http.client.HTTPSConnection("api.resend.com", timeout=20)
+        try:
+            connection.request("POST", "/emails", json.dumps({
+                "from": sender, "to": [address], "subject": str(message["Subject"]),
+                "text": message.get_content(),
+            }), {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json",
+                 "User-Agent": "daily-delivery-alert/1", "Idempotency-Key": f"alert-{repo.replace('/', '-')}-{run}-{attempt}"})
+            status = connection.getresponse().status
+            if not 200 <= status < 300:
+                raise SystemExit(f"HTTPS email rejected (HTTP {status}); check API key and sender authorization")
+        except (OSError, http.client.HTTPException) as exc:
+            raise SystemExit(f"HTTPS email acceptance not confirmed ({type(exc).__name__}); not resending") from None
+        finally:
+            connection.close()
+        return
     tls = ssl.create_default_context()
     for port in (465, 587):
         client = None
