@@ -23,7 +23,7 @@ except Exception:
 # ── Load .env if present (local dev convenience) ──────────────
 # In CI/CD the environment is populated by the runner, so this is a no-op.
 _env_file = PROJECT_ROOT / ".env"
-if _env_file.exists():
+if os.getenv("GITHUB_ACTIONS") != "true" and _env_file.exists():
     try:
         with open(_env_file) as _f:
             for _line in _f:

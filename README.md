@@ -6,6 +6,20 @@ Shorts and Instagram Reels, then uploads after QC. This is a generation start
 time, not a guaranteed public release time. Pushing code runs a names-only
 credential check, **not** a public upload. Manual dispatch defaults to dry-run.
 
+**Production needs no local machine.** Your computer can be switched off.
+Stop `cloudflared` and the local HTTP server if you used them only for this
+project. The scheduled path uses GitHub-hosted runners, repository secrets,
+encrypted state, Actions artifacts and provider APIs. Browser OAuth and `.env`
+are local development conveniences, not production fallbacks.
+
+At **03:15 IST** a second schedule checks for an interrupted release. It does
+not start a new episode when no work is outstanding. A generation checkpoint
+lets it retry even when neither render finished; after upload has started it
+restores the frozen bundle and only repairs missing formats. Neither schedule
+can override an exhausted provider quota, revoked credential, unavailable
+runner, expired required artifact or ambiguous upload receipt. Such cases
+remain visible rather than silently publishing incomplete or duplicate work.
+
 **Failure emails:** Set repository secrets `ALERT_GMAIL_ADDRESS` (your
 monitoring Gmail inbox) and `ALERT_GMAIL_APP_PASSWORD` (a Google App Password
 for that same account, not your normal password). Enable Google 2-Step

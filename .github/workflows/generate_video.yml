@@ -5,6 +5,7 @@ on:
     paths: ['**.py', 'requirements.txt', 'animation/**', '.github/workflows/generate_video.yml']
   schedule:
     - cron: '45 12 * * *' # Start at 18:15 IST; publishing follows rendering.
+    - cron: '45 21 * * *' # 03:15 IST: resume pending deliveries only.
   workflow_dispatch:
     inputs:
       dry_run:
@@ -47,12 +48,13 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 240
     outputs:
-      failed_stage: ${{ steps.repair.outcome == 'failure' && 'Long-form generation repair' || steps.prepare.outcome == 'failure' && 'Generation or quality checks' || steps.publish.outcome == 'failure' && 'Platform delivery (check individual receipts)' || 'Runner setup, recovery, or artifact handling' }}
+      failed_stage: ${{ steps.repair.outcome == 'failure' && 'Missing media repair' || steps.prepare.outcome == 'failure' && 'Generation or quality checks' || steps.publish.outcome == 'failure' && 'Platform delivery (check individual receipts)' || 'Runner setup, recovery, or artifact handling' }}
     permissions:
       contents: write # Encrypted recoverable journal on automation-state
       actions: read
     env:
       DRY_RUN: ${{ inputs.dry_run || false }}
+      RECOVERY_ONLY: ${{ github.event_name == 'schedule' && github.event.schedule == '45 21 * * *' }}
       DELIVERY_ARTIFACT: delivery-${{ github.run_id }}-${{ github.run_attempt }}
       TTS_PROVIDER: gemini
       GEMINI_TTS_MODEL: ${{ vars.GEMINI_TTS_MODEL || 'gemini-3.8-flash-tts' }}
@@ -134,11 +136,13 @@ jobs:
           pending = journal.get("pending")
           today = datetime.now(ZoneInfo("Asia/Kolkata")).date().isoformat()
           mode = "resume" if pending else "done" if journal.get("completed_day") == today else "new"
+          if os.environ["RECOVERY_ONLY"] == "true" and not (pending or journal.get("preparing")):
+              mode = "done"
           if os.environ["DRY_RUN"] == "true":
               mode = "new"
               if path.exists():
                   # Dry runs use a local-only journal, never the durable cursor.
-                  path.write_text(json.dumps({k:v for k,v in journal.items() if k not in ("pending","completed_day")}))
+                  path.write_text(json.dumps({k:v for k,v in journal.items() if k not in ("pending","preparing","completed_day")}))
           with open(os.environ["GITHUB_OUTPUT"], "a") as f:
               print("mode="+mode, file=f)
               if mode == "resume":
@@ -175,15 +179,18 @@ jobs:
           YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
           STATE_ENCRYPTION_KEY: ${{ secrets.STATE_ENCRYPTION_KEY }}
         run: python daily_delivery.py prepare
-      - name: Restore missing long-form without regenerating the Short
+      - name: Restore missing media without replacing confirmed uploads
         id: repair
         if: steps.plan.outputs.mode == 'resume'
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           PEXELS_API_KEY: ${{ secrets.PEXELS_API_KEY }}
           PIXABAY_API_KEY: ${{ secrets.PIXABAY_API_KEY }}
+          STATE_ENCRYPTION_KEY: ${{ secrets.STATE_ENCRYPTION_KEY }}
+          YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
+          DISABLE_3D_PREMIERE: ${{ steps.animation.outcome != 'success' }}
         run: |
-          python daily_delivery.py repair-long
+          python daily_delivery.py repair
       - name: Keep original artifact pointer when no replacement was prepared
         if: steps.plan.outputs.mode == 'resume' && steps.repair.outputs.repaired == 'false'
         run: echo "DELIVERY_ARTIFACT=$RECOVERED_ARTIFACT" >> "$GITHUB_ENV"
@@ -218,7 +225,7 @@ jobs:
           PY
       - name: Prepare raw Reel for this attempt
         id: reel_file
-        if: steps.plan.outputs.mode != 'done' && env.DRY_RUN != 'true' && vars.REEL_STAGING_BUCKET == '' && hashFiles('temp/delivery/vertical.mp4') != ''
+        if: steps.plan.outputs.mode != 'done' && env.DRY_RUN != 'true' && hashFiles('temp/delivery/vertical.mp4') != ''
         continue-on-error: true
         run: cp temp/delivery/vertical.mp4 "$RUNNER_TEMP/reel-$GITHUB_RUN_ATTEMPT.mp4"
       - name: Stage exact Reel as a raw MP4

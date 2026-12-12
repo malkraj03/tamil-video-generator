@@ -12,6 +12,56 @@ from natural_speech import GeminiNarrator, SpeechUnavailable
 
 
 class DailyDeliveryTests(unittest.TestCase):
+    def test_runner_missing_oauth_never_reads_local_token(self):
+        with patch.dict(os.environ, {"GITHUB_ACTIONS": "true", "YOUTUBE_REFRESH_TOKEN": ""}), \
+                patch("youtube_uploader.os.path.exists", side_effect=AssertionError("local auth attempted")):
+            with self.assertRaisesRegex(ValueError, "no interactive login"):
+                delivery.YouTubeUploader()
+
+    def test_prepare_can_resume_when_both_formats_failed_before_publish(self):
+        journal = {}
+        with patch.dict(os.environ, {"AUTOMATION_STATE_GIT": "fixture", "DRY_RUN": "false",
+                                    "DELIVERY_ARTIFACT": "first", "DISABLE_3D_PREMIERE": "true"}), \
+                patch("daily_state.checkpoint"), patch.object(delivery, "add_long", side_effect=TimeoutError), \
+                patch.object(delivery, "story", autospec=True, side_effect=TimeoutError):
+            with self.assertRaises(RuntimeError):
+                delivery.prepare("2026-12-12", journal, "1920x1080")
+            restored = delivery.read(self.path)
+            with patch.dict(os.environ, {"DELIVERY_ARTIFACT": "second"}), \
+                    patch.object(delivery, "story", return_value=self.plan["vertical"]):
+                delivery.prepare("2026-12-13", restored, "1920x1080")
+            plan = delivery.read(delivery.BUNDLE / "plan.json")
+            self.assertEqual((plan["day"], plan["generation_key"]), ("2026-12-12", "first"))
+
+    def test_missing_vertical_stays_pending_and_resumes_with_original_long_receipt(self):
+        vertical = self.plan.pop("vertical")
+        self.plan["errors"] = ["No vertical format passed validation"]
+        with patch.object(delivery, "YouTubeUploader") as yt, \
+                patch.object(delivery, "send_reel", return_value="reel"):
+            yt.return_value.upload_video.side_effect = ["long", "short"]
+            with self.assertRaisesRegex(RuntimeError, "shorts, instagram"):
+                self.send()
+            state = delivery.read(self.path)
+            self.assertNotIn("completed_day", state)
+            (delivery.BUNDLE / "plan.json").write_text(json.dumps(self.plan))
+            with patch.dict(os.environ, {"RECOVERED_ARTIFACT": "delivery-1", "DISABLE_3D_PREMIERE": "true"}), \
+                    patch.object(delivery, "story", return_value=vertical):
+                self.assertTrue(delivery.repair_bundle(state, "1920x1080"))
+                delivery.deliver(delivery.read(delivery.BUNDLE / "plan.json"), state, "new", "2", [])
+            self.assertEqual(yt.return_value.upload_video.call_count, 2)
+            self.assertEqual(state["last_receipts"]["youtube"]["id"], "long")
+
+    def test_bucket_outage_uses_hosted_artifact_on_actions(self):
+        from unittest.mock import Mock
+        storage = Mock()
+        storage.client.return_value.upload_file.side_effect = OSError("offline")
+        url = "https://example.invalid/verified-mp4"
+        with patch.dict(os.environ, {"REEL_STAGING_BUCKET": "bucket", "REEL_STAGING_ENDPOINT": "",
+                                     "GITHUB_ACTIONS": "true", "IG_ARTIFACT_VIDEO_URL": url}), \
+                patch.dict("sys.modules", {"boto3": storage}), patch.object(delivery, "InstagramUploader") as client:
+            delivery.send_reel(delivery.BUNDLE / "vertical.mp4", "story", Mock())
+            self.assertEqual(client.return_value.upload_reel.call_args.kwargs["video_url"], url)
+
     def test_only_missing_long_failure_stops_at_repair_not_publish(self):
         self.plan.pop("long")
         (delivery.BUNDLE / "plan.json").write_text(json.dumps(self.plan))

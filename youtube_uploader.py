@@ -69,6 +69,8 @@ class YouTubeUploader:
 
             # Mode 2: Local authentication via token file or browser flow
             else:
+                if os.getenv("GITHUB_ACTIONS") == "true":
+                    raise ValueError("Missing YouTube OAuth repository secrets; no interactive login on Actions")
                 logger.info("Using local authentication")
 
                 # Try to load existing token

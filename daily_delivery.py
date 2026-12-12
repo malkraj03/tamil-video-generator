@@ -101,7 +101,7 @@ def premiere():
 
 
 def add_long(plan, resolution):
-    release = os.getenv("RECOVERED_ARTIFACT") or os.getenv("DELIVERY_ARTIFACT")
+    release = plan.get("generation_key") or os.getenv("RECOVERED_ARTIFACT") or os.getenv("DELIVERY_ARTIFACT")
     checkpoint = None
     if release and os.getenv("DRY_RUN") != "true":
         # Old and new runners share this cache, but unrelated deliveries never share scripts.
@@ -126,6 +126,11 @@ def prepare(day, journal, resolution):
         raise RuntimeError("Restore the pending bundle before rendering another")
     BUNDLE.mkdir(exist_ok=True)
     plan = {"day": day, "errors": []}
+    if os.getenv("AUTOMATION_STATE_GIT") and os.getenv("DRY_RUN") != "true":
+        # Before any provider call, record enough to restart even if no MP4 is produced.
+        intent = journal.setdefault("preparing", {"day": day, "generation_key": os.environ["DELIVERY_ARTIFACT"]})
+        save(JOURNAL, journal)
+        plan.update(intent)
     manifest = {}
     try:
         manifest = add_long(plan, resolution)
@@ -134,28 +139,35 @@ def prepare(day, journal, resolution):
         plan.pop("long", None)
         plan["errors"].append("Long-form generation failed")
 
+    add_vertical(plan, journal, manifest)
+    if not (plan.get("long") or plan.get("vertical")):
+        raise RuntimeError("; ".join(plan["errors"]))
+    (BUNDLE / "plan.json").write_text(json.dumps(plan, ensure_ascii=False), encoding="utf-8")
+    for issue in plan["errors"]:
+        LOG.warning("Partial release: %s", issue)
+
+
+def add_vertical(plan, journal, manifest):
     def facts():
         if not manifest.get("short_path"):
             raise ValueError("No narrated facts Short available")
         return pack(manifest["short_path"], "vertical", manifest["title"], manifest["description"],
                     keywords=manifest.get("tags", []))
 
-    choices = [story, facts] if journal.get("last_vertical") != "story" else [facts, story]
+    choices = [story]
+    if manifest.get("short_path"):
+        choices.insert(0 if journal.get("last_vertical") == "story" else 1, facts)
     if not journal.get("premiere_sent") and os.getenv("DISABLE_3D_PREMIERE") != "true":
         choices.insert(0, premiere)
     for render in choices:
         try:
             plan["vertical"] = render()
-            break
+            return True
         except Exception as exc:
             LOG.warning("%s unavailable (%s); trying next narrated format", render.__name__, type(exc).__name__)
-    if "vertical" not in plan:
+    if "No vertical format passed validation" not in plan["errors"]:
         plan["errors"].append("No vertical format passed validation")
-    if not (plan.get("long") or plan.get("vertical")):
-        raise RuntimeError("; ".join(plan["errors"]))
-    (BUNDLE / "plan.json").write_text(json.dumps(plan, ensure_ascii=False), encoding="utf-8")
-    for issue in plan["errors"]:
-        LOG.warning("Partial release: %s", issue)
+    return False
 
 
 def repair_long(journal, resolution):
@@ -180,6 +192,25 @@ def repair_long(journal, resolution):
     return True
 
 
+def repair_bundle(journal, resolution):
+    # repair_long also verifies the recovered day and artifact before any work.
+    repaired = repair_long(journal, resolution)
+    plan = read(BUNDLE / "plan.json")
+    pending = journal["pending"]
+    vertical = {"shorts", "instagram"}.intersection(pending["destinations"])
+    if not vertical or "vertical" in plan:
+        return repaired
+    if any(pending["receipts"].get(dest) for dest in vertical):
+        raise ValueError("Cannot replace an attempted vertical upload; reconcile the original artifact")
+    if not add_vertical(plan, journal, {}):
+        if all(pending["receipts"].get(dest, {}).get("id") for dest in set(pending["destinations"]) - vertical):
+            raise RuntimeError("Vertical repair failed; other destinations already confirmed")
+        return repaired
+    plan["errors"] = [e for e in plan["errors"] if e != "No vertical format passed validation"]
+    (BUNDLE / "plan.json").write_text(json.dumps(plan, ensure_ascii=False), encoding="utf-8")
+    return True
+
+
 def send_reel(path, caption, remember, cover_offset_ms=None):
     client = InstagramUploader()
     if not client.enabled:
@@ -187,9 +218,9 @@ def send_reel(path, caption, remember, cover_offset_ms=None):
     url = os.getenv("IG_ARTIFACT_VIDEO_URL") or None
     if os.getenv("REEL_STAGING_BUCKET"):
         endpoint = os.getenv("REEL_STAGING_ENDPOINT") or None
-        if endpoint and not endpoint.startswith("https://"):
-            raise ValueError("Instagram staging endpoint must use HTTPS")
         try:
+            if endpoint and not endpoint.startswith("https://"):
+                raise ValueError("Instagram staging endpoint must use HTTPS")
             import boto3
             storage = boto3.client("s3", endpoint_url=endpoint)
             bucket, key = os.environ["REEL_STAGING_BUCKET"], f"reels/{_fingerprint(path)}.mp4"
@@ -224,6 +255,10 @@ def deliver(plan, journal, artifact, run_id, destinations):
         pending.update(run_id=run_id, artifact=artifact)
     if (pending["day"], pending["artifact"]) != (day, artifact):
         raise ValueError("Pending run does not match this bundle")
+    if journal.get("preparing"):
+        if journal["preparing"].get("generation_key") != plan.get("generation_key"):
+            raise ValueError("Prepared bundle does not match the generation checkpoint")
+        del journal["preparing"]
     save(JOURNAL, journal)
     receipts, failures = pending["receipts"], []
     yt = None
@@ -232,8 +267,7 @@ def deliver(plan, journal, artifact, run_id, destinations):
         item = plan.get(role)
         if not item:
             LOG.error("%s not attempted: no validated %s in prepared bundle", channel, role)
-            if channel == "youtube":
-                failures.append(channel)
+            failures.append(channel)
             continue
         path = BUNDLE / f"{role}.mp4"
         try:
@@ -299,7 +333,7 @@ def deliver(plan, journal, artifact, run_id, destinations):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=["prepare", "repair-long", "publish"])
+    parser.add_argument("action", choices=["prepare", "repair-long", "repair", "publish"])
     parser.add_argument("--resolution", choices=["1920x1080", "1280x720"], default="1920x1080")
     parser.add_argument("--skip-youtube", action="store_true")
     parser.add_argument("--skip-instagram", action="store_true")
@@ -312,8 +346,8 @@ def main():
     if args.action == "prepare":
         prepare(day, journal, args.resolution)
         return
-    if args.action == "repair-long":
-        repaired = repair_long(journal, args.resolution)
+    if args.action in ("repair-long", "repair"):
+        repaired = (repair_bundle if args.action == "repair" else repair_long)(journal, args.resolution)
         with open(os.environ["GITHUB_OUTPUT"], "a") as stream:
             print("repaired=" + str(repaired).lower(), file=stream)
         return
