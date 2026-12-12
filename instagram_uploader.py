@@ -54,7 +54,7 @@ class InstagramUploader:
                     poll_timeout_s: int = 420,
                     poll_interval_s: int = 20,
                     video_url: Optional[str] = None, on_container=None,
-                    before_publish=None) -> Optional[str]:
+                    before_publish=None, thumb_offset: Optional[int] = None) -> Optional[str]:
         """Upload a local MP4 reel and publish it.
 
         Returns the published Instagram media ID, or None on failure.
@@ -79,6 +79,8 @@ class InstagramUploader:
                 create_data["video_url"] = video_url
             else:
                 create_data["upload_type"] = "resumable"
+            if thumb_offset is not None:
+                create_data["thumb_offset"] = int(thumb_offset)
             create_resp = requests.post(
                 f"{GRAPH_BASE}/{self.ig_user_id}/media",
                 data=create_data,

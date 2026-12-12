@@ -13,11 +13,13 @@ from zoneinfo import ZoneInfo
 import config
 from automation_runner import run_instagram_pipeline
 from daily_state import save
+from discovery import discovery_copy
 from generate_once import run_pipeline
 from instagram_story_engine import InstagramStoryEngine
 from instagram_uploader import InstagramUploader
 from publish_prepared import _check_vertical, _fingerprint, _publish_once
 from youtube_uploader import YouTubeUploader
+from thumbnail_engine import attach_cover, video_covers
 
 LOG = logging.getLogger("delivery")
 ROOT = config.PROJECT_ROOT
@@ -29,10 +31,10 @@ def read(path):
     return json.loads(path.read_text(encoding="utf-8"))
 
 
-def validate(path, vertical):
+def validate(path, vertical, captions=None):
     if vertical:
         _check_vertical(path, 15, 180)
-    srt = path.with_suffix(".en.srt")
+    srt = captions or path.with_suffix(".en.srt")
     if not srt.exists() or " --> " not in srt.read_text(encoding="utf-8"):
         raise ValueError(f"Missing English captions for {path.name}")
     # Decode both streams, not just container metadata. Check the final mix too.
@@ -45,12 +47,33 @@ def validate(path, vertical):
         raise ValueError(f"Final audio outside release levels: {path.name}")
 
 
-def pack(path, role, title, description, **extras):
+def pack(path, role, title, description, keywords=(), **extras):
     path = Path(path)
     validate(path, role == "vertical")
     shutil.copyfile(path, BUNDLE / (role + ".mp4"))
     shutil.copyfile(path.with_suffix(".en.srt"), BUNDLE / (role + ".en.srt"))
-    return dict(title=title[:100], description=description, sha256=_fingerprint(path), **extras)
+    if role == "vertical":
+        label = "SIDE B   /   TAKE 17" if extras.get("premiere") else (
+            f"STORY   /   PART {extras['part_number']}" if extras.get("series_id") else "TAMIL FACTS")
+        headline = "இது யார் குரல்?" if extras.get("premiere") else title.split("|")[0].strip()
+        cover = BUNDLE / "vertical-cover.jpg"
+        candidate = BUNDLE / "vertical-poster.mp4"
+        try:
+            video_covers(path, headline, cover, label, 13 if extras.get("premiere") else 2)
+            offset = attach_cover(path, cover, candidate)
+            # Re-check the finished export before replacing the already validated master.
+            validate(candidate, True, captions=BUNDLE / "vertical.en.srt")
+            candidate.replace(BUNDLE / "vertical.mp4")
+            extras["cover_offset_ms"] = offset
+        except Exception as exc:
+            LOG.warning("Cover unavailable (%s); keeping validated master and choosing a real frame",
+                        type(exc).__name__)
+            extras["cover_offset_ms"] = 2000
+        finally:
+            candidate.unlink(missing_ok=True)
+    copy = discovery_copy(description, keywords, fiction=bool(extras.get("series_id") or extras.get("premiere")),
+                          shorts=role == "vertical")
+    return dict(title=title[:100], **copy, sha256=_fingerprint(BUNDLE / f"{role}.mp4"), **extras)
 
 
 def story():
@@ -60,6 +83,7 @@ def story():
     episode = read(Path(result["manifest_path"]))["episode"]
     return pack(result["reel_path"], "vertical", episode["part_title"],
                 "Original fiction / தொடர் கதை\n" + episode["caption"],
+                keywords=episode.get("hashtags", []),
                 series_id=episode["series_id"], part_number=episode["part_number"])
 
 
@@ -70,7 +94,8 @@ def premiere():
     meta = read(path.with_suffix(".json"))
     if meta["preview_only"]:
         raise ValueError("A sound-only study cannot be published")
-    return pack(path, "vertical", **meta["youtube_shorts"], premiere=True)
+    return pack(path, "vertical", **meta["youtube_shorts"], premiere=True,
+                keywords=["SideB", "CassetteTape", "MagneticRecording", "TamilScience"])
 
 
 def prepare(day, journal, resolution):
@@ -84,7 +109,8 @@ def prepare(day, journal, resolution):
         if not yt.get("success"):
             raise ValueError("Long render failed")
         manifest = read(Path(yt["manifest_path"]))
-        plan["long"] = pack(manifest["video_path"], "long", manifest["title"], manifest["description"])
+        plan["long"] = pack(manifest["video_path"], "long", manifest["title"], manifest["description"],
+                            keywords=manifest.get("tags", []))
         shutil.copyfile(manifest["thumbnail_path"], BUNDLE / "thumbnail.jpg")
     except Exception as exc:
         LOG.warning("Long-form unavailable (%s)", type(exc).__name__)
@@ -94,7 +120,8 @@ def prepare(day, journal, resolution):
     def facts():
         if not manifest.get("short_path"):
             raise ValueError("No narrated facts Short available")
-        return pack(manifest["short_path"], "vertical", manifest["title"], manifest["description"])
+        return pack(manifest["short_path"], "vertical", manifest["title"], manifest["description"],
+                    keywords=manifest.get("tags", []))
 
     choices = [story, facts] if journal.get("last_vertical") != "story" else [facts, story]
     if not journal.get("premiere_sent") and os.getenv("DISABLE_3D_PREMIERE") != "true":
@@ -114,7 +141,7 @@ def prepare(day, journal, resolution):
         LOG.warning("Partial release: %s", issue)
 
 
-def send_reel(path, caption, remember):
+def send_reel(path, caption, remember, cover_offset_ms=None):
     client = InstagramUploader()
     if not client.enabled:
         raise ValueError("Instagram credentials missing")
@@ -135,7 +162,8 @@ def send_reel(path, caption, remember):
             LOG.warning("Private staging failed (%s); trying direct ingestion", type(exc).__name__)
     # Creating or ingesting a container does not post anything; record the
     # uncertain boundary immediately BEFORE media_publish, not before ingestion.
-    return client.upload_reel(str(path), caption, video_url=url, before_publish=remember)
+    options = {"thumb_offset": cover_offset_ms} if cover_offset_ms is not None else {}
+    return client.upload_reel(str(path), caption, video_url=url, before_publish=remember, **options)
 
 
 def deliver(plan, journal, artifact, run_id, destinations):
@@ -168,7 +196,8 @@ def deliver(plan, journal, artifact, run_id, destinations):
                     receipts[channel] = {"status": "publishing", "sha256": item["sha256"]}
                     save(JOURNAL, journal)
 
-                media = send_reel(path, item["description"][:2200], remember)
+                options = {"cover_offset_ms": item["cover_offset_ms"]} if "cover_offset_ms" in item else {}
+                media = send_reel(path, item.get("instagram_caption", item["description"])[:2200], remember, **options)
                 if not media:
                     raise RuntimeError("Instagram did not return a media ID")
                 receipts[channel] = {"id": media, "sha256": item["sha256"]}
@@ -180,11 +209,14 @@ def deliver(plan, journal, artifact, run_id, destinations):
                 video_id = _publish_once(
                     JOURNAL, receipts, channel, path,
                     lambda: yt.upload_video(str(path), item["title"], item["description"][:5000],
-                                            ["Tamil", "shorts" if role == "vertical" else "documentary"],
+                                            item.get("tags", ["Tamil", "shorts" if role == "vertical" else "documentary"]),
                                             privacy_status="public"),
                     persist=lambda *_: save(JOURNAL, journal))
                 if channel == "youtube":
-                    yt.set_thumbnail(video_id, str(BUNDLE / "thumbnail.jpg"))
+                    receipts[channel]["thumbnail_set"] = bool(yt.set_thumbnail(video_id, str(BUNDLE / "thumbnail.jpg")))
+                    if not receipts[channel]["thumbnail_set"]:
+                        LOG.warning("Video uploaded but YouTube did not accept the custom thumbnail")
+                    save(JOURNAL, journal)
         except Exception as exc:
             LOG.error("%s incomplete: %s", channel, type(exc).__name__)
             failures.append(channel)

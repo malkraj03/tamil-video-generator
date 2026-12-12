@@ -51,11 +51,12 @@ class RenderContracts(unittest.TestCase):
             post.side_effect = [response({"id": "container"}), response({"id": "published"})]
             get.return_value = response({"status_code": "FINISHED"})
             result = InstagramUploader("test-token", "test-user").upload_reel(
-                str(video), "Fictional story", video_url="https://example.com/reel.mp4")
+                str(video), "Fictional story", video_url="https://example.com/reel.mp4", thumb_offset=13500)
             self.assertEqual(result, "published")
             self.assertEqual(post.call_count, 2)
             created = post.call_args_list[0].kwargs["data"]
             self.assertIn("video_url", created)
+            self.assertEqual(created["thumb_offset"], 13500)
             self.assertNotIn("upload_type", created)
             get.assert_called_once()
 

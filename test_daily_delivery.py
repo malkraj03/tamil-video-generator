@@ -12,6 +12,18 @@ from natural_speech import GeminiNarrator, SpeechUnavailable
 
 
 class DailyDeliveryTests(unittest.TestCase):
+    def test_platform_copy_preserves_tamil_and_limits(self):
+        from discovery import discovery_copy
+        copy = discovery_copy("A"*5200+" #SideB", ["Side B", "#தமிழ்கதை", "sideb", "Cassette",
+                              "Recording", "Audio", "Tape", "viral"], shorts=True)
+        self.assertLessEqual(len(copy["instagram_caption"]), 2200)
+        self.assertLessEqual(len(copy["description"]), 5000)
+        self.assertEqual(copy["instagram_caption"].count("#"), 5)
+        self.assertIn("#தமிழ்கதை", copy["instagram_caption"])
+        self.assertEqual(copy["description"].count("#SideB"), 1)
+        self.assertTrue(copy["description"].endswith("#Shorts"))
+        self.assertNotIn("viral", copy["tags"])
+
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
