@@ -102,7 +102,11 @@ def premiere():
 def add_long(plan, resolution):
     yt = run_pipeline(skip_upload=True, resolution=resolution)
     if not yt.get("success"):
-        raise ValueError("Long render failed; see pipeline error in generation step")
+        stage = yt.get("failure_stage", "generation")
+        if os.getenv("GITHUB_ACTIONS") == "true":
+            # Publish only our stage label; raw provider errors can contain signed URLs.
+            print(f"::error title=Long-form not generated::Failed at {stage}. See the pipeline error in this step.")
+        raise ValueError(f"Long render failed at {stage}")
     manifest = read(Path(yt["manifest_path"]))
     shutil.copyfile(manifest["thumbnail_path"], BUNDLE / "thumbnail.jpg")
     plan["long"] = pack(manifest["video_path"], "long", manifest["title"], manifest["description"],
@@ -160,6 +164,9 @@ def repair_long(journal, resolution):
         add_long(plan, resolution)
     except Exception as exc:
         LOG.warning("Missing long-form still unavailable (%s); retaining original bundle", type(exc).__name__)
+        if all(pending["receipts"].get(dest, {}).get("id")
+               for dest in pending["destinations"] if dest != "youtube"):
+            raise RuntimeError("Long-form repair failed; other destinations already confirmed") from exc
         return False
     plan["errors"] = [e for e in plan["errors"] if e != "Long-form generation failed"]
     (BUNDLE / "plan.json").write_text(json.dumps(plan, ensure_ascii=False), encoding="utf-8")

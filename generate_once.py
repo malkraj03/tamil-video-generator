@@ -87,6 +87,7 @@ def run_pipeline(skip_upload: bool = False, resolution: str = "1920x1080",
         "title": None, "error": None,
     }
     run_id = datetime.now().strftime("%Y%m%d_%H%M%S")
+    stage = "configuration or motion sources"
 
     try:
         # ── override resolution/fps if requested ─────────────
@@ -100,6 +101,7 @@ def run_pipeline(skip_upload: bool = False, resolution: str = "1920x1080",
 
         from gemini_engine import GeminiEngine
         gemini = GeminiEngine()
+        stage = "topic, script or motion footage"
         if resume_draft:
             run_id, topic_data, script, scenes, scene_images, scene_videos = _load_draft(resume_draft)
             logger.info("Resuming saved draft %s (%s shots)", run_id, len(scenes))
@@ -124,12 +126,15 @@ def run_pipeline(skip_upload: bool = False, resolution: str = "1920x1080",
         logger.info("STEP 6: Generating Tamil narration audio...")
         logger.info("=" * 60)
 
+        stage = "narration"
         sentence_audios = tts.generate_scene_audio(scenes, run_id)
         combined_audio = tts.combine_audio(sentence_audios, run_id)
         duration = sum(sa.clip_duration_s for sa in sentence_audios) + config.LONG_OUTRO_SECONDS
+        stage = "narration duration"
         if not config.VIDEO_MIN_DURATION_SECS <= duration <= config.VIDEO_MAX_DURATION_SECS:
             raise ValueError(f"Finished narration would produce {duration:.1f}s; revise script to 300–600s")
         from caption_engine import translate_captions, write_srt
+        stage = "English subtitles"
         translate_captions(sentence_audios, gemini, cache_dir=config.TEMP_DIR / "caption_cache")
         write_srt(sentence_audios, config.VIDEO_DIR / f"tamil_video_{run_id}.en.srt")
         total_audio_dur = sum(sa.duration_s for sa in sentence_audios)
@@ -141,6 +146,7 @@ def run_pipeline(skip_upload: bool = False, resolution: str = "1920x1080",
         logger.info("=" * 60)
 
         from video_engine import VideoEngine
+        stage = "video composition"
         video_eng = VideoEngine()
         video_path = video_eng.compose(
             sentence_audios=sentence_audios,
@@ -182,6 +188,7 @@ def run_pipeline(skip_upload: bool = False, resolution: str = "1920x1080",
         logger.info("STEP 8: Generating YouTube metadata...")
         logger.info("=" * 60)
 
+        stage = "metadata and thumbnail"
         try:
             metadata = gemini.generate_metadata(topic_data, script)
         except Exception as e:
@@ -218,6 +225,7 @@ def run_pipeline(skip_upload: bool = False, resolution: str = "1920x1080",
         logger.info("=" * 60)
 
         from quality_control import run_qc
+        stage = "release quality checks"
         passed, issues = run_qc(
             video_path=video_path,
             audio_path=combined_audio,
@@ -231,6 +239,7 @@ def run_pipeline(skip_upload: bool = False, resolution: str = "1920x1080",
             for issue in issues:
                 logger.error(f"  - {issue}")
             result["error"] = f"QC failed: {'; '.join(issues)}"
+            result["failure_stage"] = stage
             result["success"] = False
             result["qc_passed"] = False
             return result
@@ -330,6 +339,7 @@ def run_pipeline(skip_upload: bool = False, resolution: str = "1920x1080",
     except Exception as e:
         logger.error(f"Pipeline failed: {e}", exc_info=True)
         result["error"] = str(e)
+        result["failure_stage"] = stage
 
     return result
 

@@ -47,7 +47,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 240
     outputs:
-      failed_stage: ${{ steps.prepare.outcome == 'failure' && 'Generation or quality checks' || steps.publish.outcome == 'failure' && 'Platform delivery (check individual receipts)' || 'Runner setup, recovery, or artifact handling' }}
+      failed_stage: ${{ steps.repair.outcome == 'failure' && 'Long-form generation repair' || steps.prepare.outcome == 'failure' && 'Generation or quality checks' || steps.publish.outcome == 'failure' && 'Platform delivery (check individual receipts)' || 'Runner setup, recovery, or artifact handling' }}
     permissions:
       contents: write # Encrypted recoverable journal on automation-state
       actions: read
@@ -188,7 +188,7 @@ jobs:
         if: steps.plan.outputs.mode == 'resume' && steps.repair.outputs.repaired == 'false'
         run: echo "DELIVERY_ARTIFACT=$RECOVERED_ARTIFACT" >> "$GITHUB_ENV"
       - name: Keep expensive completed speech even on partial failure
-        if: always() && steps.plan.outputs.mode == 'new'
+        if: always() && (steps.plan.outputs.mode == 'new' || steps.repair.outputs.repaired == 'true' || steps.repair.outcome == 'failure')
         continue-on-error: true
         uses: actions/cache/save@v4
         with:

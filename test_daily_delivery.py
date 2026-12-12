@@ -12,6 +12,19 @@ from natural_speech import GeminiNarrator, SpeechUnavailable
 
 
 class DailyDeliveryTests(unittest.TestCase):
+    def test_only_missing_long_failure_stops_at_repair_not_publish(self):
+        self.plan.pop("long")
+        (delivery.BUNDLE / "plan.json").write_text(json.dumps(self.plan))
+        pending = {"artifact": "old", "day": self.plan["day"],
+                   "destinations": ["youtube", "shorts", "instagram"],
+                   "receipts": {"shorts": {"id": "short"}, "instagram": {"id": "reel"}}}
+        with patch.dict(os.environ, {"RECOVERED_ARTIFACT": "old"}), \
+                patch.object(delivery, "add_long", side_effect=ValueError("fixture")):
+            with self.assertRaisesRegex(RuntimeError, "other destinations already confirmed"):
+                delivery.repair_long({"pending": pending}, "1920x1080")
+            del pending["receipts"]["instagram"]
+            self.assertFalse(delivery.repair_long({"pending": pending}, "1920x1080"))
+
     def test_actions_requires_hosted_reel_without_reposting_binary(self):
         from unittest.mock import Mock
         path = delivery.BUNDLE / "vertical.mp4"
