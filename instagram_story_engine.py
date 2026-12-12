@@ -157,6 +157,10 @@ Return ONLY valid JSON:
             "Two people interpret the same clue differently. Let the viewer choose before the reveal.",
             "Someone fixes the wrong problem. The unexpected result exposes what was really happening.",
             "Return to a small detail from earlier. A different character notices what everyone missed.",
+            "Use an oral-tale rhythm: establish a familiar local routine, break it once, "
+            "and let a character's choice explain why. Revisit the opening sound or image "
+            "with a changed meaning. Keep the stakes warm, not frightening; no threats to children. "
+            "Treat any invented custom as this family's habit, not an authentic Tamil tradition.",
         )[idx % 4]
         ending = ("Resolve the series promise. End on a visual callback, not a next-part teaser."
                   if idx == len(parts) - 1 else
@@ -195,7 +199,7 @@ STRICT REQUIREMENTS:
    rehearse a brave line, for example, and say something smaller when the door
    opens. Invent a fresh beat, not that example verbatim. Let grief or danger
    play straight; use tenderness rather than forcing a joke. Resolve one small
-   conflict and end on a consequential question, not an arbitrary mid-sentence cut.
+   conflict; don't cut a sentence or withhold today's answer to manufacture suspense.
 9. Keep the existing characters and outline continuity. Label the caption as fiction.
 10. Make the first image pose a question even on mute. Show a hand doing something,
     an onlooker reacting, or a familiar object where it should not be. Stage the
@@ -209,13 +213,19 @@ STRICT REQUIREMENTS:
     challenges or jokes at someone's expense. The surprise can be gentle. Don't
     invent danger or imply a fictional mystery really happened. Use ordinary words;
     explain any necessary technical word through what changes on screen.
+12. Supply 8-12 distinct hashtag candidates in Tamil script and English. Start
+    with the specific object, setting or mystery in THIS episode, then its
+    actual storytelling genre. Include at least two natural Tamil search terms.
+    Don't label gentle mysteries as horror or invented stories as historic facts.
+    No unrelated trends, creator names, reach bait or tags copied from a reference.
+    Keep the caption prose free of hashtags; the publisher selects the final set.
 
 Return ONLY valid JSON:
 {{
   "part_number": {part.get('part_number')},
   "part_title": "Tamil title",
   "caption": "Tamil caption: mark fiction, pose the episode's specific question without spoiling it",
-  "hashtags": ["#tamilreels", "#storytime"],
+  "hashtags": ["episode-specific Tamil and English search terms"],
   "scenes": [
     {{
       "overlay_text": "short English text",
@@ -249,7 +259,8 @@ Return ONLY valid JSON:
         prompt = f"""Revise this fictional Tamil-English episode to about {target} spoken words.
 Its current narration measured {measured_seconds:.1f} seconds; target about 85 seconds.
 Preserve the characters, scene count, visual_query values, part number, planted clue,
-earned twist and complete ending. Keep the visible clue, all-ages language and kind humour;
+earned twist and complete ending. Preserve any recurring sound or phrase and its changed meaning.
+Keep the visible clue, all-ages language and kind humour;
 do not replace the payoff with a next-part teaser. Keep natural Tamil-English dialogue. Add meaningful
 dialogue or character action if short; remove repetition if long. No filler or silence.
 Return the same JSON object with revised narration and caption only.

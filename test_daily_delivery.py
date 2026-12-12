@@ -207,6 +207,15 @@ class DailyDeliveryTests(unittest.TestCase):
         self.assertTrue(copy["description"].endswith("#Shorts"))
         self.assertNotIn("viral", copy["tags"])
 
+    def test_reel_prioritizes_episode_tags_and_keeps_a_tamil_search_term(self):
+        from discovery import discovery_copy
+        terms = ["ViralReels", "TempleBell", "VillageClock", "MissingBell", "ClockRepair",
+                 "FamilyMystery", "கோவில்மணி", "TamilMystery", "OldClock", "BellSound", "VillageStory"]
+        copy = discovery_copy("Original fiction", terms, fiction=True, shorts=True)
+        self.assertEqual(copy["instagram_caption"].splitlines()[-1],
+                         "#TempleBell #VillageClock #MissingBell #ClockRepair #கோவில்மணி")
+        self.assertEqual(len(copy["description"].splitlines()[-1].split()), 11)
+
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)

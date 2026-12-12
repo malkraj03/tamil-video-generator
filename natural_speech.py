@@ -85,6 +85,9 @@ def delivery_style(section: str, purpose: str) -> str:
             "Tell an intimate fictional story with understated emotion. "
             "Let the meaning and dialogue guide the feeling. Tenderness should be gentle, "
             "surprise a small shift in emphasis; avoid performing every line as a climax. "
+            "When a familiar detail returns, let its new meaning change the emphasis. "
+            "Give the listener a short breath before the reveal, then say it plainly. "
+            "Keep quiet lines clear; no spooky whisper or imitation of another narrator. "
         )
     else:
         base += "Sound curious and lightly playful while explaining an interesting fact to a friend. "

@@ -37,7 +37,8 @@ def discovery_copy(description, suggestions, *, fiction=False, shorts=False):
         tag = "".join(c for c in unicodedata.normalize("NFC", phrase)
                       if unicodedata.category(c)[0] in "LMN")
         if (not tag or len(tag) > 40 or tag.casefold() in seen
-                or tag.casefold() in {"viral", "trending", "fyp", "shorts", "reels"}):
+                or tag.casefold() in {"viral", "trending", "fyp", "shorts", "reels", "explorepage",
+                                     "viralreels", "tamilreels", "followforfollow", "likeforlike"}):
             continue
         seen.add(tag.casefold())
         tags.append(tag)
@@ -46,6 +47,11 @@ def discovery_copy(description, suggestions, *, fiction=False, shorts=False):
         suffix = " ".join("#" + tag for tag in selected)
         return body[:limit-len(suffix)-2].rstrip() + "\n\n" + suffix
 
-    yt_tags = tags[:7] + (["Shorts"] if shorts else [])
+    ig_tags = tags[:5]
+    if not any(re.search(r"[\u0b80-\u0bff]", t) for t in ig_tags):
+        tamil = next((t for t in tags[5:] if re.search(r"[\u0b80-\u0bff]", t)), None)
+        if tamil:
+            ig_tags[-1] = tamil
+    yt_tags = tags[:10] + (["Shorts"] if shorts else [])
     return dict(description=format_for(yt_tags, 5000),
-                instagram_caption=format_for(tags[:5], 2200), tags=yt_tags)
+                instagram_caption=format_for(ig_tags, 2200), tags=yt_tags)
