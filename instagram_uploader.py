@@ -22,6 +22,12 @@ GRAPH_VERSION = os.getenv("INSTAGRAM_GRAPH_VERSION", "v27.0")
 GRAPH_BASE = f"https://graph.facebook.com/{GRAPH_VERSION}"
 
 
+class InstagramRequestError(RuntimeError):
+    def __init__(self, step, status, code, subcode):
+        self.transient = status == 429 or 500 <= status < 600
+        super().__init__(f"Instagram {step}: HTTP {status}, Graph {code}/{subcode}")
+
+
 class InstagramUploader:
     """Publish Instagram Reels through the Graph API resumable upload flow."""
 
@@ -39,12 +45,10 @@ class InstagramUploader:
             # Free-form provider errors may echo the signed staging URL.
             try:
                 error = response.json().get("error", {})
-                code = error.get("code")
+                code, subcode = error.get("code"), error.get("error_subcode")
             except (ValueError, AttributeError):
-                code = None
-            raise RuntimeError(
-                f"Instagram {step} failed (HTTP {response.status_code}, Graph code {code})"
-            )
+                code, subcode = None, None
+            raise InstagramRequestError(step, response.status_code, code, subcode)
         if not response.text.strip():
             return {}
         return response.json()
@@ -54,7 +58,8 @@ class InstagramUploader:
                     poll_timeout_s: int = 420,
                     poll_interval_s: int = 20,
                     video_url: Optional[str] = None, on_container=None,
-                    before_publish=None, thumb_offset: Optional[int] = None) -> Optional[str]:
+                    before_publish=None, thumb_offset: Optional[int] = None,
+                    _retry_ingestion=True) -> Optional[str]:
         """Upload a local MP4 reel and publish it.
 
         Returns the published Instagram media ID, or None on failure.
@@ -66,6 +71,8 @@ class InstagramUploader:
             logger.error(f"Instagram reel file not found: {video_path}")
             return None
 
+        publishing = False
+        step = "container creation"
         try:
             caption = (caption or "")[:2200]
             create_data = {
@@ -95,6 +102,7 @@ class InstagramUploader:
                 raise RuntimeError("Instagram upload session missing upload URI")
 
             if not video_url:
+                step = "binary upload"
                 file_size = os.path.getsize(video_path)
                 with open(video_path, "rb") as f:
                     upload_resp = requests.post(
@@ -109,6 +117,7 @@ class InstagramUploader:
                     )
                 self._check(upload_resp, "binary upload")
 
+            step = "processing"
             deadline = time.time() + poll_timeout_s
             status_code = None
             while time.time() < deadline:
@@ -130,11 +139,13 @@ class InstagramUploader:
                 if status_code == "FINISHED":
                     break
                 if status_code in {"ERROR", "EXPIRED"}:
-                    raise RuntimeError(f"Instagram reel processing failed: {status}")
+                    raise RuntimeError(f"Instagram container {status_code}")
                 time.sleep(poll_interval_s)
             else:
                 raise RuntimeError("Timed out waiting for Instagram reel processing")
 
+            publishing = True
+            step = "media publication"
             if before_publish:
                 before_publish()
             publish_resp = requests.post(
@@ -151,9 +162,19 @@ class InstagramUploader:
                 logger.info(f"Instagram reel published successfully: {media_id}")
             return media_id
 
-        except Exception as e:
-            message = str(e)
-            if self.access_token:
-                message = message.replace(self.access_token, "[REDACTED]")
-            logger.error("Instagram upload failed: %s", message)
+        except Exception as exc:
+            reason = str(exc) if isinstance(exc, InstagramRequestError) else type(exc).__name__
+            logger.error("Instagram %s failed during %s: %s",
+                         "hosted ingestion" if video_url else "resumable delivery", step, reason)
+            retryable = (isinstance(exc, InstagramRequestError) and exc.transient
+                         or isinstance(exc, (requests.ConnectionError, requests.Timeout))
+                         and not isinstance(exc, requests.exceptions.SSLError))
+            if not publishing and _retry_ingestion and retryable:
+                time.sleep(5)
+                return self.upload_reel(video_path, caption, share_to_feed, poll_timeout_s,
+                                        poll_interval_s, video_url, on_container, before_publish,
+                                        thumb_offset, _retry_ingestion=False)
+            if not video_url and step == "binary upload":
+                logger.error("If binary ingestion keeps failing, configure private REEL_STAGING_BUCKET "
+                             "and its credentials for the hosted-video path")
             return None

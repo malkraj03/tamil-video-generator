@@ -2,6 +2,7 @@
 import os
 import smtplib
 import ssl
+from contextlib import suppress
 from email.message import EmailMessage
 
 
@@ -21,12 +22,35 @@ def notify(env):
         "Some destinations may already be live. Check delivery receipts before retrying; "
         "do not manually repost a video with a confirmed platform ID."
     )
-    try:
-        with smtplib.SMTP_SSL("smtp.gmail.com", 465, timeout=20, context=ssl.create_default_context()) as client:
+    tls = ssl.create_default_context()
+    for port in (465, 587):
+        client = None
+        stage = "connect"
+        try:
+            if port == 465:
+                client = smtplib.SMTP_SSL("smtp.gmail.com", port, timeout=15, context=tls)
+            else:
+                client = smtplib.SMTP("smtp.gmail.com", port, timeout=15)
+                stage = "STARTTLS"
+                client.starttls(context=tls)
+            stage = "authenticate"
             client.login(address, password)
+            stage = "submit"
             client.send_message(message)
-    except (smtplib.SMTPException, OSError) as exc:
-        raise SystemExit(f"Email alert not confirmed ({type(exc).__name__}); inspect Gmail settings") from None
+            return
+        except smtplib.SMTPAuthenticationError as exc:
+            raise SystemExit(f"Gmail rejected authentication (SMTP {exc.smtp_code}); check the inbox and App Password") from None
+        except (OSError, smtplib.SMTPException) as exc:
+            reason = f"SMTP {port} {stage}: {type(exc).__name__}"
+            if stage == "submit":
+                raise SystemExit(f"{reason}; acceptance not confirmed, not resending") from None
+            if port == 587 or isinstance(exc, ssl.SSLCertVerificationError):
+                raise SystemExit(f"{reason}; secure notification transport unavailable") from None
+            print(f"{reason}; trying verified STARTTLS on port 587")
+        finally:
+            if client is not None:
+                with suppress(smtplib.SMTPException, OSError):
+                    client.close()
 
 
 if __name__ == "__main__":

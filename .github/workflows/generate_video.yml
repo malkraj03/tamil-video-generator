@@ -152,9 +152,9 @@ jobs:
           PREVIOUS_ARTIFACT: ${{ steps.plan.outputs.artifact }}
         run: |
           gh run download "$PREVIOUS_RUN" --name "$PREVIOUS_ARTIFACT" --dir temp/delivery
-          echo "DELIVERY_ARTIFACT=$PREVIOUS_ARTIFACT" >> "$GITHUB_ENV"
+          echo "RECOVERED_ARTIFACT=$PREVIOUS_ARTIFACT" >> "$GITHUB_ENV"
       - name: Restore generation caches
-        if: steps.plan.outputs.mode == 'new'
+        if: steps.plan.outputs.mode != 'done'
         continue-on-error: true
         uses: actions/cache/restore@v4
         with:
@@ -175,6 +175,18 @@ jobs:
           YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
           STATE_ENCRYPTION_KEY: ${{ secrets.STATE_ENCRYPTION_KEY }}
         run: python daily_delivery.py prepare
+      - name: Restore missing long-form without regenerating the Short
+        id: repair
+        if: steps.plan.outputs.mode == 'resume'
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          PEXELS_API_KEY: ${{ secrets.PEXELS_API_KEY }}
+          PIXABAY_API_KEY: ${{ secrets.PIXABAY_API_KEY }}
+        run: |
+          python daily_delivery.py repair-long
+      - name: Keep original artifact pointer when no replacement was prepared
+        if: steps.plan.outputs.mode == 'resume' && steps.repair.outputs.repaired == 'false'
+        run: echo "DELIVERY_ARTIFACT=$RECOVERED_ARTIFACT" >> "$GITHUB_ENV"
       - name: Keep expensive completed speech even on partial failure
         if: always() && steps.plan.outputs.mode == 'new'
         continue-on-error: true
@@ -186,7 +198,7 @@ jobs:
             used_topics.json
           key: generation-v2-${{ github.run_id }}-${{ github.run_attempt }}
       - name: Freeze validated files before any upload
-        if: steps.plan.outputs.mode == 'new'
+        if: steps.plan.outputs.mode == 'new' || steps.repair.outputs.repaired == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: ${{ env.DELIVERY_ARTIFACT }}

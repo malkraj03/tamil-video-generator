@@ -12,6 +12,58 @@ from natural_speech import GeminiNarrator, SpeechUnavailable
 
 
 class DailyDeliveryTests(unittest.TestCase):
+    def test_reel_retries_transient_ingestion_but_not_publication(self):
+        import requests
+        from unittest.mock import Mock
+        from instagram_uploader import InstagramUploader
+        client = InstagramUploader("fixture", "account")
+        url = "https://example.invalid/vertical.mp4"
+        created = Mock(status_code=200, text="{}", **{"json.return_value": {"id": "container"}})
+        ready = Mock(status_code=200, text="{}", **{"json.return_value": {"status_code": "FINISHED"}})
+        with patch("instagram_uploader.requests.post", side_effect=[
+                requests.Timeout(), created, requests.Timeout()]) as post, \
+                patch("instagram_uploader.requests.get", return_value=ready), \
+                patch("instagram_uploader.time.sleep"):
+            self.assertIsNone(client.upload_reel(str(delivery.BUNDLE / "vertical.mp4"), "story",
+                                                 video_url=url))
+            self.assertEqual(post.call_count, 3)
+
+    def test_missing_long_recovery_keeps_existing_short(self):
+        vertical = self.plan["vertical"]
+        long = self.plan.pop("long")
+        self.plan["errors"] = ["Long-form generation failed"]
+        (delivery.BUNDLE / "plan.json").write_text(json.dumps(self.plan))
+        receipt = {"sha256": vertical["sha256"], "id": "published-short"}
+        state = {"pending": {"run_id": "1", "artifact": "old", "day": self.plan["day"],
+                             "destinations": ["youtube", "shorts", "instagram"],
+                             "receipts": {"shorts": receipt}}}
+        with patch.dict(os.environ, {"RECOVERED_ARTIFACT": "old"}), \
+                patch.object(delivery, "add_long", side_effect=lambda p, _: p.update(long=long)), \
+                patch.object(delivery, "YouTubeUploader") as yt, \
+                patch.object(delivery, "send_reel", return_value="reel-id"):
+            self.assertTrue(delivery.repair_long(state, "1920x1080"))
+            yt.return_value.upload_video.return_value = "long-id"
+            delivery.deliver(delivery.read(delivery.BUNDLE / "plan.json"), state, "new", "2", [])
+            yt.return_value.upload_video.assert_called_once()
+        self.assertEqual(state["last_receipts"]["shorts"], receipt)
+
+    def test_alert_disconnect_before_login_uses_starttls_not_plaintext(self):
+        import smtplib
+        from scripts.email_failure import notify
+        env = dict(ALERT_GMAIL_ADDRESS="alerts@example.invalid", ALERT_GMAIL_APP_PASSWORD="fixture",
+                   GITHUB_REPOSITORY="test/repo", GITHUB_RUN_ID="1", GITHUB_RUN_ATTEMPT="2",
+                   GITHUB_SERVER_URL="https://github.com")
+        with patch("smtplib.SMTP_SSL", side_effect=smtplib.SMTPServerDisconnected), \
+                patch("smtplib.SMTP") as smtp:
+            notify(env)
+            self.assertEqual([call[0] for call in smtp.return_value.method_calls],
+                             ["starttls", "login", "send_message", "close"])
+        with patch("smtplib.SMTP_SSL") as tls, patch("smtplib.SMTP") as smtp:
+            tls.return_value.send_message.side_effect = smtplib.SMTPServerDisconnected
+            with self.assertRaisesRegex(SystemExit, "not resending"):
+                notify(env)
+            smtp.assert_not_called()
+
     def test_search_promotes_only_existing_topic_tags(self):
         from discovery import search_ranked_keywords
         keywords = ["SideB", "CassetteTape", "தமிழ்கதை"]

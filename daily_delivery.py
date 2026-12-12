@@ -99,6 +99,17 @@ def premiere():
                 keywords=["SideB", "CassetteTape", "MagneticRecording", "TamilScience"])
 
 
+def add_long(plan, resolution):
+    yt = run_pipeline(skip_upload=True, resolution=resolution)
+    if not yt.get("success"):
+        raise ValueError("Long render failed; see pipeline error in generation step")
+    manifest = read(Path(yt["manifest_path"]))
+    shutil.copyfile(manifest["thumbnail_path"], BUNDLE / "thumbnail.jpg")
+    plan["long"] = pack(manifest["video_path"], "long", manifest["title"], manifest["description"],
+                        keywords=manifest.get("tags", []))
+    return manifest
+
+
 def prepare(day, journal, resolution):
     if journal.get("pending"):
         raise RuntimeError("Restore the pending bundle before rendering another")
@@ -106,13 +117,7 @@ def prepare(day, journal, resolution):
     plan = {"day": day, "errors": []}
     manifest = {}
     try:
-        yt = run_pipeline(skip_upload=True, resolution=resolution)
-        if not yt.get("success"):
-            raise ValueError("Long render failed")
-        manifest = read(Path(yt["manifest_path"]))
-        plan["long"] = pack(manifest["video_path"], "long", manifest["title"], manifest["description"],
-                            keywords=manifest.get("tags", []))
-        shutil.copyfile(manifest["thumbnail_path"], BUNDLE / "thumbnail.jpg")
+        manifest = add_long(plan, resolution)
     except Exception as exc:
         LOG.warning("Long-form unavailable (%s)", type(exc).__name__)
         plan.pop("long", None)
@@ -140,6 +145,25 @@ def prepare(day, journal, resolution):
     (BUNDLE / "plan.json").write_text(json.dumps(plan, ensure_ascii=False), encoding="utf-8")
     for issue in plan["errors"]:
         LOG.warning("Partial release: %s", issue)
+
+
+def repair_long(journal, resolution):
+    plan = read(BUNDLE / "plan.json")
+    pending = journal["pending"]
+    if plan["day"] != pending["day"] or pending["artifact"] != os.environ["RECOVERED_ARTIFACT"]:
+        raise ValueError("Restored bundle does not match pending release")
+    if "long" in plan or "youtube" not in pending["destinations"]:
+        return False
+    if pending["receipts"].get("youtube"):
+        raise ValueError("Do not regenerate a previously attempted upload")
+    try:
+        add_long(plan, resolution)
+    except Exception as exc:
+        LOG.warning("Missing long-form still unavailable (%s); retaining original bundle", type(exc).__name__)
+        return False
+    plan["errors"] = [e for e in plan["errors"] if e != "Long-form generation failed"]
+    (BUNDLE / "plan.json").write_text(json.dumps(plan, ensure_ascii=False), encoding="utf-8")
+    return True
 
 
 def send_reel(path, caption, remember, cover_offset_ms=None):
@@ -173,6 +197,14 @@ def deliver(plan, journal, artifact, run_id, destinations):
         return
     pending = journal.setdefault("pending", dict(day=day, artifact=artifact, run_id=run_id,
                                                   destinations=destinations, receipts={}))
+    if pending["day"] == day and pending["artifact"] != artifact and pending["artifact"] == os.getenv("RECOVERED_ARTIFACT"):
+        # The replacement artifact is already durable. Verify every attempted
+        # destination before moving the cursor; never reset its receipts.
+        for dest, receipt in pending["receipts"].items():
+            role = "long" if dest == "youtube" else "vertical"
+            if _fingerprint(BUNDLE / f"{role}.mp4") != receipt["sha256"]:
+                raise ValueError("Replacement bundle changed a previously attempted upload")
+        pending.update(run_id=run_id, artifact=artifact)
     if (pending["day"], pending["artifact"]) != (day, artifact):
         raise ValueError("Pending run does not match this bundle")
     save(JOURNAL, journal)
@@ -182,6 +214,9 @@ def deliver(plan, journal, artifact, run_id, destinations):
         role = "long" if channel == "youtube" else "vertical"
         item = plan.get(role)
         if not item:
+            LOG.error("%s not attempted: no validated %s in prepared bundle", channel, role)
+            if channel == "youtube":
+                failures.append(channel)
             continue
         path = BUNDLE / f"{role}.mp4"
         try:
@@ -247,7 +282,7 @@ def deliver(plan, journal, artifact, run_id, destinations):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=["prepare", "publish"])
+    parser.add_argument("action", choices=["prepare", "repair-long", "publish"])
     parser.add_argument("--resolution", choices=["1920x1080", "1280x720"], default="1920x1080")
     parser.add_argument("--skip-youtube", action="store_true")
     parser.add_argument("--skip-instagram", action="store_true")
@@ -259,6 +294,11 @@ def main():
         return
     if args.action == "prepare":
         prepare(day, journal, args.resolution)
+        return
+    if args.action == "repair-long":
+        repaired = repair_long(journal, args.resolution)
+        with open(os.environ["GITHUB_OUTPUT"], "a") as stream:
+            print("repaired=" + str(repaired).lower(), file=stream)
         return
     channels = ([] if args.skip_youtube else ["youtube", "shorts"]) + ([] if args.skip_instagram else ["instagram"])
     if channels:

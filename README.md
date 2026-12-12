@@ -14,6 +14,9 @@ scheduled or manual **production** run, a separate job emails that inbox with
 the failed stage and a link to the run attempt. Push checks, dry runs, skipped
 jobs and successful deliveries do not send mail. Missing mail credentials or an
 SMTP rejection fail the notification job visibly without retrying publication.
+The notifier tries TLS port 465 first and can switch to STARTTLS on 587 if
+disconnected before submission. It never sends credentials in clear text or
+replays a message whose acceptance is uncertain.
 This monitors runs that start; it cannot alert from an Actions-wide outage.
 
 **60-day inactivity protection:** GitHub can disable scheduled workflows in
