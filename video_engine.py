@@ -19,20 +19,23 @@ import struct
 import wave
 from datetime import datetime
 from pathlib import Path
-from typing import List, Tuple
+from typing import List, Optional, Tuple
 
 import numpy as np
 from moviepy.editor import (
     AudioFileClip, CompositeAudioClip, CompositeVideoClip,
-    ImageClip, concatenate_videoclips,
+    ImageClip, VideoFileClip, concatenate_videoclips,
 )
+from moviepy.video.fx import all as vfx
 from PIL import Image, ImageDraw, ImageEnhance, ImageFont
 from pydub import AudioSegment
+from pydub.effects import compress_dynamic_range, normalize
 from pydub.generators import Sine
 
 from config import (
-    AUDIO_DIR, FONT_PATHS, TEMP_DIR, THUMBNAIL_DIR,
-    VIDEO_DIR, VIDEO_FPS, VIDEO_HEIGHT, VIDEO_WIDTH,
+    AUDIO_DIR, FONT_PATHS, STOCK_VIDEO_DIR, TEMP_DIR, THUMBNAIL_DIR,
+    VIDEO_DIR, VIDEO_FPS, VIDEO_HEIGHT, VIDEO_WIDTH, STOCK_VIDEO_MAX_CLIP_SECS,
+    CHANNEL_NAME, CHANNEL_HANDLE,
 )
 from tts_engine import SentenceAudio
 
@@ -86,43 +89,65 @@ def _draw_centered(draw, text, y, font, color, width):
 
 # ── background music generator ───────────────────────────────
 
-def _generate_ambient_music(duration_s: float, out_path: Path):
-    """Create a soft ambient drone for background music (no external files)."""
+def _infer_music_mood(text: str) -> str:
+    text = (text or "").lower()
+    if any(k in text for k in ["mystery", "unsolved", "secret", "void", "dark", "crime"]):
+        return "mystery"
+    if any(k in text for k in ["space", "astronomy", "universe", "cosmic", "galaxy", "planet"]):
+        return "cosmic"
+    if any(k in text for k in ["history", "ancient", "empire", "king", "temple", "civilization"]):
+        return "heritage"
+    if any(k in text for k in ["ai", "technology", "digital", "scam", "cyber", "war"]):
+        return "tension"
+    return "cinematic"
+
+
+def _generate_ambient_music(duration_s: float, out_path: Path, mood: str = "cinematic"):
     sr = 22050
     samples = int(sr * duration_s)
-    t = np.linspace(0, duration_s, samples, dtype=np.float32)
-
-    # Layer several low sine waves for a warm pad
-    signal = np.zeros(samples, dtype=np.float32)
-    for freq, amp in [(65, 0.15), (98, 0.10), (130, 0.08), (196, 0.05)]:
-        signal += amp * np.sin(2 * np.pi * freq * t)
-
-    # Slow volume modulation (breathing effect)
-    mod = 0.7 + 0.3 * np.sin(2 * np.pi * 0.05 * t)
-    signal *= mod
-
-    # Fade in/out
-    fade = int(sr * 3)
-    signal[:fade] *= np.linspace(0, 1, fade)
-    signal[-fade:] *= np.linspace(1, 0, fade)
-
-    # Normalize to 16-bit
-    signal = np.clip(signal, -1, 1)
-    pcm = (signal * 32767).astype(np.int16)
-
-    # Write WAV
+    t = np.linspace(0, duration_s, samples, dtype=np.float32, endpoint=False)
+    profiles = {
+        "cinematic": {"tones": [(65, 0.12), (98, 0.09), (147, 0.07), (220, 0.04)], "mod": 0.045, "shimmer": 330, "shimmer_amp": 0.018, "beat": 0.0, "beat_amp": 0.0},
+        "mystery": {"tones": [(55, 0.14), (82, 0.10), (123, 0.07), (165, 0.05)], "mod": 0.032, "shimmer": 247, "shimmer_amp": 0.014, "beat": 0.0, "beat_amp": 0.0},
+        "cosmic": {"tones": [(73, 0.11), (110, 0.09), (146, 0.07), (220, 0.05)], "mod": 0.022, "shimmer": 392, "shimmer_amp": 0.020, "beat": 0.0, "beat_amp": 0.0},
+        "heritage": {"tones": [(98, 0.12), (147, 0.09), (196, 0.07), (262, 0.04)], "mod": 0.030, "shimmer": 294, "shimmer_amp": 0.012, "beat": 0.0, "beat_amp": 0.0},
+        "tension": {"tones": [(60, 0.12), (90, 0.09), (135, 0.07), (180, 0.05)], "mod": 0.065, "shimmer": 360, "shimmer_amp": 0.012, "beat": 0.18, "beat_amp": 0.012},
+    }
+    profile = profiles.get(mood, profiles["cinematic"])
+    left = np.zeros(samples, dtype=np.float32)
+    right = np.zeros(samples, dtype=np.float32)
+    for freq, amp in profile["tones"]:
+        left += amp * np.sin(2 * np.pi * freq * t)
+        right += amp * np.sin(2 * np.pi * (freq * 1.01) * t + np.pi / 7)
+    shimmer_l = profile["shimmer_amp"] * np.sin(2 * np.pi * profile["shimmer"] * t)
+    shimmer_r = profile["shimmer_amp"] * np.sin(2 * np.pi * (profile["shimmer"] * 0.985) * t + np.pi / 5)
+    mod = 0.72 + 0.28 * np.sin(2 * np.pi * profile["mod"] * t)
+    left = (left + shimmer_l) * mod
+    right = (right + shimmer_r) * mod
+    if profile["beat"] > 0:
+        beat = np.maximum(0, np.sin(2 * np.pi * profile["beat"] * t)) ** 2
+        left += beat * profile["beat_amp"]
+        right += beat * profile["beat_amp"] * 0.9
+    fade = min(int(sr * 3), samples // 2)
+    left[:fade] *= np.linspace(0, 1, fade)
+    right[:fade] *= np.linspace(0, 1, fade)
+    left[-fade:] *= np.linspace(1, 0, fade)
+    right[-fade:] *= np.linspace(1, 0, fade)
+    stereo = np.stack([left, right], axis=1)
+    stereo = np.clip(stereo, -1, 1)
+    pcm = (stereo * 32767).astype(np.int16)
     wav_path = out_path.with_suffix(".wav")
     with wave.open(str(wav_path), "w") as wf:
-        wf.setnchannels(1)
+        wf.setnchannels(2)
         wf.setsampwidth(2)
         wf.setframerate(sr)
         wf.writeframes(pcm.tobytes())
-
-    # Convert to MP3 via pydub
     seg = AudioSegment.from_wav(str(wav_path))
-    seg.export(str(out_path), format="mp3", bitrate="128k")
+    seg = compress_dynamic_range(seg, threshold=-28.0, ratio=2.0, attack=12, release=160)
+    seg = normalize(seg, headroom=4.0)
+    seg.export(str(out_path), format="mp3", bitrate="192k")
     wav_path.unlink(missing_ok=True)
-    logger.info(f"Generated ambient music: {duration_s:.0f}s")
+    logger.info(f"Generated ambient music: {duration_s:.0f}s ({mood})")
 
 
 # ── color themes ─────────────────────────────────────────────
@@ -142,9 +167,10 @@ class VideoEngine:
     """Compose final MP4 from images, audio, and metadata."""
 
     def __init__(self):
-        self.w = VIDEO_WIDTH
-        self.h = VIDEO_HEIGHT
-        self.fps = VIDEO_FPS
+        import config
+        self.w = config.VIDEO_WIDTH
+        self.h = config.VIDEO_HEIGHT
+        self.fps = config.VIDEO_FPS
         self._temp: List[str] = []
 
     # ── public API ───────────────────────────────────────────
@@ -156,6 +182,7 @@ class VideoEngine:
         scenes: List[dict],
         title: str,
         run_id: str,
+        scene_videos: List = None,
     ) -> Path:
         """
         Build the final video.
@@ -166,11 +193,17 @@ class VideoEngine:
             scenes: screenplay scenes list
             title: video title for intro card
             run_id: unique identifier
+            scene_videos: optional list of stock video clip paths per scene
+                (None entries fall back to images)
 
         Returns:
             Path to final MP4.
         """
         theme = random.choice(_THEMES)
+        scene_videos = scene_videos or []
+        if any(self._scene_video(idx, scene_videos) is None
+               for sa in sentence_audios for idx, _ in sa.visual_shots):
+            raise ValueError("Every narrated shot requires motion footage")
 
         # 1. Build per-sentence video clips
         clips = []
@@ -182,9 +215,16 @@ class VideoEngine:
 
         # Scene clips
         for sa in sentence_audios:
-            bg_path = self._scene_bg(sa.scene_idx, scene_images)
-            frame = self._make_sentence_frame(bg_path, sa, theme)
-            clip = self._img_clip(frame, sa.duration_s + 0.3)
+            dur = sa.clip_duration_s
+            from caption_engine import caption_clip
+            shots = [
+                self._video_sentence_clip(self._scene_video(idx, scene_videos),
+                                          sa, theme, shot_dur, with_captions=False)
+                for idx, shot_dur in sa.visual_shots
+            ]
+            moving = concatenate_videoclips(shots, method="compose")
+            subtitles = caption_clip(sa, lambda page: self._make_subtitle_overlay(page, theme))
+            clip = CompositeVideoClip([moving, subtitles], size=(self.w, self.h)).set_duration(dur)
             clips.append(clip)
 
         # Outro card
@@ -199,10 +239,10 @@ class VideoEngine:
         narration_path = AUDIO_DIR / f"{run_id}_combined.mp3"
         total_dur = video.duration
         music_path = AUDIO_DIR / f"{run_id}_music.mp3"
-        _generate_ambient_music(total_dur, music_path)
+        _generate_ambient_music(total_dur, music_path, mood=_infer_music_mood(title))
 
         narration_audio = AudioFileClip(str(narration_path))
-        music_audio = AudioFileClip(str(music_path)).volumex(0.12)
+        music_audio = AudioFileClip(str(music_path)).volumex(0.075)
 
         # Pad narration with silence for intro
         from moviepy.audio.AudioClip import AudioClip
@@ -214,7 +254,7 @@ class VideoEngine:
             music_audio.set_duration(total_dur),
             narration_audio.set_start(5.0),
         ])
-        video = video.set_audio(final_audio)
+        video = video.set_audio(final_audio.set_duration(total_dur))
 
         # 4. Render
         out_path = VIDEO_DIR / f"tamil_video_{run_id}.mp4"
@@ -224,7 +264,10 @@ class VideoEngine:
             fps=self.fps,
             codec="libx264",
             audio_codec="aac",
-            bitrate="5000k",
+            audio_bitrate="192k",
+            audio_fps=48000,
+            bitrate="8000k",
+            ffmpeg_params=["-pix_fmt", "yuv420p", "-movflags", "+faststart"],
             verbose=False,
             logger=None,
             threads=2,
@@ -239,6 +282,8 @@ class VideoEngine:
             c.close()
         self._cleanup()
         music_path.unlink(missing_ok=True)
+        from quality_control import master_video_audio
+        master_video_audio(out_path)
 
         file_mb = out_path.stat().st_size / (1024 * 1024)
         logger.info(f"Video rendered: {out_path} ({file_mb:.1f} MB)")
@@ -256,7 +301,7 @@ class VideoEngine:
         # Decorative lines
         draw.line([(self.w // 4, 260), (3 * self.w // 4, 260)],
                   fill=theme["accent"], width=3)
-        _draw_centered(draw, "Tamil Facts & History", 300, f_big,
+        _draw_centered(draw, CHANNEL_NAME, 300, f_big,
                        theme["title"], self.w)
 
         # Episode title (wrapped)
@@ -270,6 +315,8 @@ class VideoEngine:
                   fill=theme["accent"], width=3)
         _draw_centered(draw, "Subscribe & Like", self.h - 220, f_sm,
                        theme["accent"], self.w)
+        _draw_centered(draw, CHANNEL_HANDLE, self.h - 170, f_sm,
+                       theme["text"], self.w)
         return img
 
     def _make_outro(self, theme: dict) -> Image.Image:
@@ -294,53 +341,105 @@ class VideoEngine:
         theme: dict,
     ) -> Image.Image:
         """Build one frame: darkened background + section label + subtitle."""
-        # Load and darken background
         try:
             bg = Image.open(bg_path).convert("RGB")
-            if bg.size != (self.w, self.h):
-                bg = bg.resize((self.w, self.h), Image.LANCZOS)
-            bg = ImageEnhance.Brightness(bg).enhance(0.40)
+            bg = self._fit_cover_image(bg)
+            bg = ImageEnhance.Brightness(bg).enhance(0.54)
+            bg = ImageEnhance.Contrast(bg).enhance(1.18)
+            bg = ImageEnhance.Color(bg).enhance(1.08)
         except Exception:
             bg = Image.new("RGB", (self.w, self.h), (15, 15, 40))
 
-        draw = ImageDraw.Draw(bg)
-
-        # Section label (top-left)
-        f_label = _find_font(28)
-        draw.text((50, 40), sa.section.upper(), fill=theme["accent"], font=f_label)
-
-        # Thin accent line below label
-        draw.line([(50, 80), (400, 80)], fill=theme["accent"], width=2)
-
-        # Subtitle at the bottom with semi-transparent background
-        f_sub = _find_font(40)
-        lines = _wrap(sa.sentence, f_sub, self.w - 160)
-
-        # Calculate subtitle area
-        line_h = 55
-        sub_h = len(lines) * line_h + 40
-        sub_y = self.h - sub_h - 60
-
-        # Semi-transparent black box
-        overlay = Image.new("RGBA", (self.w, self.h), (0, 0, 0, 0))
-        ov_draw = ImageDraw.Draw(overlay)
-        ov_draw.rounded_rectangle(
-            [(60, sub_y), (self.w - 60, sub_y + sub_h)],
-            radius=16,
-            fill=(0, 0, 0, 170),
-        )
         bg = bg.convert("RGBA")
+        matte = Image.new("RGBA", (self.w, self.h), (0, 0, 0, 0))
+        draw = ImageDraw.Draw(matte)
+        draw.rectangle([(0, 0), (self.w, int(self.h * 0.20))], fill=(0, 0, 0, 70))
+        draw.rectangle([(0, int(self.h * 0.62)), (self.w, self.h)], fill=(0, 0, 0, 110))
+        draw.ellipse(
+            [int(self.w * 0.08), int(self.h * 0.05), int(self.w * 0.92), int(self.h * 0.88)],
+            fill=(*theme["accent"], 26),
+        )
+        draw.rounded_rectangle(
+            [(32, 32), (self.w - 32, self.h - 32)],
+            radius=28,
+            outline=(*theme["accent"], 42),
+            width=2,
+        )
+        bg = Image.alpha_composite(bg, matte)
+        overlay = self._make_subtitle_overlay(sa, theme)
         bg = Image.alpha_composite(bg, overlay).convert("RGB")
-        draw = ImageDraw.Draw(bg)
-
-        y = sub_y + 20
-        for ln in lines:
-            _draw_centered(draw, ln, y, f_sub, (255, 255, 255), self.w)
-            y += line_h
-
         return bg
 
+    def _make_subtitle_overlay(self, sa: SentenceAudio, theme: dict) -> Image.Image:
+        """Build a transparent RGBA overlay with the section label + subtitle.
+
+        Used both for burning into static image frames and for compositing
+        over stock video clips.
+        """
+        overlay = Image.new("RGBA", (self.w, self.h), (0, 0, 0, 0))
+        draw = ImageDraw.Draw(overlay)
+
+        f_label = _find_font(28)
+        label = (sa.section or "STORY").upper()
+        label_bbox = draw.textbbox((0, 0), label, font=f_label)
+        label_w = label_bbox[2] - label_bbox[0]
+        label_h = label_bbox[3] - label_bbox[1]
+        chip = [(42, 34), (42 + label_w + 42, 34 + label_h + 24)]
+        draw.rounded_rectangle(chip, radius=18, fill=(0, 0, 0, 155), outline=(*theme["accent"], 230), width=2)
+        draw.text((63, 47), label, fill=(*theme["accent"], 255), font=f_label)
+
+        f_brand = _find_font(22)
+        brand = "ILLUSTRATIVE FOOTAGE"
+        brand_bbox = draw.textbbox((0, 0), brand, font=f_brand)
+        brand_w = brand_bbox[2] - brand_bbox[0]
+        brand_h = brand_bbox[3] - brand_bbox[1]
+        brand_box = [(self.w - brand_w - 94, 38), (self.w - 42, 38 + brand_h + 18)]
+        draw.rounded_rectangle(brand_box, radius=16, fill=(0, 0, 0, 120))
+        draw.text((brand_box[0][0] + 20, 47), brand, fill=(255, 255, 255, 200), font=f_brand)
+
+        f_sub = _find_font(40)
+        lines = _wrap(sa.sentence, f_sub, self.w - 180)
+        line_h = 55
+        sub_h = len(lines) * line_h + 54
+        sub_y = self.h - sub_h - 68
+
+        shadow_box = [(66, sub_y + 10), (self.w - 54, sub_y + sub_h + 12)]
+        draw.rounded_rectangle(shadow_box, radius=22, fill=(0, 0, 0, 95))
+        box = [(54, sub_y), (self.w - 66, sub_y + sub_h)]
+        draw.rounded_rectangle(box, radius=22, fill=(0, 0, 0, 178), outline=(*theme["accent"], 190), width=3)
+        draw.rectangle([(54, sub_y), (72, sub_y + sub_h)], fill=(*theme["accent"], 255))
+
+        y = sub_y + 24
+        for ln in lines:
+            bbox = draw.textbbox((0, 0), ln, font=f_sub)
+            tw = bbox[2] - bbox[0]
+            x = (self.w - tw) // 2
+            for dx, dy in [(4, 4), (-4, 4), (4, -4), (-4, -4)]:
+                draw.text((x + dx, y + dy), ln, fill=(0, 0, 0, 235), font=f_sub)
+            draw.text((x, y), ln, fill=(255, 255, 255, 255), font=f_sub)
+            y += line_h
+
+        f_wm = _find_font(24)
+        wm_text = CHANNEL_HANDLE
+        wm_bbox = draw.textbbox((0, 0), wm_text, font=f_wm)
+        wm_w = wm_bbox[2] - wm_bbox[0]
+        wm_h = wm_bbox[3] - wm_bbox[1]
+        wm_box = [(self.w - wm_w - 84, self.h - wm_h - 42), (self.w - 28, self.h - 24)]
+        draw.rounded_rectangle(wm_box, radius=14, fill=(0, 0, 0, 120))
+        draw.text((wm_box[0][0] + 18, wm_box[0][1] + 7), wm_text, fill=(255, 255, 255, 165), font=f_wm)
+
+        return overlay
+
     # ── helpers ──────────────────────────────────────────────
+
+    def _fit_cover_image(self, img: Image.Image) -> Image.Image:
+        iw, ih = img.size
+        scale = max(self.w / iw, self.h / ih)
+        nw, nh = int(iw * scale), int(ih * scale)
+        img = img.resize((nw, nh), Image.LANCZOS)
+        left = (nw - self.w) // 2
+        top = (nh - self.h) // 2
+        return img.crop((left, top, left + self.w, top + self.h))
 
     def _scene_bg(self, scene_idx: int, images: List[Path]) -> Path:
         """Pick the background image for a scene index."""
@@ -349,14 +448,85 @@ class VideoEngine:
         idx = min(scene_idx, len(images) - 1)
         return images[idx]
 
-    def _img_clip(self, img: Image.Image, duration: float, fade: bool = False):
+    def _scene_video(self, scene_idx: int, videos: List) -> Optional[Path]:
+        """Pick the stock video for a scene index, or None."""
+        if not videos:
+            return None
+        idx = min(scene_idx, len(videos) - 1)
+        v = videos[idx]
+        if v is None:
+            return None
+        p = Path(v)
+        return p if p.exists() else None
+
+    def _video_sentence_clip(self, video_path: Path, sa: SentenceAudio,
+                             theme: dict, dur: float, with_captions=True):
+        """Build a sentence clip using a stock video as the background.
+
+        The video is trimmed/looped to `dur`, resized to cover the frame,
+        darkened for subtitle readability, with the subtitle overlaid.
+        """
+        try:
+            clip = VideoFileClip(str(video_path), audio=False)
+        except Exception as e:
+            raise RuntimeError(f"Required motion clip cannot be decoded: {video_path}") from e
+
+        # Loop or trim to the needed duration
+        if clip.duration < dur:
+            clip = clip.fx(vfx.loop, duration=dur)
+        max_start = max(0.0, clip.duration - dur)
+        start_at = random.uniform(0.0, max_start) if max_start > 0.5 else 0.0
+        clip = clip.subclip(start_at, start_at + dur)
+
+        # Resize to cover the target frame (crop excess)
+        clip = self._resize_cover(clip, self.w, self.h)
+
+        # Darken for subtitle readability
+        clip = clip.fx(vfx.colorx, 0.9)
+        if not with_captions:
+            return clip.set_duration(dur)
+
+        # Build transparent subtitle overlay and composite
+        from caption_engine import caption_clip
+        overlay_clip = caption_clip(sa, lambda page: self._make_subtitle_overlay(page, theme))
+        return CompositeVideoClip([clip, overlay_clip], size=(self.w, self.h)).set_duration(dur)
+
+    def _resize_cover(self, clip, tw: int, th: int):
+        """Resize a video clip to cover tw x th, cropping the excess."""
+        cw, ch = clip.w, clip.h
+        scale = max(tw / cw, th / ch)
+        if scale > 1.01 or scale < 0.99:
+            clip = clip.resize(scale)
+        nw, nh = clip.w, clip.h
+        x1 = (nw - tw) // 2
+        y1 = (nh - th) // 2
+        clip = clip.crop(x1=x1, y1=y1, x2=x1 + tw, y2=y1 + th)
+        return clip
+
+    def _img_clip(self, img: Image.Image, duration: float, fade: bool = False,
+                  transparent: bool = False, ken_burns: bool = False):
         """Convert PIL Image to a moviepy ImageClip."""
         tmp = TEMP_DIR / f"frame_{id(img)}_{random.randint(0,99999)}.png"
         img.save(str(tmp))
         self._temp.append(str(tmp))
-        clip = ImageClip(str(tmp)).set_duration(duration)
+        clip = ImageClip(str(tmp), transparent=transparent).set_duration(duration)
         if fade:
             clip = clip.fadein(0.5).fadeout(0.5)
+        if ken_burns and duration > 1:
+            zoom = random.uniform(1.08, 1.14)
+            max_dx = max(0, int(self.w * (zoom - 1)))
+            max_dy = max(0, int(self.h * (zoom - 1)))
+            start_x = random.randint(0, max_dx) if max_dx else 0
+            end_x = random.randint(0, max_dx) if max_dx else 0
+            start_y = random.randint(0, max_dy) if max_dy else 0
+            end_y = random.randint(0, max_dy) if max_dy else 0
+            # Start overscanned so panning cannot expose black edges.
+            clip = clip.resize(zoom)
+            clip = clip.set_position(lambda t: (
+                -int(start_x + (end_x - start_x) * (t / duration)),
+                -int(start_y + (end_y - start_y) * (t / duration)),
+            ))
+            clip = CompositeVideoClip([clip], size=(self.w, self.h))
         return clip
 
     def _cleanup(self):

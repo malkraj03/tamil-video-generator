@@ -1,0 +1,264 @@
+"""
+Instagram Story Engine - generates serialized Tamil emotional/revenge/success
+story arcs for daily Instagram Reel publishing.
+
+Design goals:
+- one long arc split into 10-20 parts
+- each part is 1-2 minutes when narrated
+- each part ends with a cliffhanger to encourage return viewers
+- the active series persists in a state file so daily runs continue the same story
+"""
+
+import json
+import logging
+import random
+from datetime import datetime
+from typing import Dict, List, Optional
+
+from google import genai
+
+from config import (
+    GEMINI_API_KEY, GEMINI_MODEL, GEMINI_FALLBACK_MODELS,
+    INSTAGRAM_MAX_PARTS, INSTAGRAM_MIN_PARTS, INSTAGRAM_SERIES_FILE,
+    INSTAGRAM_STORY_THEMES,
+)
+from gemini_engine import _clean_json, _generate_with_retry
+
+logger = logging.getLogger(__name__)
+
+
+class InstagramStoryEngine:
+    """Generate and persist multi-part Instagram story series."""
+
+    def __init__(self):
+        if not GEMINI_API_KEY:
+            raise ValueError("GEMINI_API_KEY environment variable is required")
+        self.client = genai.Client(api_key=GEMINI_API_KEY)
+        self.model_name = GEMINI_MODEL
+        self.fallback_models = [m for m in GEMINI_FALLBACK_MODELS if m != GEMINI_MODEL]
+        self.state_file = INSTAGRAM_SERIES_FILE
+
+    def load_state(self) -> Optional[Dict]:
+        try:
+            if self.state_file.exists():
+                return json.loads(self.state_file.read_text())
+        except Exception as e:
+            raise RuntimeError("Cannot read series state; refusing to reset episode order") from e
+        return None
+
+    def save_state(self, state: Dict):
+        temporary = self.state_file.with_suffix(".tmp")
+        temporary.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
+        temporary.replace(self.state_file)
+        from daily_state import checkpoint
+        checkpoint(self.state_file)
+
+    def ensure_active_series(self) -> Dict:
+        """Return the active series state, generating a new one if needed."""
+        state = self.load_state()
+        if state and state.get("next_part_index", 0) < len(state.get("parts", [])):
+            return state
+        state = self.generate_series_outline()
+        self.save_state(state)
+        return state
+
+    def generate_series_outline(self, theme: Optional[str] = None) -> Dict:
+        """Generate a new 10-20 part story outline with cliffhangers."""
+        part_count = random.randint(INSTAGRAM_MIN_PARTS, INSTAGRAM_MAX_PARTS)
+        theme = theme or random.choice(INSTAGRAM_STORY_THEMES)
+        prompt = f"""You are a master viral short-video storyteller for Tamil Instagram audiences.
+
+Create ONE emotionally addictive serialized story in the theme: {theme}
+
+STRICT REQUIREMENTS:
+1. Story language and audience tone: colloquial, emotionally engaging Tamil.
+2. This is for DAILY Instagram Reels. The story must be split into exactly {part_count} parts.
+3. Each part must feel like a satisfying mini-episode but end with a strong cliffhanger.
+4. Themes that perform well: sentiment, betrayal, revenge, comeback, sacrifice, family struggle, success after pain.
+5. Avoid supernatural nonsense unless it supports emotional drama. Prioritize realism and relatability.
+6. The overall arc must escalate strongly from part to part.
+7. Make the lead character memorable and the ending emotionally powerful.
+8. Each episode needs a human choice, a consequence, and one earned surprise.
+   Plant clues before reveals; preserve character motives and continuity.
+   Include tenderness, humour, conflict and relief across the arc, not constant misery.
+   Resolve a small question each day while opening a larger one. Avoid repetitive
+   humiliation/revenge loops and twists that contradict earlier events.
+9. This is original fiction. Use Tamil-English character dialogue and feasible
+   moving shots. Do not imply generic stock actors are the actual story characters.
+10. Build a recognizable world around one lived-in Tamil location and one recurring
+    object with a history. Give the object a different meaning after the reveal.
+    Suspense, warmth, and situational comedy can coexist; do not copy another
+    creator's characters, episode names, or plots.
+
+Return ONLY valid JSON:
+{{
+  "series_title": "English working title",
+  "series_tamil_title": "Tamil title for overlays",
+  "theme": "{theme}",
+  "genre": "sentiment/revenge/success/etc",
+  "one_line_hook": "1 sentence hook",
+  "overall_summary": "3-5 sentence summary of the full arc",
+  "main_characters": ["name - role", "name - role"],
+  "parts": [
+    {{
+      "part_number": 1,
+      "title": "Tamil part title",
+      "hook": "opening emotional hook for this part",
+      "summary": "2-3 sentence summary of what happens in this part",
+      "cliffhanger": "the ending hook that leads to the next part"
+    }}
+  ]
+}}"""
+        text = _generate_with_retry(
+            self.client, self.model_name, prompt, fallback_models=self.fallback_models
+        )
+        data = json.loads(_clean_json(text))
+        parts = data.get("parts", [])
+        state = {
+            "series_id": datetime.now().strftime("ig_series_%Y%m%d_%H%M%S"),
+            "generated_at": datetime.now().isoformat(),
+            "series_title": data.get("series_title", "Instagram Story Series"),
+            "series_tamil_title": data.get("series_tamil_title", "தொடர் கதை"),
+            "theme": data.get("theme", theme),
+            "genre": data.get("genre", theme),
+            "one_line_hook": data.get("one_line_hook", ""),
+            "overall_summary": data.get("overall_summary", ""),
+            "main_characters": data.get("main_characters", []),
+            "parts": parts,
+            "next_part_index": 0,
+            "published": [],
+        }
+        logger.info(
+            f"Instagram story series generated: {state['series_title']} ({len(parts)} parts)"
+        )
+        return state
+
+    def expand_next_part(self, state: Dict) -> Dict:
+        """Expand the next outline item into a reel-ready scene plan."""
+        idx = state.get("next_part_index", 0)
+        parts = state.get("parts", [])
+        if idx >= len(parts):
+            raise ValueError("No remaining Instagram story parts")
+        part = parts[idx]
+        pending = state.get("pending_episode")
+        if (pending and pending.get("series_id") == state["series_id"]
+                and pending.get("part_number") == part.get("part_number")):
+            logger.info("Reusing pending Instagram part %s", pending["part_number"])
+            return pending
+        previous_summary = "\n".join(
+            f"Part {p.get('part_number')}: {p.get('summary')}"
+            for p in parts[max(0, idx - 2):idx]
+        ) or "This is the opening part."
+        prompt = f"""Expand the following Tamil Instagram serialized story episode into a reel-ready scene plan.
+
+Series title: {state.get('series_tamil_title')}
+Theme: {state.get('theme')}
+Overall summary: {state.get('overall_summary')}
+Main characters: {', '.join(state.get('main_characters', []))}
+Recent context:
+{previous_summary}
+
+Current part details:
+Part number: {part.get('part_number')}
+Part title: {part.get('title')}
+Hook: {part.get('hook')}
+Summary: {part.get('summary')}
+Cliffhanger target ending: {part.get('cliffhanger')}
+
+STRICT REQUIREMENTS:
+1. Output should create a 60-120 second Tamil reel when narrated naturally.
+2. Total narration should be roughly 150-180 spoken words; keep the complete ending.
+3. Create 6 to 9 scenes.
+4. Write like a friend telling a story: about 75% colloquial Tamil in Tamil script
+   and 25% natural English phrases. Include short quoted dialogue, reactions and
+   subtext. Do not narrate stage directions or speaker labels. No fake crying or
+   arbitrary shouting. Each sentence should be at most 22 words.
+5. Each scene must have a SHORT English overlay (2-5 words) and a concrete
+   English stock-video query (2-4 words, visible action, no cinematic adjectives).
+6. The last scene must end with a strong cliffhanger and a natural CTA to watch the next part.
+7. Do NOT use numbered lists or markdown in narration. JSON only.
+8. Open on a dilemma in the first 3 seconds. Establish emotional stakes, plant a
+   clue, show a difficult choice, then reveal an earned reversal near the end.
+   Include a tender or funny human moment before the twist. Resolve one small
+   conflict and end on a consequential question, not an arbitrary mid-sentence cut.
+9. Keep the existing characters and outline continuity. Label the caption as fiction.
+10. Make the first image pose a question even on mute. Show a hand doing something,
+    an onlooker reacting, or a familiar object where it should not be. Stage the
+    later reveal so a viewer could recognize the clue without the narrator naming
+    the emotion. Vary wide, reaction, and detail shots for a reason, not at random.
+    Keep wardrobe, geography and prop details consistent across cuts.
+
+Return ONLY valid JSON:
+{{
+  "part_number": {part.get('part_number')},
+  "part_title": "Tamil title",
+  "caption": "Tamil Instagram caption ending with a next-part hook",
+  "hashtags": ["#tamilreels", "#storytime"],
+  "scenes": [
+    {{
+      "overlay_text": "short English text",
+      "narration": "conversational Tamil-English narration and dialogue",
+      "shot_direction": "framing, a visible action, and what changes in this shot; never spoken",
+      "visual_query": "english stock video query"
+    }}
+  ]
+}}"""
+        text = _generate_with_retry(
+            self.client, self.model_name, prompt, fallback_models=self.fallback_models
+        )
+        episode = json.loads(_clean_json(text))
+        episode["series_id"] = state["series_id"]
+        episode["series_title"] = state.get("series_title")
+        episode["series_tamil_title"] = state.get("series_tamil_title")
+        episode["theme"] = state.get("theme")
+        episode["outline"] = part
+        logger.info(
+            f"Expanded Instagram part {episode.get('part_number')}: "
+            f"{episode.get('part_title')}"
+        )
+        state["pending_episode"] = episode
+        self.save_state(state)
+        return episode
+
+    def revise_episode_duration(self, episode: Dict, measured_seconds: float) -> Dict:
+        """One bounded editorial correction using the actual narrator's pace."""
+        words = sum(len(sc.get("narration", "").split()) for sc in episode["scenes"])
+        target = round(words * 85 / measured_seconds)
+        prompt = f"""Revise this fictional Tamil-English episode to about {target} spoken words.
+Its current narration measured {measured_seconds:.1f} seconds; target about 85 seconds.
+Preserve the characters, scene count, visual_query values, part number, planted clue,
+earned twist and complete ending. Keep natural Tamil-English dialogue. Add meaningful
+dialogue or character action if short; remove repetition if long. No filler or silence.
+Return the same JSON object with revised narration and caption only.
+{json.dumps(episode, ensure_ascii=False)}"""
+        text = _generate_with_retry(self.client, self.model_name, prompt,
+                                    fallback_models=self.fallback_models)
+        revised = json.loads(_clean_json(text))
+        scenes = revised.get("scenes", [])
+        if len(scenes) != len(episode["scenes"]) or any(
+            not isinstance(sc.get("narration"), str) or not sc["narration"].strip()
+            for sc in scenes
+        ):
+            raise ValueError("Duration revision returned invalid scenes")
+        # Preserve series identity and footage rather than accepting model changes.
+        result = dict(episode)
+        result["scenes"] = [{**old, "narration": new["narration"]}
+                            for old, new in zip(episode["scenes"], scenes)]
+        return result
+
+    def mark_part_complete(self, state: Dict, episode: Dict,
+                           reel_path: str, media_id: Optional[str] = None):
+        idx = state.get("next_part_index", 0)
+        state.setdefault("published", []).append({
+            "part_number": episode.get("part_number"),
+            "part_title": episode.get("part_title"),
+            "reel_path": reel_path,
+            "media_id": media_id,
+            "published_at": datetime.now().isoformat(),
+        })
+        state["next_part_index"] = idx + 1
+        state.pop("pending_episode", None)
+        self.save_state(state)
+
+    def remaining_parts(self, state: Dict) -> int:
+        return max(0, len(state.get("parts", [])) - state.get("next_part_index", 0))

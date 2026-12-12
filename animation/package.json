@@ -1,0 +1,13 @@
+{
+  "name": "tamil-original-explainers",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "preview": "node render.mjs --serve",
+    "render": "node render.mjs"
+  },
+  "dependencies": {
+    "playwright": "1.66.0",
+    "three": "0.187.0"
+  }
+}

@@ -1,0 +1,155 @@
+"""
+Unified daily automation runner.
+
+Runs both pipelines in one application entrypoint:
+1. YouTube long-form documentary video (+ optional YouTube Short)
+2. Instagram serialized reel episode (one part per day)
+
+This is intended to be called by GitHub Actions or manually:
+    python automation_runner.py
+"""
+
+import argparse
+import json
+import logging
+import sys
+from datetime import datetime
+from pathlib import Path
+
+from generate_once import run_pipeline
+from instagram_reel_engine import render_instagram_reel, ReelDurationError
+from instagram_story_engine import InstagramStoryEngine
+from instagram_uploader import InstagramUploader
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+)
+logger = logging.getLogger("automation")
+
+
+def run_instagram_pipeline(skip_upload: bool = False) -> dict:
+    result = {
+        "success": False,
+        "series_id": None,
+        "part_number": None,
+        "reel_path": None,
+        "media_id": None,
+        "state_advanced": False,
+        "error": None,
+    }
+    try:
+        from visual_engine import require_motion_source
+        require_motion_source()
+        engine = InstagramStoryEngine()
+        state = engine.ensure_active_series()
+        episode = engine.expand_next_part(state)
+        run_id = datetime.now().strftime("ig_%Y%m%d_%H%M%S")
+        try:
+            reel_path = render_instagram_reel(episode, run_id)
+        except ReelDurationError as exc:
+            logger.info("Revising episode once using measured narration duration")
+            episode = engine.revise_episode_duration(episode, exc.duration)
+            state["pending_episode"] = episode
+            engine.save_state(state)
+            reel_path = render_instagram_reel(episode, run_id + "_revised")
+        if not reel_path:
+            result["error"] = "Instagram reel render failed"
+            return result
+
+        result["series_id"] = state.get("series_id")
+        result["part_number"] = episode.get("part_number")
+        result["reel_path"] = str(reel_path)
+        # Preserve the exact episode/caption that belongs to this render.
+        manifest_path = reel_path.with_suffix(".json")
+        manifest_path.write_text(json.dumps({
+            "episode": episode, "reel_path": str(reel_path),
+            "series_id": state["series_id"], "part_number": episode["part_number"],
+        }, ensure_ascii=False, indent=2), encoding="utf-8")
+        result["manifest_path"] = str(manifest_path)
+
+        media_id = None
+        state_advanced = False
+        if not skip_upload:
+            uploader = InstagramUploader()
+            caption = episode.get("caption", "")
+            hashtags = " ".join(episode.get("hashtags", []))
+            full_caption = f"{caption}\n\n{hashtags}".strip()
+            if uploader.enabled:
+                media_id = uploader.upload_reel(str(reel_path), full_caption)
+                if not media_id:
+                    result["error"] = "Instagram upload failed"
+                    return result
+                engine.mark_part_complete(state, episode, str(reel_path), media_id)
+                state_advanced = True
+            else:
+                raise RuntimeError("Instagram uploader not configured; part not consumed")
+        else:
+            logger.info("Instagram upload skipped; keeping current part unconsumed")
+        result["media_id"] = media_id
+        result["state_advanced"] = state_advanced
+        result["success"] = True
+        return result
+    except Exception as e:
+        logger.error(f"Instagram pipeline failed: {e}", exc_info=True)
+        result["error"] = str(e)
+        return result
+
+
+def run_daily(skip_youtube: bool = False, skip_youtube_upload: bool = False,
+              skip_instagram: bool = False, skip_instagram_upload: bool = False,
+              resolution: str = "1920x1080", fps: int = 30) -> dict:
+    summary = {
+        "success": True,
+        "youtube": None,
+        "instagram": None,
+    }
+
+    if not skip_youtube:
+        logger.info("Running YouTube pipeline...")
+        yt = run_pipeline(
+            skip_upload=skip_youtube_upload,
+            resolution=resolution,
+            fps=fps,
+        )
+        summary["youtube"] = yt
+        if not yt.get("success"):
+            summary["success"] = False
+
+    if not skip_instagram:
+        logger.info("Running Instagram pipeline...")
+        ig = run_instagram_pipeline(skip_upload=skip_instagram_upload)
+        summary["instagram"] = ig
+        if not ig.get("success"):
+            summary["success"] = False
+
+    return summary
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Run daily YouTube + Instagram automation")
+    parser.add_argument("--skip-youtube", action="store_true")
+    parser.add_argument("--skip-youtube-upload", action="store_true")
+    parser.add_argument("--skip-instagram", action="store_true")
+    parser.add_argument("--skip-instagram-upload", action="store_true")
+    parser.add_argument("--resolution", default="1920x1080")
+    parser.add_argument("--fps", type=int, default=30)
+    args = parser.parse_args()
+
+    for d in ["audio_output", "videos", "images", "stock_videos", "thumbnails", "temp", "state"]:
+        Path(d).mkdir(exist_ok=True)
+
+    summary = run_daily(
+        skip_youtube=args.skip_youtube,
+        skip_youtube_upload=args.skip_youtube_upload,
+        skip_instagram=args.skip_instagram,
+        skip_instagram_upload=args.skip_instagram_upload,
+        resolution=args.resolution,
+        fps=args.fps,
+    )
+    print(json.dumps(summary, ensure_ascii=False, indent=2))
+    sys.exit(0 if summary["success"] else 1)
+
+
+if __name__ == "__main__":
+    main()

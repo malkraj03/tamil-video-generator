@@ -1,0 +1,342 @@
+"""Offline regression checks for the bilingual motion-video contract."""
+
+import json
+import base64
+from io import BytesIO
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+from pydub import AudioSegment
+from pydub.generators import Sine
+
+from caption_engine import caption_pages, translate_captions, write_srt
+from tts_engine import SentenceAudio, TTSEngine, _master_voice
+from visual_engine import require_motion_coverage, require_motion_source, _pick_best_video_file
+from natural_speech import GeminiNarrator, delivery_style, select_narration_profile
+
+
+class RenderContracts(unittest.TestCase):
+    def test_publishing_receipt_prevents_duplicate_or_uncertain_uploads(self):
+        from publish_prepared import _publish_once
+        from unittest.mock import Mock
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            video = root / "video.mp4"
+            video.write_bytes(b"rendered-artifact")
+            receipt, path = {}, root / "receipt.json"
+            upload = Mock(return_value="confirmed-id")
+            self.assertEqual(_publish_once(path, receipt, "video", video, upload), "confirmed-id")
+            loaded = json.loads(path.read_text())
+            self.assertEqual(_publish_once(path, loaded, "video", video, upload), "confirmed-id")
+            upload.assert_called_once()
+            failed = Mock(return_value=None)
+            with self.assertRaisesRegex(RuntimeError, "no ID"):
+                _publish_once(path, loaded, "reel", video, failed)
+            with self.assertRaisesRegex(RuntimeError, "uncertain"):
+                _publish_once(path, loaded, "reel", video, failed)
+            failed.assert_called_once()
+
+    def test_hosted_instagram_upload_skips_binary_and_waits_for_processing(self):
+        from instagram_uploader import InstagramUploader
+        def response(data):
+            return SimpleNamespace(status_code=200, text=json.dumps(data), json=lambda: data)
+        with tempfile.TemporaryDirectory() as directory, \
+                patch("instagram_uploader.requests.post") as post, \
+                patch("instagram_uploader.requests.get") as get:
+            video = Path(directory) / "reel.mp4"
+            video.touch()
+            post.side_effect = [response({"id": "container"}), response({"id": "published"})]
+            get.return_value = response({"status_code": "FINISHED"})
+            result = InstagramUploader("test-token", "test-user").upload_reel(
+                str(video), "Fictional story", video_url="https://example.com/reel.mp4")
+            self.assertEqual(result, "published")
+            self.assertEqual(post.call_count, 2)
+            created = post.call_args_list[0].kwargs["data"]
+            self.assertIn("video_url", created)
+            self.assertNotIn("upload_type", created)
+            get.assert_called_once()
+
+    def test_short_footage_loops_in_both_renderers(self):
+        import numpy as np
+        from moviepy.editor import VideoClip
+        from video_engine import VideoEngine, _THEMES
+        from shorts_engine import _vertical_bg
+
+        def fixture():
+            return VideoClip(lambda t: np.full((18, 32, 3), 100 + int(t * 100),
+                                              dtype=np.uint8), duration=.25)
+
+        audio = SentenceAudio("Test", Path("unused"), .8, 0, "Hook", "Test", 0)
+        engine = VideoEngine()
+        engine.w, engine.h = 32, 18
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "fixture.mp4"
+            path.touch()
+            with patch("video_engine.VideoFileClip", side_effect=lambda *a, **k: fixture()):
+                clip = engine._video_sentence_clip(path, audio, _THEMES[0], .8, with_captions=False)
+                self.assertEqual(clip.get_frame(.7).shape, (18, 32, 3))
+                self.assertAlmostEqual(clip.duration, .8)
+                clip.close()
+            with patch("shorts_engine.VideoFileClip", side_effect=lambda *a, **k: fixture()), \
+                    patch("shorts_engine.TEMP_DIR", Path(directory)):
+                clip = _vertical_bg(path, None, audio, _THEMES[0], .8, 270, 480,
+                                    with_captions=False)
+                self.assertEqual(clip.get_frame(.7).shape, (480, 270, 3))
+                self.assertAlmostEqual(clip.duration, .8)
+                clip.close()
+
+    def test_continuous_chapter_keeps_all_motion_shots_and_duration(self):
+        with tempfile.TemporaryDirectory() as directory, \
+                patch("natural_speech.GeminiNarrator") as factory:
+            factory.return_value.purpose = "facts"
+            tone = Sine(220).to_audio_segment(duration=2000)
+            factory.return_value.synthesize.side_effect = (
+                lambda text, output, section: tone.export(output, format="wav")
+            )
+            engine = TTSEngine(output_dir=Path(directory), provider="gemini")
+            audios = engine.generate_scene_audio([
+                {"section": "Hook", "sentences": ["First visual shot."]},
+                {"section": "Hook", "sentences": ["Second visual shot here."]},
+                {"section": "Introduction", "sentences": ["A new chapter begins."]},
+            ], "chapter")
+            self.assertEqual(factory.return_value.synthesize.call_count, 2)
+            self.assertEqual([idx for a in audios for idx, _ in a.visual_shots], [0, 1, 2])
+            for audio in audios:
+                self.assertAlmostEqual(sum(d for _, d in audio.visual_shots),
+                                       audio.clip_duration_s)
+            self.assertEqual(audios[0].sentence, "First visual shot. Second visual shot here.")
+
+    def test_story_uses_one_connected_request_across_shot_labels(self):
+        with tempfile.TemporaryDirectory() as directory, \
+                patch("natural_speech.GeminiNarrator") as factory:
+            factory.return_value.purpose = "story"
+            tone = Sine(220).to_audio_segment(duration=1000)
+            factory.return_value.synthesize.side_effect = (
+                lambda text, output, section: tone.export(output, format="wav")
+            )
+            engine = TTSEngine(output_dir=Path(directory), provider="gemini", purpose="story")
+            audios = engine.generate_scene_audio([
+                {"section": "A difficult choice", "sentences": ["She held the letter."]},
+                {"section": "The surprise", "sentences": ["His name was inside."]},
+            ], "story")
+            self.assertEqual(len(audios), 1)
+            self.assertEqual(factory.return_value.synthesize.call_count, 1)
+            self.assertEqual(audios[0].section, "Story")
+            self.assertEqual([idx for idx, _ in audios[0].visual_shots], [0, 1])
+
+    def test_resume_draft_uses_saved_content_and_rejects_missing_shots(self):
+        from generate_once import _load_draft
+        with tempfile.TemporaryDirectory() as directory, \
+                patch("visual_engine.require_motion_coverage") as coverage:
+            root = Path(directory)
+            image, video, draft_path = root / "image.jpg", root / "video.mp4", root / "draft.json"
+            image.write_bytes(b"image")
+            video.write_bytes(b"video")
+            draft = {
+                "run_id": "saved_draft", "topic": {"topic": "Saved topic"},
+                "script": "Saved script.", "scenes": [{"sentences": ["Saved script."]}],
+                "scene_images": [str(image)], "scene_videos": [str(video)],
+            }
+            draft_path.write_text(json.dumps(draft))
+            loaded = _load_draft(draft_path)
+            self.assertEqual(loaded[:3], ("saved_draft", draft["topic"], "Saved script."))
+            coverage.assert_called_once_with([video], 1)
+            draft["scene_videos"] = []
+            draft_path.write_text(json.dumps(draft))
+            with self.assertRaisesRegex(ValueError, "does not match"):
+                _load_draft(draft_path)
+
+    def test_pending_episode_is_reused_and_cleared_only_on_completion(self):
+        from instagram_story_engine import InstagramStoryEngine
+        engine = InstagramStoryEngine.__new__(InstagramStoryEngine)
+        episode = {"series_id": "series", "part_number": 1, "part_title": "Part one"}
+        state = {
+            "series_id": "series", "next_part_index": 0,
+            "parts": [{"part_number": 1}], "pending_episode": episode,
+        }
+        with patch.object(engine, "save_state") as save:
+            self.assertIs(engine.expand_next_part(state), episode)
+            self.assertEqual(state["next_part_index"], 0)
+            save.assert_not_called()
+            engine.mark_part_complete(state, episode, "reel.mp4", "published-id")
+            self.assertEqual(state["next_part_index"], 1)
+            self.assertNotIn("pending_episode", state)
+            save.assert_called_once()
+
+    def test_approved_profiles_follow_content_and_keep_story_casting(self):
+        cases = [
+            ("facts", "Tamil History", "", "explanatory_facts", "Charon"),
+            ("facts", "Science Facts", "", "explanatory_facts", "Charon"),
+            ("facts", "Unknown & Surprising Facts", "Ancient surprises", "warm_facts", "Sulafat"),
+            ("facts", "Psychology", "", "warm_facts", "Sulafat"),
+            ("facts", "", "Ancient engineering", "explanatory_facts", "Charon"),
+            ("facts", "", "Why a chair feels comfortable", "warm_facts", "Sulafat"),
+            ("story", "Indian History", "A mother's sacrifice", "emotional_story", "Sulafat"),
+            ("story", "Trending Topics", "An unexpected reunion", "emotional_story", "Sulafat"),
+        ]
+        for purpose, category, topic, name, voice in cases:
+            with self.subTest(purpose=purpose, category=category, topic=topic):
+                profile = select_narration_profile(purpose, category, topic)
+                self.assertEqual((profile.name, profile.voice, profile.purpose),
+                                 (name, voice, purpose))
+
+    def test_voice_override_preserves_story_delivery(self):
+        profile = select_narration_profile("story", voice_override=" charon ")
+        self.assertEqual((profile.voice, profile.purpose), ("Charon", "story"))
+        self.assertEqual(select_narration_profile("facts", "World History",
+                                                 voice_override=" AUTO ").voice, "Charon")
+        with self.assertRaises(ValueError):
+            select_narration_profile(voice_override="unrecognized")
+
+    def test_one_narrator_spans_sections_and_explicit_audition_voice_wins(self):
+        with tempfile.TemporaryDirectory() as directory, \
+                patch("natural_speech.GeminiNarrator") as factory, \
+                patch.dict("os.environ", {"GEMINI_TTS_VOICE": "auto"}):
+            tone = Sine(220).to_audio_segment(duration=500)
+            factory.return_value.synthesize.side_effect = (
+                lambda text, output, section: tone.export(output, format="wav")
+            )
+            engine = TTSEngine(output_dir=Path(directory), provider="gemini",
+                               category="Engineering Marvels")
+            audios = engine.generate_scene_audio([
+                {"section": "Hook", "sentences": ["Have you wondered why?"]},
+                {"section": "Deep Dive", "sentences": ["Here is the explanation."]},
+            ], "casting")
+            factory.assert_called_once()
+            self.assertEqual(factory.call_args.kwargs["voice"], "Charon")
+            self.assertEqual(len(audios), 2)
+            self.assertEqual([call.args[2] for call in factory.return_value.synthesize.call_args_list],
+                             ["Hook", "Deep Dive"])
+            self.assertNotEqual(delivery_style("Hook", "facts"),
+                                delivery_style("Deep Dive", "facts"))
+            with patch.dict("os.environ", {"GEMINI_TTS_VOICE": "Charon"}):
+                audition = TTSEngine(output_dir=Path(directory), provider="gemini",
+                                      expressive_voice="Sulafat", category="Science Facts")
+            self.assertEqual(audition.narration_profile.voice, "Sulafat")
+
+    def test_expressive_audio_is_cached_and_instructions_are_metadata(self):
+        buffer = BytesIO()
+        Sine(220).to_audio_segment(duration=1000).export(buffer, format="wav")
+        block = SimpleNamespace(data=base64.b64encode(buffer.getvalue()).decode())
+        with tempfile.TemporaryDirectory() as directory, patch("natural_speech.GEMINI_API_KEY", "fixture"), \
+                patch("natural_speech.genai.Client") as factory:
+            factory.return_value.interactions.create.return_value = SimpleNamespace(output_audio=block)
+            narrator = GeminiNarrator("test", "Sulafat", Path(directory) / "cache")
+            narrator.synthesize("ஒரு second யோசிங்க.", Path(directory) / "first.wav", "Hook")
+            narrator.synthesize("ஒரு second யோசிங்க.", Path(directory) / "second.wav", "Hook")
+            self.assertEqual(factory.return_value.interactions.create.call_count, 1)
+            kwargs = factory.return_value.interactions.create.call_args.kwargs
+            self.assertEqual(kwargs["timeout"], 120.0)
+            self.assertEqual(factory.call_args.kwargs["http_options"]["retry_options"]["attempts"], 1)
+            part = kwargs["input"][0]["content"][0]
+            self.assertEqual(part["text"], "ஒரு second யோசிங்க.")
+            self.assertEqual(part["annotations"][0]["type"], "speech_metadata")
+            self.assertEqual((Path(directory) / "first.wav").read_bytes(),
+                             (Path(directory) / "second.wav").read_bytes())
+
+    def test_expressive_quota_error_has_bounded_retries_and_no_downgrade(self):
+        error = RuntimeError("quota")
+        error.status_code = 429
+        with tempfile.TemporaryDirectory() as directory, patch("natural_speech.GEMINI_API_KEY", "fixture"), \
+                patch.dict("os.environ", {"GEMINI_TTS_FALLBACK_MODEL": ""}), \
+                patch("natural_speech.genai.Client") as factory, \
+                patch("natural_speech.time.sleep"):
+            factory.return_value.interactions.create.side_effect = error
+            narrator = GeminiNarrator("test", "Sulafat", Path(directory))
+            with self.assertRaisesRegex(RuntimeError, "No automatic downgrade"):
+                narrator.synthesize("Hello there", Path(directory) / "speech.wav", "Hook")
+            self.assertEqual(factory.return_value.interactions.create.call_count, 3)
+
+    def test_connected_speech_preserves_dialogue(self):
+        sentences = ["இது ஒரு test.", "Actually, it is interesting!", "நீங்க என்ன நினைக்கிறீங்க?"]
+        grouped = TTSEngine._connected_utterances(sentences)
+        self.assertEqual(grouped, [" ".join(sentences)])
+        self.assertNotEqual(delivery_style("Hook", "facts"), delivery_style("Hook", "story"))
+
+    def test_no_source_fails_before_generation(self):
+        with tempfile.TemporaryDirectory() as directory, \
+                patch("visual_engine.STOCK_VIDEO_DIR", Path(directory)), \
+                patch("visual_engine.PEXELS_API_KEY", ""), \
+                patch("visual_engine.PIXABAY_API_KEY", ""):
+            with self.assertRaisesRegex(ValueError, "No motion footage source"):
+                require_motion_source()
+
+    def test_narration_captions_and_picture_share_timeline(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            path = root / "voice.wav"
+            Sine(220).to_audio_segment(duration=800).export(path, format="wav")
+            audios = [
+                SentenceAudio("இது ஒரு test.", path, .8, 0, "Hook", "This is a test."),
+                SentenceAudio("Next question?", path, .8, 1, "Hook", "What happens next?"),
+                SentenceAudio("முடிவு.", path, .8, 2, "Conclusion", "Here is the answer."),
+            ]
+            output = TTSEngine(output_dir=root, provider="edge").combine_audio(audios, "test")
+            picture_duration = sum(a.clip_duration_s for a in audios)
+            self.assertAlmostEqual(len(AudioSegment.from_file(output)) / 1000,
+                                   picture_duration, delta=.03)
+            # A visual shot cut is not an extra scene pause.
+            self.assertLess(audios[0].gap_after_s, .7)
+            self.assertEqual(audios[-1].gap_after_s, 0)
+            caption_duration = sum(d for a in audios for _, d in caption_pages(a))
+            self.assertAlmostEqual(caption_duration, picture_duration, places=5)
+            write_srt(audios, root / "test.srt", offset=5)
+            self.assertIn("00:00:05,000", (root / "test.srt").read_text())
+
+    def test_caption_translation_requires_order_and_english(self):
+        engine = SimpleNamespace(client=None, model_name="test", fallback_models=[])
+        audio = SentenceAudio("வணக்கம்!", Path("unused"), 1, 0, "Hook")
+        for output in [
+            [], [{"id": 1, "text": "Hello!"}], [{"id": 0, "text": "வணக்கம்"}]
+        ]:
+            with patch("caption_engine._generate_with_retry", return_value=json.dumps(output)):
+                with self.assertRaises(ValueError):
+                    translate_captions([audio], engine)
+        with patch("caption_engine._generate_with_retry",
+                   return_value='[{"id":0,"text":"Hello!"}]'):
+            translate_captions([audio], engine)
+        self.assertEqual(audio.subtitle, "Hello!")
+
+    def test_caption_pages_preserve_every_word(self):
+        text = " ".join(f"word{i}" for i in range(31))
+        audio = SentenceAudio("spoken", Path("unused"), 9, 0, "Hook", text, .5)
+        pages = caption_pages(audio)
+        self.assertEqual(" ".join(p for p, _ in pages), text)
+        self.assertTrue(all(len(p.split()) <= 9 for p, _ in pages))
+        self.assertAlmostEqual(sum(d for _, d in pages), 9.5)
+
+    def test_failed_tts_does_not_silently_delete_dialogue(self):
+        with tempfile.TemporaryDirectory() as directory:
+            engine = TTSEngine(output_dir=Path(directory), provider="edge")
+            with patch.object(engine, "_tts", side_effect=RuntimeError("unavailable")), \
+                    patch("tts_engine.time.sleep"):
+                with self.assertRaises(RuntimeError):
+                    engine.generate_scene_audio([{"section": "Hook", "sentences": ["Hello friend."]}], "test")
+
+    def test_voice_master_has_headroom(self):
+        audio = _master_voice(Sine(220).to_audio_segment(duration=500).apply_gain(-20))
+        self.assertLessEqual(audio.max_dBFS, -2.9)
+
+    def test_missing_or_corrupt_video_blocks_motion_run(self):
+        with self.assertRaises(ValueError):
+            require_motion_coverage([None], 1)
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "bad.mp4"
+            path.write_bytes(b"not video")
+            with self.assertRaises(ValueError):
+                require_motion_coverage([path], 1)
+
+    def test_portrait_video_selection(self):
+        def variant(w, h, link):
+            return dict(width=w, height=h, link=link, file_type="video/mp4", quality="hd")
+        result = _pick_best_video_file({"video_files": [
+            variant(1920, 1080, "landscape"), variant(1080, 1920, "portrait")
+        ]}, 1080, 1920)
+        self.assertEqual(result, "portrait")
+
+
+if __name__ == "__main__":
+    unittest.main()

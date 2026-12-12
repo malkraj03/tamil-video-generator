@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Original 3D Explainer Preview</title>
+  <style>
+    body{margin:0;background:#122633;color:#eaf5f7;font:16px Arial,sans-serif;text-align:center}
+    main{max-width:900px;margin:auto;padding:20px}
+    h1{font-size:24px;margin:0 0 10px}
+    p{font-size:14px;color:#b2c8d2}
+    video{display:block;max-height:78vh;max-width:100%;margin:20px auto;background:#000;border-radius:12px}
+    a{color:#77dced}
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Original 3D preview</h1>
+    <p>Original 3D preview · Tamil–English narration · English captions</p>
+    <video controls playsinline preload="metadata" src="/preview.mp4"></video>
+    <p><a href="/preview.mp4" download="fridge_3d_preview.mp4">Download this video</a></p>
+  </main>
+  <script>
+    fetch('/manifest.json').then(r=>r.json()).then(board=>{
+      document.querySelector('h1').textContent=board.title || 'Original 3D preview';
+      document.querySelector('a[download]').download=(board.kind==='story'?'story':'fridge')+'_3d_preview.mp4';
+    });
+  </script>
+</body>
+</html>

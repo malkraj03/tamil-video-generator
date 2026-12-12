@@ -1,92 +1,213 @@
-name: Generate Tamil Video & Upload to YouTube
-
+name: Daily YouTube + Instagram Automation
 on:
-  # Twice daily schedule
-  # 08:00 IST = 02:30 UTC
-  # 20:00 IST = 14:30 UTC
+  push:
+    branches: [main]
+    paths: ['**.py', 'requirements.txt', 'animation/**', '.github/workflows/generate_video.yml']
   schedule:
-    - cron: '30 2 * * *'
-    - cron: '30 14 * * *'
-
+    - cron: '30 10 * * *' # Start at 16:00 IST; publishing follows rendering.
   workflow_dispatch:
     inputs:
-      resolution:
-        description: 'Video resolution'
-        required: false
-        default: '1920x1080'
-      skip_upload:
-        description: 'Skip YouTube upload (for testing)'
-        required: false
-        default: 'false'
+      dry_run:
+        description: Generate and validate without publishing
         type: boolean
+        default: true
+
+concurrency:
+  group: daily-media-delivery
+  cancel-in-progress: false
 
 jobs:
-  generate-and-upload:
+  deployment-check:
+    if: github.event_name == 'push'
     runs-on: ubuntu-latest
-    timeout-minutes: 90
-
+    permissions:
+      contents: read
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Set up Python 3.10
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.10'
-          cache: 'pip'
-
-      - name: Install system dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            ffmpeg \
-            imagemagick \
-            fonts-noto \
-            fonts-noto-cjk-extra \
-            fonts-noto-extra \
-            libsm6 \
-            libxext6 \
-            libxrender-dev
-
-      - name: Install Python dependencies
-        run: |
-          pip install --upgrade pip
-          pip install -r requirements.txt
-
-      - name: Create output directories
-        run: mkdir -p audio_output videos images thumbnails temp
-
-      - name: Generate video and upload to YouTube
+      - name: Verify production secrets are configured (names only)
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          PIXABAY_API_KEY: ${{ secrets.PIXABAY_API_KEY }}
           PEXELS_API_KEY: ${{ secrets.PEXELS_API_KEY }}
           YOUTUBE_CLIENT_ID: ${{ secrets.YOUTUBE_CLIENT_ID }}
           YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
           YOUTUBE_REFRESH_TOKEN: ${{ secrets.YOUTUBE_REFRESH_TOKEN }}
+          INSTAGRAM_IG_USER_ID: ${{ secrets.INSTAGRAM_IG_USER_ID }}
+          INSTAGRAM_ACCESS_TOKEN: ${{ secrets.INSTAGRAM_ACCESS_TOKEN }}
         run: |
-          RESOLUTION=${{ github.event.inputs.resolution || '1920x1080' }}
-          SKIP_UPLOAD=${{ github.event.inputs.skip_upload || 'false' }}
-
-          ARGS="--resolution $RESOLUTION --fps 30"
-
-          if [ "$SKIP_UPLOAD" = "true" ]; then
-            ARGS="$ARGS --skip-upload"
+          failed=0
+          for name in GEMINI_API_KEY YOUTUBE_CLIENT_ID YOUTUBE_CLIENT_SECRET YOUTUBE_REFRESH_TOKEN INSTAGRAM_IG_USER_ID INSTAGRAM_ACCESS_TOKEN; do
+            if [[ -z "${!name}" ]]; then echo "::error::Missing GitHub secret: $name"; failed=1; fi
+          done
+          if [[ -z "$PIXABAY_API_KEY$PEXELS_API_KEY" ]]; then
+            echo "::error::Configure PIXABAY_API_KEY or PEXELS_API_KEY"; failed=1
           fi
+          exit "$failed"
+  deliver:
+    if: github.event_name != 'push' && github.ref_name == github.event.repository.default_branch
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    permissions:
+      contents: write # Encrypted recoverable journal on automation-state
+      actions: read
+    env:
+      DRY_RUN: ${{ inputs.dry_run || false }}
+      DELIVERY_ARTIFACT: delivery-${{ github.run_id }}-${{ github.run_attempt }}
+      TTS_PROVIDER: gemini
+      GEMINI_TTS_MODEL: ${{ vars.GEMINI_TTS_MODEL || 'gemini-3.8-flash-tts' }}
+      GEMINI_TTS_FALLBACK_MODEL: ${{ vars.GEMINI_TTS_FALLBACK_MODEL || 'gemini-3.8-flash-lite-tts' }}
+      GEMINI_TTS_VOICE: ${{ vars.GEMINI_TTS_VOICE || 'auto' }}
+      INSTAGRAM_GEMINI_TTS_VOICE: ${{ vars.INSTAGRAM_GEMINI_TTS_VOICE || 'auto' }}
+      CHANNEL_NAME: ${{ vars.CHANNEL_NAME || 'Tamil Facts & History' }}
+      CHANNEL_HANDLE: ${{ vars.CHANNEL_HANDLE || '@TamilFactsHistory' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install rendering dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y ffmpeg fonts-noto-core fonts-noto-extra
+          pip install -r requirements.txt
+          npm ci --prefix animation
+          animation/node_modules/.bin/playwright install --with-deps chromium
 
-          python generate_once.py $ARGS
+      - name: Offline release checks
+        run: python -m unittest test_render_contracts test_daily_delivery -q
 
-      - name: Upload video artifact (for debugging)
-        if: always()
+      - name: Look for the previous scheduler's series cursor (migration only)
+        uses: actions/cache/restore@v4
+        continue-on-error: true
+        with:
+          path: |
+            state
+            used_topics.json
+            videos.db
+          key: migration-${{ github.run_id }}
+          restore-keys: automation-state-
+      - name: Restore encrypted publication state
+        env:
+          YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
+          STATE_ENCRYPTION_KEY: ${{ secrets.STATE_ENCRYPTION_KEY }}
+        run: |
+          dir="$RUNNER_TEMP/media-state"
+          existing=$(git ls-remote --heads origin refs/heads/automation-state)
+          if [[ -n "$existing" ]]; then
+            git fetch origin refs/heads/automation-state
+            git worktree add --detach "$dir" FETCH_HEAD
+            # Never combine a stale cached cursor with the live encrypted ledger.
+            echo "AUTOMATION_STATE_DIR=$RUNNER_TEMP/live-media-state" >> "$GITHUB_ENV"
+            export AUTOMATION_STATE_DIR="$RUNNER_TEMP/live-media-state"
+          else
+            git worktree add --detach --no-checkout "$dir" HEAD
+            git -C "$dir" switch --orphan automation-state
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          AUTOMATION_STATE_GIT="$dir" python daily_state.py
+          if [[ -z "$existing" && "$DRY_RUN" != true && -f state/instagram_series_state.json ]]; then
+            AUTOMATION_STATE_GIT="$dir" python -c 'from config import INSTAGRAM_SERIES_FILE; from daily_state import checkpoint; checkpoint(INSTAGRAM_SERIES_FILE)'
+          fi
+          if [[ "$DRY_RUN" != true ]]; then echo "AUTOMATION_STATE_GIT=$dir" >> "$GITHUB_ENV"; fi
+
+      - name: Select a fresh or interrupted delivery
+        id: plan
+        run: |
+          python - <<'PY'
+          import json, os
+          from datetime import datetime
+          from zoneinfo import ZoneInfo
+          from config import STATE_DIR
+          path = STATE_DIR / "delivery.json"
+          journal = json.loads(path.read_text()) if path.exists() else {}
+          pending = journal.get("pending")
+          today = datetime.now(ZoneInfo("Asia/Kolkata")).date().isoformat()
+          mode = "resume" if pending else "done" if journal.get("completed_day") == today else "new"
+          if os.environ["DRY_RUN"] == "true":
+              mode = "new"
+              if path.exists():
+                  # Dry runs use a local-only journal, never the durable cursor.
+                  path.write_text(json.dumps({k:v for k,v in journal.items() if k not in ("pending","completed_day")}))
+          with open(os.environ["GITHUB_OUTPUT"], "a") as f:
+              print("mode="+mode, file=f)
+              if mode == "resume":
+                  print("run_id="+pending["run_id"], "artifact="+pending["artifact"], sep="\n", file=f)
+          PY
+      - name: Recover exact prepared files
+        if: steps.plan.outputs.mode == 'resume'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PREVIOUS_RUN: ${{ steps.plan.outputs.run_id }}
+          PREVIOUS_ARTIFACT: ${{ steps.plan.outputs.artifact }}
+        run: |
+          gh run download "$PREVIOUS_RUN" --name "$PREVIOUS_ARTIFACT" --dir temp/delivery
+          echo "DELIVERY_ARTIFACT=$PREVIOUS_ARTIFACT" >> "$GITHUB_ENV"
+      - name: Restore generation caches
+        if: steps.plan.outputs.mode == 'new'
+        continue-on-error: true
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            audio_output/speech_cache
+            temp/caption_cache
+            used_topics.json
+          key: generation-v2-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: generation-v2-
+      - name: Generate and validate narrated releases
+        if: steps.plan.outputs.mode == 'new'
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          PEXELS_API_KEY: ${{ secrets.PEXELS_API_KEY }}
+          PIXABAY_API_KEY: ${{ secrets.PIXABAY_API_KEY }}
+          YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
+          STATE_ENCRYPTION_KEY: ${{ secrets.STATE_ENCRYPTION_KEY }}
+        run: python daily_delivery.py prepare
+      - name: Keep expensive completed speech even on partial failure
+        if: always() && steps.plan.outputs.mode == 'new'
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            audio_output/speech_cache
+            temp/caption_cache
+            used_topics.json
+          key: generation-v2-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Freeze validated files before any upload
+        if: steps.plan.outputs.mode == 'new'
         uses: actions/upload-artifact@v4
         with:
-          name: generated-video-${{ github.run_id }}
-          path: |
-            videos/*.mp4
-            thumbnails/*.jpg
-          retention-days: 3
-          if-no-files-found: ignore
-
-      - name: Cleanup
-        if: always()
+          name: ${{ env.DELIVERY_ARTIFACT }}
+          path: temp/delivery/
+          retention-days: 14
+          compression-level: 0
+          if-no-files-found: error
+      - name: Check all outputs in dry-run mode
+        if: env.DRY_RUN == 'true'
         run: |
-          rm -rf audio_output/* temp/*
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          plan = json.loads(Path("temp/delivery/plan.json").read_text())
+          if plan["errors"]:
+              raise SystemExit("; ".join(plan["errors"]))
+          PY
+      - name: Publish to YouTube, Shorts and Instagram
+        if: steps.plan.outputs.mode != 'done' && env.DRY_RUN != 'true'
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          YOUTUBE_CLIENT_ID: ${{ secrets.YOUTUBE_CLIENT_ID }}
+          YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
+          YOUTUBE_REFRESH_TOKEN: ${{ secrets.YOUTUBE_REFRESH_TOKEN }}
+          INSTAGRAM_IG_USER_ID: ${{ secrets.INSTAGRAM_IG_USER_ID }}
+          INSTAGRAM_ACCESS_TOKEN: ${{ secrets.INSTAGRAM_ACCESS_TOKEN }}
+          STATE_ENCRYPTION_KEY: ${{ secrets.STATE_ENCRYPTION_KEY }}
+          REEL_STAGING_BUCKET: ${{ vars.REEL_STAGING_BUCKET }}
+          REEL_STAGING_ENDPOINT: ${{ vars.REEL_STAGING_ENDPOINT }}
+          AWS_DEFAULT_REGION: ${{ vars.REEL_STAGING_REGION || 'us-east-1' }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.REEL_STAGING_ACCESS_KEY }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.REEL_STAGING_SECRET_KEY }}
+        run: python daily_delivery.py publish

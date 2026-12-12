@@ -5,16 +5,24 @@ numpy>=1.24.3
 # TTS
 edge-tts>=7.0.0
 pydub>=0.25.1
+audioop-lts>=0.2.2; python_version >= "3.13"
 
 # Image processing
 Pillow>=10.1.0
 requests>=2.31.0
 
 # AI content generation (Gemini free tier)
-google-genai>=2.0.0
+google-genai>=3.9.0,<4
+
+# Private S3-compatible staging for Instagram's HTTPS ingestion mode
+boto3>=1.35,<2
+cryptography>=42
 
 # YouTube upload
 google-auth-oauthlib>=1.2.0
 google-auth-httplib2>=0.2.0
 google-api-python-client>=2.100.0
 google-auth>=2.23.0
+
+# Optional local scheduling (legacy CLI / local daemon mode)
+APScheduler>=3.10.4

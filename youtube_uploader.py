@@ -147,12 +147,20 @@ class YouTubeUploader:
             if len(description) > 5000:
                 description = description[:4997] + "..."
 
+            # YouTube limits combined tag characters, not the number of tags.
+            safe_tags, tag_chars = [], 0
+            for tag in tags:
+                tag = str(tag).strip()
+                cost = len(tag) + 3
+                if tag and tag_chars + cost <= 450:
+                    safe_tags.append(tag)
+                    tag_chars += cost
             # Prepare request body
             body = {
                 'snippet': {
                     'title': title,
                     'description': description,
-                    'tags': tags[:500],  # YouTube tag limit
+                    'tags': safe_tags,
                     'categoryId': category_id,
                     'defaultLanguage': 'ta',
                     'defaultAudioLanguage': 'ta'

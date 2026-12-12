@@ -82,7 +82,7 @@ def _generate_with_retry(client, model_name: str, prompt: str,
                 return resp.text
             except Exception as exc:
                 last_exc = exc
-                status = getattr(exc, "status", None)
+                status = getattr(exc, "code", None) or getattr(exc, "status_code", None) or getattr(exc, "status", None)
                 try:
                     code = int(status) if status is not None else None
                 except (TypeError, ValueError):
@@ -152,17 +152,35 @@ class GeminiEngine:
         category = random.choice(CONTENT_CATEGORIES)
         recent = "\n".join(f"- {t}" for t in self.used_topics[-30:]) or "None yet"
 
+        # Pull real search-demand data so topics align with what viewers
+        # are actively searching for (improves discoverability/SEO).
+        trending = []
+        try:
+            from trend_research import get_trending_topics
+            trending = get_trending_topics(category)
+        except Exception as e:
+            logger.warning(f"Trend research unavailable: {e}")
+        trending_block = "\n".join(f"- {t}" for t in trending[:15]) or "None available"
+
         prompt = f"""You are a Tamil YouTube content creator whose channel covers facts, history, science, technology, and mysteries.
 
 Generate ONE specific, engaging video topic in the category: **{category}**
 
 The topic must:
 1. Be interesting to Tamil-speaking audiences (college students, professionals, curious viewers).
-2. Have enough depth for a 10-15 minute documentary-style video.
+2. Fit a 5-10 minute conversational video: fun facts, ancient stories, or a well-supported current trend.
 3. Not be overly broad ("History of India") or trivially narrow.
-4. Have visual storytelling potential.
-5. Be clearly different from these recently covered topics:
+4. Have STRONG visual storytelling potential with multiple scene changes, archival-style moments, comparisons, or extreme/rare facts.
+5. Have a surprising question, a playful analogy, and a satisfying factual payoff.
+   Separate historical evidence from legend. Search suggestions are not evidence
+   that news is true. Avoid unverified breaking-news claims and invented statistics.
+6. Be clearly different from these recently covered topics:
 {recent}
+
+Where possible, align the topic with REAL search demand on YouTube. These are
+phrases viewers are currently searching for in this category — use them as
+inspiration (do NOT copy verbatim, find a fresh angle):
+{trending_block}
 
 Return ONLY valid JSON — no markdown fences, no extra text:
 {{
@@ -176,6 +194,9 @@ Return ONLY valid JSON — no markdown fences, no extra text:
 
         text = _generate_with_retry(self.client, self.model_name, prompt, fallback_models=self.fallback_models)
         data = json.loads(_clean_json(text))
+        if not isinstance(data, dict) or not isinstance(data.get("topic"), str) or not data["topic"].strip():
+            raise ValueError("Topic response is missing a usable topic")
+        data["category"] = data.get("category") or category
 
         self.used_topics.append(data["topic"])
         self._save_used_topics()
@@ -183,7 +204,7 @@ Return ONLY valid JSON — no markdown fences, no extra text:
         return data
 
     def generate_script(self, topic_data: Dict) -> str:
-        """Generate a ~2500-word conversational Tamil narration script."""
+        """Generate a concise conversational Tamil-English host script."""
         topic = topic_data["topic"]
         tamil_topic = topic_data.get("tamil_topic", topic)
         angle = topic_data.get("angle", "")
@@ -191,7 +212,8 @@ Return ONLY valid JSON — no markdown fences, no extra text:
 
         prompt = f"""You are a professional Tamil YouTube scriptwriter known for engaging, conversational narration — like a popular Tamil creator who keeps viewers hooked.
 
-Write a COMPLETE narration script for a **12-minute** Tamil YouTube video.
+Write a COMPLETE narration script for a **5-10 minute** Tamil-English YouTube video.
+Aim for 7 minutes, about 700-850 spoken words. Leave room for natural pauses.
 
 Topic: {topic}
 Tamil title: {tamil_topic}
@@ -202,9 +224,13 @@ Key points to cover:
 ═══ STRICT REQUIREMENTS ═══
 
 1. Write in NATURAL, CONVERSATIONAL Tamil — the way a popular Tamil YouTuber speaks casually yet informatively. NOT formal literary Tamil. NOT textbook Tamil.
-2. The script MUST be approximately **2500 Tamil words** (critical for 12 minutes of narration at normal speaking pace).
+2. Use 700-850 spoken words in total. No padding, repeated teasers, or lengthy intro.
 3. Do NOT use numbered lists, bullet points, or markdown in the narration.
-4. Do NOT use English words except those commonly used in everyday Tamil (phone, computer, science, technology, etc.).
+4. Use natural code-switching: roughly 75% colloquial Tamil in Tamil script and
+   25% English words/short phrases in Latin script. Speak like a friendly Tamil
+   host talking to one curious friend. Never repeat a sentence in both languages.
+   Example: "ஒரு second யோசிச்சு பாருங்க. நம்ம phone battery மாதிரி தான் —
+   ஆனா இங்க ஒரு unexpected twist இருக்கு."
 5. VARY sentence length — mix short punchy sentences with longer explanations. Never start consecutive sentences the same way.
 
 ═══ STRUCTURE ═══
@@ -212,33 +238,35 @@ Key points to cover:
 Mark each section exactly as shown:
 
 [SECTION: Hook]
-First 30 seconds — grab attention immediately with a surprising fact, provocative question, or dramatic statement.
+First 10-15 seconds — a specific surprising question with an honest promise of a payoff.
 Example style: "2000 வருடங்களுக்கு முன்னாடி, உலகத்துல மிகப்பெரிய நகரங்களுல ஒன்னு தமிழ்நாட்டுல இருந்தது... இது நம்ம எல்லாருக்கும் தெரிஞ்ச கதை இல்ல..."
 
 [SECTION: Introduction]
-~1 minute — why this topic matters, set up the narrative arc.
+~20 seconds — why this matters to the viewer; get straight into the story.
 
 [SECTION: Background]
-~1.5 minutes — historical or contextual background, set the scene.
+~50 seconds — establish place, people and stakes through a concrete scene.
 
 [SECTION: Main Content Part 1]
-~3 minutes — first major pillar of the topic with storytelling, vivid examples, specific details.
+~90 seconds — first discovery, playful comparison, viewer question and clear answer.
 
 [SECTION: Main Content Part 2]
-~3 minutes — second major pillar, building on Part 1, going deeper.
+~90 seconds — a counterintuitive reveal that changes the viewer's understanding.
 
 [SECTION: Deep Dive]
-~2 minutes — lesser-known facts, surprising details. Use: "இதுல சுவாரஸ்யமான விஷயம் என்னன்னா..."
+~60 seconds — evidence, limitations, and a surprising detail. Explain uncertainty honestly.
 
 [SECTION: Conclusion]
-~1 minute — key takeaways, thought-provoking closing, encourage engagement: "இது பத்தி உங்க கருத்தை comment-ல சொல்லுங்க"
+~20 seconds — deliver the opening payoff, then one specific question for comments.
 
 ═══ STYLE GUIDELINES ═══
 
 - Conversational transitions: "சரி, இப்போ நாம பாக்கப்போறது...", "இங்க தான் கதை twist ஆகுது...", "நீங்க நம்ப மாட்டீங்க..."
 - Rhetorical questions: "இது எப்படி possible-ன்னு யோசிச்சிருக்கீங்களா?"
 - Use analogies to explain complex ideas simply.
-- Include specific dates, names, numbers for credibility.
+- Include dates, names and numbers only when well established; never invent them for drama.
+- Add light situational humour, not constant hype. Mix short questions, reactions,
+  and explanatory answers. Keep each spoken sentence under 25 words.
 - For uncertain claims use: "சிலர் கூறும் கோட்பாடுப்படி", "இதுக்கு உறுதியான ஆதாரம் இல்ல", "ஆராய்ச்சியாளர்கள் கருத்துப்படி"
 
 ═══ OUTPUT ═══
@@ -251,14 +279,16 @@ Return ONLY the script text with [SECTION: ...] markers. No other formatting or 
         logger.info(f"Script generated: {len(script)} chars, ~{word_count} words")
 
         # If script is too short, request an extension
-        if word_count < 1500:
-            logger.warning(f"Script too short ({word_count} words), requesting extension")
-            ext_prompt = f"""The following Tamil video script is too short. It must be at least 2500 words for a 12-minute video.
+        if not 650 <= word_count <= 950:
+            logger.warning(f"Script outside word budget ({word_count}); requesting one revision")
+            ext_prompt = f"""Revise this Tamil-English host script to 700-850 spoken words
+for a 5-10 minute video. Preserve the facts, natural code-switching and complete ending.
 
 Current script ({word_count} words):
 {script}
 
-Please EXTEND every section with more details, examples, stories, and explanations. Keep the same structure and [SECTION: ...] markers. Return the COMPLETE extended script."""
+Keep the same [SECTION: ...] markers. Cut repetition if long, add a concrete
+example if short. Return the COMPLETE revised script."""
             script2 = _generate_with_retry(self.client, self.model_name, ext_prompt, fallback_models=self.fallback_models)
             script = script2.strip()
             logger.info(f"Extended script: {len(script)} chars, ~{len(script.split())} words")
@@ -270,17 +300,46 @@ Please EXTEND every section with more details, examples, stories, and explanatio
         topic = topic_data["topic"]
         category = topic_data.get("category", "Facts")
 
+        # Pull trending phrases to seed SEO keywords/tags
+        trending = []
+        try:
+            from trend_research import get_trending_topics
+            trending = get_trending_topics(category)
+        except Exception:
+            pass
+        trending_tags = ", ".join(trending[:10]) or "none available"
+
         prompt = f"""Generate YouTube metadata for a Tamil documentary/facts video.
+Optimise for SEARCH DISCOVERABILITY and CLICK-THROUGH RATE (CTR).
 
 Topic: {topic}
 Category: {category}
-Script excerpt: {script[:600]}
+Reviewed script: {script[:16000]}
+Use ONLY claims supported by this script. Never turn a myth being discussed
+into a claimed fact. Do not add construction tonnage, exact timelines or
+"no mistakes" claims unless the script explicitly verifies them.
+
+Real search-demand phrases for this category (use as tag/keyword inspiration):
+{trending_tags}
+
+═══ SEO BEST PRACTICES (follow strictly) ═══
+- TITLE: front-load the most searchable keyword. Use a number, question, or
+  curiosity gap where natural. Max 70 chars (YouTube truncates longer). NOT
+  clickbait — must be accurate to the content. Include a Tamil hook word if
+  it fits naturally.
+- DESCRIPTION: 200-400 words. First 150 chars are the most important (shown in
+  search). Include: a compelling Tamil summary, 3-5 key points as short bullets,
+  no invented timestamps (timing is added only from the rendered timeline), and 8-12 relevant
+  hashtags at the end (mix Tamil + English). Repeat the main keyword 2-3 times
+  naturally.
+- TAGS: 15-20 tags mixing high-volume (from the search-demand phrases above)
+  and long-tail Tamil+English keywords relevant to the topic.
 
 Return ONLY valid JSON — no markdown fences:
 {{
-  "title": "Engaging English title, max 70 chars, curiosity-driven, NOT clickbait",
+  "title": "SEO-optimised English title, max 70 chars",
   "tamil_title": "Short Tamil title for thumbnail (max 5 words)",
-  "description": "YouTube description (300-500 chars) with: Tamil summary, key points covered, relevant hashtags, disclaimer for unverified claims if needed",
+  "description": "Full YouTube description with summary, key points, chapters, hashtags",
   "tags": ["15-20 tags mixing Tamil and English, relevant to the topic"],
   "thumbnail_text": "2-4 impactful words for thumbnail overlay (Tamil or English)"
 }}"""
@@ -297,7 +356,17 @@ Return ONLY valid JSON — no markdown fences:
             preview = sc.get("narration", "")[:150]
             summaries.append(f"Scene {i+1} ({sc.get('section','')}): {preview}")
 
-        prompt = f"""For each scene below, give ONE concise English stock-photo search query that would return a relevant, high-quality photograph.
+        prompt = f"""For each shot below, give ONE concrete English stock-video search query.
+Use 2-4 searchable words describing a subject and visible action (e.g. "hands repairing engine").
+Do not add cinematic, dramatic, lighting, emotion adjectives or imagined CGI details.
+Keep real historical footage distinct from illustrative modern footage.
+
+Prioritise:
+- human action
+- dramatic environment
+- documentary visuals
+- emotional expressions
+- extreme/natural/industrial visuals where relevant
 
 {chr(10).join(summaries)}
 

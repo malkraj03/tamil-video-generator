@@ -8,41 +8,112 @@ from pathlib import Path
 
 # ── Directories ──────────────────────────────────────────────
 PROJECT_ROOT = Path(__file__).parent
+
+# ── Pillow/moviepy compatibility shim ─────────────────────────
+# moviepy 1.0.3 references Image.ANTIALIAS, which was removed in Pillow 10+
+# (renamed to Image.LANCZOS / Image.Resampling.LANCZOS). Restore the alias so
+# moviepy's resize fx works with modern Pillow.
+try:
+    from PIL import Image as _PILImage
+    if not hasattr(_PILImage, "ANTIALIAS"):
+        _PILImage.ANTIALIAS = getattr(_PILImage, "LANCZOS", 1)
+except Exception:
+    pass
+
+# ── Load .env if present (local dev convenience) ──────────────
+# In CI/CD the environment is populated by the runner, so this is a no-op.
+_env_file = PROJECT_ROOT / ".env"
+if _env_file.exists():
+    try:
+        with open(_env_file) as _f:
+            for _line in _f:
+                _line = _line.strip()
+                if not _line or _line.startswith("#") or "=" not in _line:
+                    continue
+                _k, _, _v = _line.partition("=")
+                _k, _v = _k.strip(), _v.strip().strip('"').strip("'")
+                # Don't override existing environment variables
+                os.environ.setdefault(_k, _v)
+    except Exception:
+        pass
 AUDIO_DIR = PROJECT_ROOT / "audio_output"
 VIDEO_DIR = PROJECT_ROOT / "videos"
 IMAGE_DIR = PROJECT_ROOT / "images"
+STOCK_VIDEO_DIR = PROJECT_ROOT / "stock_videos"
 THUMBNAIL_DIR = PROJECT_ROOT / "thumbnails"
 TEMP_DIR = PROJECT_ROOT / "temp"
+STATE_DIR = Path(os.getenv("AUTOMATION_STATE_DIR") or PROJECT_ROOT / "state")
 
-for _d in [AUDIO_DIR, VIDEO_DIR, IMAGE_DIR, THUMBNAIL_DIR, TEMP_DIR]:
+for _d in [AUDIO_DIR, VIDEO_DIR, IMAGE_DIR, STOCK_VIDEO_DIR, THUMBNAIL_DIR, TEMP_DIR, STATE_DIR]:
     _d.mkdir(exist_ok=True)
 
 # ── API Keys (environment variables, NEVER hardcoded) ────────
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "")
 PEXELS_API_KEY = os.getenv("PEXELS_API_KEY", "")
+PIXABAY_API_KEY = os.getenv("PIXABAY_API_KEY", "")
+INSTAGRAM_ACCESS_TOKEN = os.getenv("INSTAGRAM_ACCESS_TOKEN", "")
+INSTAGRAM_IG_USER_ID = os.getenv("INSTAGRAM_IG_USER_ID", "")
 
 # ── Gemini ───────────────────────────────────────────────────
 # Primary model + fallbacks (tried in order if a model is overloaded/unavailable)
+# As of late 2026: gemini-3.8-flash is the latest; older 2.x/1.5 models are
+# deprecated or shut down, so fallbacks use current generation models.
 GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.8-flash")
 GEMINI_FALLBACK_MODELS = [
     "gemini-3.8-flash",
-    "gemini-2.5-flash",
-    "gemini-2.5-pro",
-    "gemini-1.5-flash",
+    "gemini-3.5-flash",
+    "gemini-3.5-flash-lite",
     "gemini-flash-latest",
+]
+
+# ── Channel branding ─────────────────────────────────────────
+# Used consistently in intro/outro cards, thumbnail label, and video watermark.
+CHANNEL_NAME = os.getenv("CHANNEL_NAME", "Tamil Facts & History")
+CHANNEL_HANDLE = os.getenv("CHANNEL_HANDLE", "@TamilFactsHistory")
+
+# ── Automation schedule ──────────────────────────────────────
+# Default: 4:00 PM IST = 10:30 UTC, once daily.
+AUTOMATION_TIME_IST = os.getenv("AUTOMATION_TIME_IST", "16:00")
+AUTOMATION_TIMEZONE = os.getenv("AUTOMATION_TIMEZONE", "Asia/Kolkata")
+
+# ── Instagram / Reels automation ─────────────────────────────
+INSTAGRAM_SERIES_FILE = STATE_DIR / "instagram_series_state.json"
+INSTAGRAM_MIN_PARTS = int(os.getenv("INSTAGRAM_MIN_PARTS", "10"))
+INSTAGRAM_MAX_PARTS = int(os.getenv("INSTAGRAM_MAX_PARTS", "20"))
+INSTAGRAM_REEL_MIN_SECS = int(os.getenv("INSTAGRAM_REEL_MIN_SECS", "60"))
+INSTAGRAM_REEL_MAX_SECS = int(os.getenv("INSTAGRAM_REEL_MAX_SECS", "120"))
+INSTAGRAM_SHARE_TO_FEED = os.getenv("INSTAGRAM_SHARE_TO_FEED", "true").lower() in ("1", "true", "yes")
+INSTAGRAM_STORY_THEMES = [
+    "sentimental family story",
+    "betrayal and revenge story",
+    "underdog success story",
+    "friendship and sacrifice story",
+    "love failure to comeback success story",
+    "poverty to achievement story",
 ]
 
 # ── Video ────────────────────────────────────────────────────
 VIDEO_WIDTH = 1920
 VIDEO_HEIGHT = 1080
 VIDEO_FPS = 30
-VIDEO_TARGET_DURATION_MINS = 12  # target narration length
-VIDEO_MIN_DURATION_SECS = 540   # QC gate: at least 9 minutes
+VIDEO_TARGET_DURATION_MINS = 7
+VIDEO_MIN_DURATION_SECS = 300
+VIDEO_MAX_DURATION_SECS = 600
+# Publishing requires moving footage for every narrated shot.
+REQUIRE_MOTION_FOOTAGE = True
+
+# Use real stock video clips (Pexels Videos API) as backgrounds instead of
+# static images. Dramatically improves retention and avoids "low-effort"
+# demonetization flags. Falls back to images/gradients if disabled or unavailable.
+USE_STOCK_VIDEO = os.getenv("USE_STOCK_VIDEO", "true").lower() in ("1", "true", "yes")
+USE_AI_IMAGE_FALLBACK = os.getenv("USE_AI_IMAGE_FALLBACK", "true").lower() in ("1", "true", "yes")
+# Max duration of a single stock clip before it loops (seconds).
+STOCK_VIDEO_MAX_CLIP_SECS = 30
 
 # ── TTS ──────────────────────────────────────────────────────
 TTS_VOICE = os.getenv("TTS_VOICE", "ta-IN-PallaviNeural")
-TTS_DEFAULT_RATE = "+0%"
-TTS_HOOK_RATE = "+5%"
+TTS_DEFAULT_RATE = os.getenv("TTS_DEFAULT_RATE", "+0%")
+TTS_HOOK_RATE = os.getenv("TTS_HOOK_RATE", "+5%")
 
 # ── Thumbnail ────────────────────────────────────────────────
 THUMB_WIDTH = 1280
@@ -81,7 +152,14 @@ FONT_PATHS = [
     "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
     "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
     "/usr/share/fonts/truetype/freefont/FreeSansBold.ttf",
-    # macOS
+    # macOS - Tamil
+    "/System/Library/Fonts/Supplemental/Tamil Sangam MN.ttc",
+    "/System/Library/Fonts/Supplemental/Tamil MN.ttc",
+    "/System/Library/Fonts/Supplemental/InaiMathi-MN.ttc",
+    "/System/Library/Fonts/Supplemental/Arial Unicode.ttf",
+    "/Library/Fonts/Arial Unicode.ttf",
+    "/System/Library/Fonts/SFIndia.ttc",
+    # macOS - fallback
     "/System/Library/Fonts/Supplemental/Arial Bold.ttf",
     "/System/Library/Fonts/Supplemental/Arial.ttf",
     "/System/Library/Fonts/Helvetica.ttc",

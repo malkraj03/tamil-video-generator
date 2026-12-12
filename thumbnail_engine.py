@@ -16,7 +16,7 @@ from typing import List, Optional
 
 from PIL import Image, ImageDraw, ImageEnhance, ImageFilter, ImageFont
 
-from config import FONT_PATHS, THUMB_HEIGHT, THUMB_WIDTH, THUMBNAIL_DIR
+from config import FONT_PATHS, THUMB_HEIGHT, THUMB_WIDTH, THUMBNAIL_DIR, CHANNEL_NAME
 
 logger = logging.getLogger(__name__)
 
@@ -91,52 +91,78 @@ def generate_thumbnail(
     if bg is None:
         bg = Image.new("RGB", (w, h), (20, 20, 60))
 
-    # Resize to cover
     bg = _fit_cover(bg, w, h)
+    bg = ImageEnhance.Brightness(bg).enhance(0.56)
+    bg = ImageEnhance.Contrast(bg).enhance(1.35)
+    bg = ImageEnhance.Color(bg).enhance(1.10)
+    bg = bg.filter(ImageFilter.GaussianBlur(radius=1.6))
 
-    # Darken and boost contrast
-    bg = ImageEnhance.Brightness(bg).enhance(0.45)
-    bg = ImageEnhance.Contrast(bg).enhance(1.3)
-
-    # Optional: slight blur for depth
-    bg = bg.filter(ImageFilter.GaussianBlur(radius=2))
-
+    bg = bg.convert("RGBA")
+    overlay = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    odraw = ImageDraw.Draw(overlay)
+    fade_w = int(w * 0.70)
+    for x in range(fade_w):
+        alpha = int(225 * (1 - x / fade_w) ** 1.35)
+        odraw.line([(x, 0), (x, h)], fill=(0, 0, 0, alpha))
+    odraw.ellipse([(int(w * 0.55), 30), (w + 140, h - 20)], fill=accent + (34,))
+    odraw.rounded_rectangle([(18, 18), (w - 18, h - 18)], radius=26, outline=accent + (255,), width=7)
+    bg = Image.alpha_composite(bg, overlay)
     draw = ImageDraw.Draw(bg)
 
-    # Accent border
-    bw = 8
-    draw.rectangle([(bw, bw), (w - bw, h - bw)], outline=accent, width=bw)
+    badge_text = CHANNEL_NAME.upper()[:26]
+    f_badge = _font(28)
+    bb = draw.textbbox((0, 0), badge_text, font=f_badge)
+    badge_w = bb[2] - bb[0]
+    draw.rounded_rectangle([(44, 36), (44 + badge_w + 44, 92)], radius=16, fill=(0, 0, 0, 170))
+    draw.text((66, 49), badge_text, fill=accent + (255,), font=f_badge)
 
-    # Main text
-    font_size = 96
+    font_size = 118
     f = _font(font_size)
-    lines = _wrap(text, f, w - 120)
+    lines = _wrap(text, f, int(w * 0.55))
     if len(lines) > 3:
-        font_size = 72
+        font_size = 92
         f = _font(font_size)
-        lines = _wrap(text, f, w - 120)
+        lines = _wrap(text, f, int(w * 0.55))
+    if len(lines) > 4:
+        font_size = 76
+        f = _font(font_size)
+        lines = _wrap(text, f, int(w * 0.55))
 
-    line_h = font_size + 12
+    line_h = int(font_size * 1.10)
     total_h = len(lines) * line_h
-    y_start = (h - total_h) // 2
+    text_x = 68
+    y_start = max(130, (h - total_h) // 2)
 
-    # Draw text shadow
+    bar_pad = 28
+    bar_x0, bar_x1 = 44, int(w * 0.66)
+    bar_y0 = y_start - bar_pad
+    bar_y1 = y_start + total_h + bar_pad
+    draw.rounded_rectangle(
+        [(bar_x0 + 10, bar_y0 + 14), (bar_x1 + 10, bar_y1 + 14)],
+        radius=24, fill=(0, 0, 0, 95),
+    )
+    draw.rounded_rectangle(
+        [(bar_x0, bar_y0), (bar_x1, bar_y1)],
+        radius=24, fill=(0, 0, 0, 188), outline=accent + (190,), width=3,
+    )
+    draw.rectangle([(bar_x0, bar_y0), (bar_x0 + 14, bar_y1)], fill=accent + (255,))
+
     for i, ln in enumerate(lines):
         y = y_start + i * line_h
-        bbox = draw.textbbox((0, 0), ln, font=f)
-        tw = bbox[2] - bbox[0]
-        x = (w - tw) // 2
-        # Shadow
-        draw.text((x + 3, y + 3), ln, fill=(0, 0, 0), font=f)
-        # Main text
-        draw.text((x, y), ln, fill=(255, 255, 255), font=f)
+        draw.text(
+            (text_x, y), ln,
+            fill=(255, 255, 255, 255),
+            font=f,
+            stroke_width=8,
+            stroke_fill=(0, 0, 0, 235),
+        )
 
-    # Small accent label at bottom
-    f_sm = _font(28)
-    draw.text((40, h - 60), "Tamil Facts & History", fill=accent, font=f_sm)
+    f_sm = _font(30)
+    handle = f"{CHANNEL_NAME}  |  WATCH NOW"
+    draw.text((46, h - 64), handle, fill=(255, 255, 255, 220), font=f_sm)
 
     out_path = THUMBNAIL_DIR / f"thumb_{run_id}.jpg"
-    bg.save(str(out_path), "JPEG", quality=95)
+    bg.convert("RGB").save(str(out_path), "JPEG", quality=95)
     logger.info(f"Thumbnail saved: {out_path}")
     return out_path
 

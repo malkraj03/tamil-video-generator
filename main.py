@@ -90,11 +90,14 @@ class TamilVideoGeneratorApp:
             result = self.scheduler.generate_and_publish_video()
             
             if result['success']:
-                self.logger.info(f"Video generated successfully!")
-                self.logger.info(f"Video ID: {result.get('video_id')}")
-                self.logger.info(f"Video path: {result.get('video_path')}")
+                self.logger.info("Automation run completed successfully")
+                yt = result.get('youtube') or {}
+                ig = result.get('instagram') or {}
+                self.logger.info(f"YouTube title: {yt.get('title')}")
+                self.logger.info(f"YouTube video path: {yt.get('video_path')}")
+                self.logger.info(f"Instagram reel path: {ig.get('reel_path')}")
             else:
-                self.logger.error(f"Video generation failed: {result.get('error')}")
+                self.logger.error(f"Automation run failed: {result.get('error') or result}")
             
             return result
             

@@ -17,24 +17,87 @@ Returns a list of SentenceAudio dicts:
 import asyncio
 import logging
 import os
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Dict, List
 
 import edge_tts
 from pydub import AudioSegment
+from pydub.effects import compress_dynamic_range, high_pass_filter, low_pass_filter, normalize
 
 from config import AUDIO_DIR, TTS_VOICE, TTS_DEFAULT_RATE, TTS_HOOK_RATE
 
 logger = logging.getLogger(__name__)
 
-# Section names that should be narrated slightly faster
-_FAST_SECTIONS = {"Hook"}
+# Friendly-name -> edge-tts voice mapping (so .env can use either form)
+_VOICE_ALIASES = {
+    "male_in": "ta-IN-ValluvarNeural",
+    "female_in": "ta-IN-PallaviNeural",
+    "male_lk": "ta-LK-KumarNeural",
+    "female_lk": "ta-LK-SaranyaNeural",
+    "male_my": "ta-MY-SuryaNeural",
+    "female_my": "ta-MY-KaniNeural",
+    "male_sg": "ta-SG-VenbaNeural",
+    "female_sg": "ta-SG-AnbuNeural",
+}
 
-# Pause between sentences (ms)
+
+def _resolve_voice(voice: str) -> str:
+    return _VOICE_ALIASES.get(voice, voice)
+
+_SECTION_RATES = {
+    "Hook": TTS_HOOK_RATE,
+    "Introduction": "+0%",
+    "Background": "-1%",
+    "Main Content Part 1": "+0%",
+    "Main Content Part 2": "-1%",
+    "Deep Dive": "-2%",
+    "Conclusion": "-1%",
+}
+
 _SENTENCE_GAP_MS = 500
-# Pause between scenes (ms)
 _SCENE_GAP_MS = 900
+
+
+def _section_rate(section: str, sentence: str) -> str:
+    rate = _SECTION_RATES.get(section, TTS_DEFAULT_RATE)
+    sentence = (sentence or "").strip()
+    if section == "Hook" and sentence.endswith(("?", "!", ". . .", "...", "…")):
+        return "+2%"
+    if len(sentence.split()) > 22 and section in {"Deep Dive", "Background"}:
+        return "-2%"
+    return rate
+
+
+def _sentence_gap_ms(sentence: str, section: str) -> int:
+    gap = 420 if section == "Hook" else _SENTENCE_GAP_MS
+    text = (sentence or "").strip()
+    if text.endswith(("?", "!", "...", "…")):
+        gap += 180
+    elif text.endswith((",", ";", ":")):
+        gap += 80
+    if len(text.split()) <= 5:
+        gap = max(280, gap - 120)
+    return gap
+
+
+def _scene_gap_ms(section: str) -> int:
+    if section == "Hook":
+        return 700
+    if section in {"Deep Dive", "Conclusion"}:
+        return 1050
+    return _SCENE_GAP_MS
+
+
+def _master_voice(seg: AudioSegment) -> AudioSegment:
+    seg = high_pass_filter(seg, 65)
+    seg = low_pass_filter(seg, 11000)
+    seg = compress_dynamic_range(seg, threshold=-20.0, ratio=1.5, attack=15, release=180)
+    # Bound the gain by BOTH average level and peak headroom.
+    if seg.rms:
+        seg = seg.apply_gain(min(-19 - seg.dBFS, -3 - seg.max_dBFS))
+    return seg.fade_in(25).fade_out(60)
 
 
 @dataclass
@@ -44,15 +107,70 @@ class SentenceAudio:
     duration_s: float
     scene_idx: int
     section: str
+    subtitle: str = ""
+    gap_after_s: float = 0.3
+    natural_delivery: bool = False
+    shot_weights: tuple = ()
+
+    @property
+    def clip_duration_s(self) -> float:
+        return self.duration_s + self.gap_after_s
+
+    @property
+    def visual_shots(self):
+        """Distribute continuous narration over its original illustrative shots."""
+        if not self.shot_weights:
+            return [(self.scene_idx, self.clip_duration_s)]
+        total = sum(weight for _, weight in self.shot_weights)
+        return [(idx, self.duration_s * weight / total +
+                 (self.gap_after_s if i == len(self.shot_weights) - 1 else 0))
+                for i, (idx, weight) in enumerate(self.shot_weights)]
+
+
+def set_audio_timeline(audios: List[SentenceAudio]) -> None:
+    """One shared timeline for narration, picture and subtitles."""
+    for i, sa in enumerate(audios):
+        if i == len(audios) - 1:
+            sa.gap_after_s = 0.0
+        elif sa.natural_delivery:
+            # The expressive engine already performs the pauses inside each utterance.
+            sa.gap_after_s = .35 if audios[i + 1].section != sa.section else .18
+        elif audios[i + 1].section != sa.section:
+            sa.gap_after_s = _scene_gap_ms(sa.section) / 1000
+        else:
+            sa.gap_after_s = _sentence_gap_ms(sa.sentence, sa.section) / 1000
 
 
 class TTSEngine:
     """Generate Tamil narration audio from screenplay scenes."""
 
-    def __init__(self, voice: str = TTS_VOICE, output_dir: Path = AUDIO_DIR):
-        self.voice = voice
+    def __init__(self, voice: str = TTS_VOICE, output_dir: Path = AUDIO_DIR,
+                 provider: str = None, purpose: str = "facts",
+                 expressive_voice: str = None, category: str = "", topic: str = ""):
+        self.voice = _resolve_voice(voice)
         self.output_dir = Path(output_dir)
         self.output_dir.mkdir(exist_ok=True)
+        self.provider = provider or os.getenv("TTS_PROVIDER", "gemini")
+        if self.provider not in {"gemini", "edge"}:
+            raise ValueError("TTS_PROVIDER must be gemini or edge")
+        self._narrator = None
+        self.narration_profile = None
+        if self.provider == "gemini":
+            from natural_speech import GeminiNarrator, select_narration_profile
+            self.narration_profile = select_narration_profile(
+                purpose=purpose, category=category, topic=topic,
+                voice_override=(expressive_voice if expressive_voice is not None
+                                else os.getenv("GEMINI_TTS_VOICE", "auto")),
+            )
+            self._narrator = GeminiNarrator(
+                model=os.getenv("GEMINI_TTS_MODEL", "gemini-3.8-flash-tts"),
+                voice=self.narration_profile.voice,
+                cache_dir=self.output_dir / "speech_cache",
+                purpose=self.narration_profile.purpose,
+            )
+            logger.info("Narration profile: %s (%s, %s delivery)",
+                        self.narration_profile.name, self.narration_profile.voice,
+                        self.narration_profile.purpose)
 
     # ── async core ───────────────────────────────────────────
 
@@ -81,20 +199,39 @@ class TTSEngine:
         results: List[SentenceAudio] = []
         total_sentences = sum(len(sc.get("sentences", [])) for sc in scenes)
         done = 0
+        if self._narrator:
+            return self._generate_natural_audio(scenes, run_id)
 
         for sc_idx, scene in enumerate(scenes):
             section = scene.get("section", "")
-            rate = TTS_HOOK_RATE if section in _FAST_SECTIONS else TTS_DEFAULT_RATE
 
-            for sent_idx, sentence in enumerate(scene.get("sentences", [])):
+            utterances = scene.get("sentences", [])
+            if self._narrator:
+                # Preserve a connected thought instead of resetting prosody every sentence.
+                utterances = self._connected_utterances(utterances)
+            for sent_idx, sentence in enumerate(utterances):
                 if not sentence or len(sentence.strip()) < 3:
                     continue
 
-                fname = f"{run_id}_s{sc_idx:02d}_{sent_idx:03d}.mp3"
+                extension = "wav" if self._narrator else "mp3"
+                fname = f"{run_id}_s{sc_idx:02d}_{sent_idx:03d}.{extension}"
                 fpath = self.output_dir / fname
 
                 try:
-                    self._tts(sentence, str(fpath), rate=rate)
+                    rate = _section_rate(section, sentence)
+                    for attempt in range(1 if self._narrator else 3):
+                        try:
+                            if self._narrator:
+                                self._narrator.synthesize(sentence, fpath, section)
+                            else:
+                                self._tts(sentence, str(fpath), rate=rate)
+                            if self._duration(fpath) <= 0:
+                                raise RuntimeError("TTS returned empty audio")
+                            break
+                        except Exception:
+                            if self._narrator or attempt == 2:
+                                raise
+                            time.sleep(2 ** attempt)
                     dur = self._duration(fpath)
                     results.append(SentenceAudio(
                         sentence=sentence,
@@ -102,15 +239,53 @@ class TTSEngine:
                         duration_s=dur,
                         scene_idx=sc_idx,
                         section=section,
+                        natural_delivery=bool(self._narrator),
                     ))
                     done += 1
                     if done % 10 == 0:
                         logger.info(f"TTS progress: {done}/{total_sentences}")
                 except Exception as e:
-                    logger.warning(f"TTS failed for sentence {done}: {e}")
-                    continue
+                    raise RuntimeError(f"Narration incomplete at scene {sc_idx}, sentence {sent_idx}") from e
 
-        logger.info(f"TTS complete: {len(results)}/{total_sentences} sentences")
+        logger.info(f"TTS complete: {len(results)} utterances from {total_sentences} sentences ({self.provider})")
+        set_audio_timeline(results)
+        return results
+
+    def _generate_natural_audio(self, scenes, run_id):
+        """Narrate connected chapters instead of spending one request per shot."""
+        groups, current, count = [], [], 0
+        for idx, scene in enumerate(scenes):
+            text = " ".join(s.strip() for s in scene.get("sentences", []) if s.strip())
+            if not text:
+                continue
+            section = scene.get("section", "")
+            words = len(text.split())
+            new_section = (current and section != current[-1][1]
+                           and self._narrator.purpose != "story")
+            if current and (new_section or count + words > 220):
+                groups.append(current)
+                current, count = [], 0
+            current.append((idx, section, text, words))
+            count += words
+        if current:
+            groups.append(current)
+
+        results = []
+        logger.info("Narrating %s visual shots in %s connected speech requests", len(scenes), len(groups))
+        for group in groups:
+            text = " ".join(row[2] for row in group)
+            section = "Story" if self._narrator.purpose == "story" else group[0][1]
+            path = self.output_dir / f"{run_id}_s{group[0][0]:02d}_chapter.wav"
+            self._narrator.synthesize(text, path, section)
+            duration = self._duration(path)
+            if duration <= 0:
+                raise RuntimeError("Expressive narration returned empty audio")
+            results.append(SentenceAudio(
+                sentence=text, audio_path=path, duration_s=duration,
+                scene_idx=group[0][0], section=section, natural_delivery=True,
+                shot_weights=tuple((idx, words) for idx, _, _, words in group),
+            ))
+        set_audio_timeline(results)
         return results
 
     def combine_audio(
@@ -125,24 +300,26 @@ class TTSEngine:
         Returns path to combined MP3.
         """
         combined = AudioSegment.empty()
-        sentence_gap = AudioSegment.silent(duration=_SENTENCE_GAP_MS)
-        scene_gap = AudioSegment.silent(duration=_SCENE_GAP_MS)
-        prev_scene = -1
+        if not sentence_audios:
+            raise ValueError("Cannot combine empty narration")
+        set_audio_timeline(sentence_audios)
 
         for sa in sentence_audios:
             try:
                 seg = AudioSegment.from_file(str(sa.audio_path))
+                seg = _master_voice(seg)
             except Exception as e:
-                logger.warning(f"Could not load {sa.audio_path}: {e}")
-                continue
-
-            if sa.scene_idx != prev_scene and prev_scene >= 0:
-                combined += scene_gap
-            elif len(combined) > 0:
-                combined += sentence_gap
+                raise RuntimeError(f"Cannot read narration segment {sa.audio_path.name}") from e
+            sa.duration_s = len(seg) / 1000
 
             combined += seg
-            prev_scene = sa.scene_idx
+            combined += AudioSegment.silent(duration=round(sa.gap_after_s * 1000),
+                                           frame_rate=seg.frame_rate)
+
+        if len(combined) > 0:
+            # Keep mastering headroom for the background score.
+            if combined.max_dBFS > -3:
+                combined = combined.apply_gain(-3 - combined.max_dBFS)
 
         out_path = self.output_dir / f"{run_id}_combined.mp3"
         combined.export(str(out_path), format="mp3", bitrate="192k")
@@ -150,6 +327,23 @@ class TTSEngine:
         return out_path
 
     # ── helpers ──────────────────────────────────────────────
+
+    @staticmethod
+    def _connected_utterances(sentences: List[str]) -> List[str]:
+        """Keep short dialogue together; bound requests without cutting a sentence."""
+        groups, current = [], []
+        for text in sentences:
+            text = text.strip()
+            if not text:
+                continue
+            if current and (len(" ".join(current + [text]).split()) > 70
+                            or len(" ".join(current + [text])) > 900):
+                groups.append(" ".join(current))
+                current = []
+            current.append(text)
+        if current:
+            groups.append(" ".join(current))
+        return groups
 
     @staticmethod
     def _duration(path: Path) -> float:
@@ -160,7 +354,9 @@ class TTSEngine:
 
     def cleanup(self, run_id: str):
         """Remove temporary per-sentence audio files for a run."""
-        for f in self.output_dir.glob(f"{run_id}_s*.mp3"):
+        for f in self.output_dir.glob(f"{run_id}_s*"):
+            if f.suffix not in {".mp3", ".wav"}:
+                continue
             try:
                 f.unlink()
             except OSError:

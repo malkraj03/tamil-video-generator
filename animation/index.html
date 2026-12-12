@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Why Is a Fridge Hot Outside?</title>
+  <style>
+    * { box-sizing:border-box }
+    html,body { margin:0;width:100%;height:100%;overflow:hidden;background:#101d29;font-family:Arial,sans-serif }
+    #stage { position:relative;width:100%;height:100%;overflow:hidden }
+    #stage::after { content:"";position:absolute;inset:0;pointer-events:none;z-index:1;background:linear-gradient(#edf0e9f5 0%,#edf0e9df 18%,transparent 30%,transparent 80%,#edf0e9df 100%) }
+    #stage>div { z-index:2 }
+    canvas { display:block;width:100%;height:100% }
+    #mast { position:absolute;top:4.3%;left:7%;right:7%;color:#203c4d;font-size:1.7vh;font-weight:700;letter-spacing:.16em;display:flex;justify-content:space-between }
+    #title { position:absolute;top:9%;left:7%;width:86%;font-size:4.5vh;line-height:1.04;font-weight:800;letter-spacing:-.045em;color:#153444;white-space:pre-line }
+    #tag { position:absolute;top:23%;left:7%;padding:.6vh 1vh;border-radius:.6vh;color:white;background:#1d586b;font-size:1.55vh;letter-spacing:.06em;font-weight:700 }
+    .part { position:absolute;padding:.65vh .9vh;border:1px solid #ffffffad;border-radius:.7vh;background:#112a3ae8;color:white;font-weight:700;font-size:1.65vh;box-shadow:0 2px 16px #0002;transform:translate(-50%,-50%);white-space:nowrap }
+    .part.hot { background:#b54825ed } .part.cold { background:#087faaeF }
+    #caption { position:absolute;bottom:12%;left:7%;right:7%;min-height:8%;padding:1.4vh 1.7vh;background:#102b3aec;border-left:.5vh solid #57d5e7;border-radius:1vh;color:white;text-align:center;font-size:2.65vh;line-height:1.3;font-weight:600;box-shadow:0 5px 24px #0002 }
+    #footer { position:absolute;bottom:6%;left:7%;right:7%;color:#405e6c;font-size:1.45vh;display:flex;justify-content:space-between }
+    #progress { position:absolute;bottom:4.3%;left:7%;width:86%;height:.25vh;background:#607d8b30 }
+    #progress span { display:block;height:100%;background:#167e94;transform-origin:left }
+    #controls { position:absolute;bottom:.5%;left:7%;width:86%;display:flex;gap:12px;align-items:center;color:#233e4b;font-size:12px }
+    #controls button { border:0;background:#143c4e;color:white;border-radius:5px;padding:5px 10px;cursor:pointer }
+    #controls input { flex:1;min-width:0 }
+    #error { position:absolute;inset:30% 8%;color:#a82424;background:white;padding:20px;display:none }
+    body[data-kind=story] #stage::after { background:linear-gradient(#f2e5d3fa 0%,#f2e5d3e0 18%,transparent 32%,transparent 77%,#f2e5d3ef 100%) }
+    body[data-kind=story] #title,body[data-kind=story] #mast,body[data-kind=story] #footer { color:#4a2f26 }
+    body[data-kind=story] #tag { background:#825039 }
+    body[data-kind=story] #caption { background:#3d2922ef;border-left-color:#f0ba71 }
+    body[data-kind=story] #progress span { background:#a46837 }
+    body.tape-shop[data-kind] #stage::after { background:linear-gradient(#071516cc,transparent 28%,transparent 67%,#071516e6) }
+    body.tape-shop[data-kind] :is(#mast,#footer,#title) { color:#efd7ae }
+    body.tape-shop #title { font:italic 5.4vh Georgia,serif }
+    body.tape-shop #tag { top:17%;background:none;letter-spacing:.18em;padding:0;font-size:1.3vh }
+    body.tape-shop[data-kind=story] #caption { background:#112020ce;border:0;min-height:0 }
+  </style>
+  <script type="importmap">
+    {"imports":{"three":"/node_modules/three/build/three.module.js","three/addons/":"/node_modules/three/examples/jsm/"}}
+  </script>
+</head>
+<body>
+  <main id="stage">
+    <div id="mast"><span>TAMIL FACTS</span><span>HOW IT WORKS</span></div>
+    <div id="title"></div><div id="tag"></div>
+    <div id="caption"></div>
+    <div id="footer"><span>ORIGINAL 3D EXPLAINER</span><span>Simplified mechanism</span></div>
+    <div id="progress"><span></span></div>
+    <div id="controls"><button id="play">Play</button><input id="seek" type="range" min="0" max="1000" value="0" aria-label="Preview timeline"><span id="clock"></span></div>
+    <div id="error"></div>
+  </main>
+  <script type="module" src="/bootstrap.js"></script>
+</body>
+</html>

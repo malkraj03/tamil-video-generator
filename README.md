@@ -1,6 +1,55 @@
-# Tamil Video Generator - Automated YouTube Video Creation
+# Tamil Video Generator
 
-A fully automated system to generate and publish Tamil history and fun facts videos to YouTube daily (twice per day). Videos are 15-20 minutes long with mixed styles including slideshows, documentary footage, and animations.
+The production GitHub Actions workflow starts **daily at 16:00 Asia/Kolkata**,
+renders a 5–10 minute YouTube video and a shared vertical master for YouTube
+Shorts and Instagram Reels, then uploads after QC. This is a generation start
+time, not a guaranteed public release time. Pushing code runs a names-only
+credential check, **not** a public upload. Manual dispatch defaults to dry-run.
+
+**Production setup:** enable Actions, allow the workflow to write its
+`automation-state` branch, and configure these repository secrets:
+`GEMINI_API_KEY`, either `PIXABAY_API_KEY` or `PEXELS_API_KEY`,
+`YOUTUBE_CLIENT_ID`, `YOUTUBE_CLIENT_SECRET`, `YOUTUBE_REFRESH_TOKEN`,
+`INSTAGRAM_IG_USER_ID`, `INSTAGRAM_ACCESS_TOKEN`. Configure them in GitHub,
+not in committed `.env` files. A successful credential presence check does
+not establish quota, validity or platform permissions.
+
+The first vertical is the narrated Side B story/fact film if available.
+Subsequent days alternate serialized stories and facts, using the other format
+if one fails. General topics use licensed moving footage; not all stories
+are custom 3D. The scheduler never selects sound-only previews. One narrator
+is kept across same-voice model failover. See [content formats](CONTENT_FORMAT.md).
+
+**Instagram:** without a staging bucket, Meta receives a resumable binary
+upload. If the account rejects binary ingestion, set `REEL_STAGING_BUCKET`,
+optionally `REEL_STAGING_ENDPOINT` (HTTPS), and `REEL_STAGING_REGION` as
+Actions variables; set `REEL_STAGING_ACCESS_KEY` and `REEL_STAGING_SECRET_KEY`
+as secrets. Use a private S3-compatible bucket with read/write access to
+`reels/` and a lifecycle rule to expire staged objects after a day. The worker
+then supplies Meta a one-hour signed URL; no tunnel or public bucket required.
+
+**Recovery:** a non-overlapping workflow freezes media and subtitles as a
+14-day Actions artifact before the first upload. It checkpoints the pending
+artifact and platform IDs to an encrypted state branch. The next run resumes
+that artifact, skips confirmed IDs and retries pre-publication Instagram
+ingestion. Uncertain publication outcomes stop for reconciliation instead
+of risking duplicate posts. Keep the encryption key stable: configure
+`STATE_ENCRYPTION_KEY` before first use, or the YouTube client secret supplies
+the key. Rotating the active key requires re-encrypting state first. A new
+cloud installation with no previous series state starts a new series. Do not
+run a second local publishing scheduler for the same accounts.
+
+Local no-upload checks (Python 3.12, FFmpeg, Node 22):
+```bash
+python -m unittest test_render_contracts test_daily_delivery
+npm ci --prefix animation
+animation/node_modules/.bin/playwright install chromium
+python daily_delivery.py prepare
+```
+
+## Legacy CLI
+
+The following sections describe the older local entrypoints, not the production schedule.
 
 ## Features
 

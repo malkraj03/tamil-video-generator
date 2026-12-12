@@ -72,3 +72,7 @@ htmlcov/
 *.tmp
 *.temp
 .cache/
+animation/node_modules/
+state/
+stock_videos/*
+!stock_videos/library.json
