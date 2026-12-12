@@ -216,6 +216,27 @@ jobs:
           if plan["errors"]:
               raise SystemExit("; ".join(plan["errors"]))
           PY
+      - name: Prepare raw Reel for this attempt
+        id: reel_file
+        if: steps.plan.outputs.mode != 'done' && env.DRY_RUN != 'true' && vars.REEL_STAGING_BUCKET == '' && hashFiles('temp/delivery/vertical.mp4') != ''
+        continue-on-error: true
+        run: cp temp/delivery/vertical.mp4 "$RUNNER_TEMP/reel-$GITHUB_RUN_ATTEMPT.mp4"
+      - name: Stage exact Reel as a raw MP4
+        id: reel_asset
+        if: steps.reel_file.outcome == 'success'
+        continue-on-error: true
+        uses: actions/upload-artifact@v7
+        with:
+          path: ${{ runner.temp }}/reel-${{ github.run_attempt }}.mp4
+          archive: false
+          retention-days: 1
+      - name: Resolve temporary Meta ingestion URL
+        if: steps.reel_asset.outcome == 'success'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REEL_ARTIFACT_ID: ${{ steps.reel_asset.outputs.artifact-id }}
+        run: python scripts/resolve_reel_url.py
       - name: Publish to YouTube, Shorts and Instagram
         id: publish
         if: steps.plan.outputs.mode != 'done' && env.DRY_RUN != 'true'

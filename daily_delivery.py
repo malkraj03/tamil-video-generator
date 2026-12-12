@@ -170,7 +170,7 @@ def send_reel(path, caption, remember, cover_offset_ms=None):
     client = InstagramUploader()
     if not client.enabled:
         raise ValueError("Instagram credentials missing")
-    url = None
+    url = os.getenv("IG_ARTIFACT_VIDEO_URL") or None
     if os.getenv("REEL_STAGING_BUCKET"):
         endpoint = os.getenv("REEL_STAGING_ENDPOINT") or None
         if endpoint and not endpoint.startswith("https://"):
@@ -184,7 +184,10 @@ def send_reel(path, caption, remember, cover_offset_ms=None):
                                                  ExpiresIn=3600)
         except Exception as exc:
             # No Meta container exists yet, so switching transport cannot double-post.
-            LOG.warning("Private staging failed (%s); trying direct ingestion", type(exc).__name__)
+            LOG.warning("Private Reel staging failed (%s)", type(exc).__name__)
+    if url is None and os.getenv("GITHUB_ACTIONS") == "true":
+        LOG.error("Instagram not attempted: no hosted Reel URL; inspect staging steps or bucket configuration")
+        raise RuntimeError("Reel HTTPS staging unavailable; retaining artifact, no binary upload attempted")
     # Creating or ingesting a container does not post anything; record the
     # uncertain boundary immediately BEFORE media_publish, not before ingestion.
     options = {"thumb_offset": cover_offset_ms} if cover_offset_ms is not None else {}

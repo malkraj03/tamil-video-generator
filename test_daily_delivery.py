@@ -12,6 +12,43 @@ from natural_speech import GeminiNarrator, SpeechUnavailable
 
 
 class DailyDeliveryTests(unittest.TestCase):
+    def test_actions_requires_hosted_reel_without_reposting_binary(self):
+        from unittest.mock import Mock
+        path = delivery.BUNDLE / "vertical.mp4"
+        url = "https://example.invalid/raw-reel"
+        mark = Mock()
+        with patch.dict(os.environ, {"GITHUB_ACTIONS": "true", "REEL_STAGING_BUCKET": "",
+                                     "IG_ARTIFACT_VIDEO_URL": ""}), \
+                patch.object(delivery, "InstagramUploader") as client:
+            with self.assertRaisesRegex(RuntimeError, "HTTPS staging unavailable"):
+                delivery.send_reel(path, "story", mark)
+            client.return_value.upload_reel.assert_not_called()
+            with patch.dict(os.environ, {"IG_ARTIFACT_VIDEO_URL": url}):
+                delivery.send_reel(path, "story", mark, 1000)
+            client.return_value.upload_reel.assert_called_once_with(str(path), "story",
+                video_url=url, before_publish=mark, thumb_offset=1000)
+
+    def test_reel_url_probes_anonymously_and_rejects_zip(self):
+        from unittest.mock import MagicMock, Mock
+        from scripts.resolve_reel_url import resolve
+        path = delivery.BUNDLE / "vertical.mp4"
+        prefix = b"\x00\x00\x00\x20ftyp" + bytes(24)
+        path.write_bytes(prefix)
+        env = dict(GITHUB_REPOSITORY="test/project", REEL_ARTIFACT_ID="123", GH_TOKEN="fixture")
+        url = "https://example.invalid/signed"
+        redirect = Mock(status_code=302, headers={"Location": url})
+        for data in (prefix, b"PK"):
+            probe = MagicMock()
+            probe.__enter__.return_value.status_code = 206
+            probe.__enter__.return_value.iter_content.return_value = iter([data])
+            with patch("scripts.resolve_reel_url.requests.get", side_effect=[redirect, probe]) as get:
+                if data == prefix:
+                    self.assertEqual(resolve(env, path), url)
+                else:
+                    with self.assertRaisesRegex(ValueError, "raw MP4"):
+                        resolve(env, path)
+                self.assertNotIn("Authorization", get.call_args.kwargs["headers"])
+
     def test_reel_retries_transient_ingestion_but_not_publication(self):
         import requests
         from unittest.mock import Mock
@@ -131,7 +168,8 @@ class DailyDeliveryTests(unittest.TestCase):
         from unittest.mock import Mock
         storage = Mock()
         storage.client.return_value.upload_file.side_effect = OSError("offline")
-        with patch.dict(os.environ, {"REEL_STAGING_BUCKET": "private", "REEL_STAGING_ENDPOINT": ""}), \
+        with patch.dict(os.environ, {"REEL_STAGING_BUCKET": "private", "REEL_STAGING_ENDPOINT": "",
+                                     "GITHUB_ACTIONS": "false", "IG_ARTIFACT_VIDEO_URL": ""}), \
                 patch.dict("sys.modules", {"boto3": storage}), \
                 patch.object(delivery, "InstagramUploader") as client:
             mark = Mock()

@@ -53,8 +53,12 @@ if one fails. General topics use licensed moving footage; not all stories
 are custom 3D. The scheduler never selects sound-only previews. One narrator
 is kept across same-voice model failover. See [content formats](CONTENT_FORMAT.md).
 
-**Instagram:** without a staging bucket, Meta receives a resumable binary
-upload. If the account rejects binary ingestion, set `REEL_STAGING_BUCKET`,
+**Instagram:** on Actions, Meta fetches the verified Reel over HTTPS. Without a
+staging bucket, the workflow stages the raw MP4 as a one-day Actions artifact,
+resolves a fresh signed download URL, and checks it serves MP4 bytes rather
+than a ZIP before delivery. The GitHub token is not sent to Meta. If staging
+fails, the Reel stays pending instead of repeating a rejected binary upload.
+For an alternative private hosting backend, set `REEL_STAGING_BUCKET`,
 optionally `REEL_STAGING_ENDPOINT` (HTTPS), and `REEL_STAGING_REGION` as
 Actions variables; set `REEL_STAGING_ACCESS_KEY` and `REEL_STAGING_SECRET_KEY`
 as secrets. Use a private S3-compatible bucket with read/write access to
