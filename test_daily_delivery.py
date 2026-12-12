@@ -215,12 +215,26 @@ class DailyDeliveryTests(unittest.TestCase):
 
     def test_tts_fallback_stays_on_the_selected_voice(self):
         narrator = GeminiNarrator.__new__(GeminiNarrator)
+        narrator.cache_dir, narrator.purpose, narrator.primary_model = self.path.parent, "facts", "primary"
         narrator.model, narrator.voice = "primary", "Sulafat"
         with patch.dict("os.environ", {"GEMINI_TTS_FALLBACK_MODEL": "companion"}), \
                 patch.object(narrator, "_synthesize", side_effect=[SpeechUnavailable(), None]) as call:
             narrator.synthesize("test", Path("unused"), "Story")
             self.assertEqual(call.call_count, 2)
             self.assertEqual((narrator.model, narrator.voice), ("companion", "Sulafat"))
+
+    def test_editorial_retry_keeps_identical_narration_and_shot_queries(self):
+        from generate_once import _editorial_plan
+        from unittest.mock import Mock
+        checkpoint = self.path.parent / "editorial" / "release.json"
+        gemini = Mock()
+        gemini.generate_topic.return_value = {"topic": "ELIZA"}
+        gemini.generate_script.return_value = "[SECTION: Hook] Hello ELIZA."
+        gemini.generate_scene_queries.return_value = ["computer terminal"]
+        first = _editorial_plan(gemini, checkpoint)
+        fresh_runner = Mock()
+        self.assertEqual(_editorial_plan(fresh_runner, checkpoint), first)
+        self.assertFalse(fresh_runner.mock_calls)
 
     def test_long_exception_still_prepares_valid_vertical(self):
         with patch.object(delivery, "run_pipeline", side_effect=TimeoutError), \

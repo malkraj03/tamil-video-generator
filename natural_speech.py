@@ -103,6 +103,7 @@ class GeminiNarrator:
     def __init__(self, model: str, voice: str, cache_dir: Path, purpose="facts"):
         if not GEMINI_API_KEY:
             raise ValueError("GEMINI_API_KEY is required for expressive narration")
+        self.primary_model = model
         self.model, self.voice, self.purpose = model, voice, purpose
         self.cache_dir = cache_dir
         self.cache_dir.mkdir(parents=True, exist_ok=True)
@@ -114,6 +115,20 @@ class GeminiNarrator:
 
     def synthesize(self, text: str, output: Path, section: str):
         fallback = os.getenv("GEMINI_TTS_FALLBACK_MODEL", "").strip()
+        style = delivery_style(section, self.purpose)
+        for model in dict.fromkeys((self.primary_model, fallback)):
+            if not model:
+                continue
+            cached = self._cache_path(model, style, text)
+            if cached.is_file():
+                try:
+                    raw = cached.read_bytes()
+                    self._validate(raw, text)
+                except (ValueError, OSError):
+                    cached.unlink(missing_ok=True)
+                    continue
+                output.write_bytes(raw)
+                return
         try:
             self._synthesize(text, output, section)
         except SpeechUnavailable:
@@ -123,19 +138,15 @@ class GeminiNarrator:
             self.model = fallback
             self._synthesize(text, output, section)
 
+    def _cache_path(self, model, style, text):
+        key = hashlib.sha256(json.dumps(
+            [model, self.voice, style, text], ensure_ascii=False
+        ).encode()).hexdigest()
+        return self.cache_dir / f"{key}.wav"
+
     def _synthesize(self, text: str, output: Path, section: str):
         style = delivery_style(section, self.purpose)
-        key = hashlib.sha256(json.dumps(
-            [self.model, self.voice, style, text], ensure_ascii=False
-        ).encode()).hexdigest()
-        cached = self.cache_dir / f"{key}.wav"
-        if cached.exists():
-            try:
-                self._validate(cached.read_bytes(), text)
-                output.write_bytes(cached.read_bytes())
-                return
-            except (ValueError, OSError):
-                cached.unlink(missing_ok=True)
+        cached = self._cache_path(self.model, style, text)
         for attempt in range(3):
             try:
                 # Pace requests rather than bursting into the provider's minute quota.
@@ -166,7 +177,8 @@ class GeminiNarrator:
             except Exception as exc:
                 code = getattr(exc, "status_code", None) or getattr(exc, "code", None)
                 transient = code in {429, 500, 502, 503, 504}
-                if transient and attempt < 2 and not (code == 429 and os.getenv("GEMINI_TTS_FALLBACK_MODEL")):
+                fallback = os.getenv("GEMINI_TTS_FALLBACK_MODEL", "").strip()
+                if transient and attempt < 2 and not (code == 429 and fallback and fallback != self.model):
                     # A bounded cooldown; never inherit an hours-long Retry-After.
                     time.sleep(30 if code == 429 else 2 ** (attempt + 1))
                     continue

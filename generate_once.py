@@ -25,13 +25,12 @@ logging.basicConfig(
 logger = logging.getLogger("pipeline")
 
 
-def _prepare_content(gemini, run_id, w, h):
-    """Generate content and footage once; later attempts can resume its checkpoint."""
-    import config
+def _editorial_plan(gemini, checkpoint=None):
     from screenplay_engine import build_screenplay
-    from visual_engine import fetch_scene_videos, require_motion_coverage
-    from moviepy.editor import VideoFileClip
 
+    if checkpoint and checkpoint.is_file():
+        logger.info("Restoring the approved script and shot queries for this delivery")
+        return json.loads(checkpoint.read_text(encoding="utf-8"))
     logger.info("Generating topic and script")
     topic = gemini.generate_topic()
     script = gemini.generate_script(topic)
@@ -45,6 +44,22 @@ def _prepare_content(gemini, run_id, w, h):
     queries = gemini.generate_scene_queries(scenes)
     if len(queries) != len(scenes):
         raise ValueError("Visual queries must match every shot")
+    plan = dict(topic=topic, script=script, scenes=scenes, queries=queries)
+    if checkpoint:
+        checkpoint.parent.mkdir(parents=True, exist_ok=True)
+        tmp = checkpoint.with_suffix(".tmp")
+        tmp.write_text(json.dumps(plan, ensure_ascii=False), encoding="utf-8")
+        tmp.replace(checkpoint)
+    return plan
+
+
+def _prepare_content(gemini, run_id, w, h, checkpoint=None):
+    import config
+    from visual_engine import fetch_scene_videos, require_motion_coverage
+    from moviepy.editor import VideoFileClip
+
+    plan = _editorial_plan(gemini, checkpoint)
+    scenes, queries = plan["scenes"], plan["queries"]
     videos = fetch_scene_videos(queries, width=w, height=h) if config.USE_STOCK_VIDEO else []
     require_motion_coverage(videos, len(scenes))
     images = []
@@ -53,7 +68,7 @@ def _prepare_content(gemini, run_id, w, h):
         with VideoFileClip(str(source), audio=False) as clip:
             clip.save_frame(str(image), t=min(1, clip.duration / 2))
         images.append(image)
-    return topic, script, scenes, images, videos
+    return plan["topic"], plan["script"], scenes, images, videos
 
 
 def _load_draft(path):
@@ -79,7 +94,7 @@ def _load_draft(path):
 
 
 def run_pipeline(skip_upload: bool = False, resolution: str = "1920x1080",
-                 fps: int = 30, resume_draft: str = None) -> dict:
+                 fps: int = 30, resume_draft: str = None, editorial_checkpoint=None) -> dict:
     """Execute the complete video-generation pipeline."""
 
     result = {
@@ -106,7 +121,8 @@ def run_pipeline(skip_upload: bool = False, resolution: str = "1920x1080",
             run_id, topic_data, script, scenes, scene_images, scene_videos = _load_draft(resume_draft)
             logger.info("Resuming saved draft %s (%s shots)", run_id, len(scenes))
         else:
-            topic_data, script, scenes, scene_images, scene_videos = _prepare_content(gemini, run_id, w, h)
+            topic_data, script, scenes, scene_images, scene_videos = _prepare_content(
+                gemini, run_id, w, h, editorial_checkpoint)
 
         from tts_engine import TTSEngine
         from dataclasses import asdict
@@ -132,6 +148,8 @@ def run_pipeline(skip_upload: bool = False, resolution: str = "1920x1080",
         duration = sum(sa.clip_duration_s for sa in sentence_audios) + config.LONG_OUTRO_SECONDS
         stage = "narration duration"
         if not config.VIDEO_MIN_DURATION_SECS <= duration <= config.VIDEO_MAX_DURATION_SECS:
+            if editorial_checkpoint:
+                editorial_checkpoint.unlink(missing_ok=True)
             raise ValueError(f"Finished narration would produce {duration:.1f}s; revise script to 300–600s")
         from caption_engine import translate_captions, write_srt
         stage = "English subtitles"

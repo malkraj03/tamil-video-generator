@@ -1,5 +1,6 @@
 """Two-stage scheduled delivery: freeze validated media, then publish exact bytes."""
 import argparse
+import hashlib
 import json
 import logging
 import os
@@ -100,7 +101,13 @@ def premiere():
 
 
 def add_long(plan, resolution):
-    yt = run_pipeline(skip_upload=True, resolution=resolution)
+    release = os.getenv("RECOVERED_ARTIFACT") or os.getenv("DELIVERY_ARTIFACT")
+    checkpoint = None
+    if release and os.getenv("DRY_RUN") != "true":
+        # Old and new runners share this cache, but unrelated deliveries never share scripts.
+        key = hashlib.sha256(release.encode()).hexdigest()
+        checkpoint = config.AUDIO_DIR / "speech_cache" / "editorial" / f"{key}.json"
+    yt = run_pipeline(skip_upload=True, resolution=resolution, editorial_checkpoint=checkpoint)
     if not yt.get("success"):
         stage = yt.get("failure_stage", "generation")
         if os.getenv("GITHUB_ACTIONS") == "true":

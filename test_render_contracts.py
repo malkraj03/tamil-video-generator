@@ -260,6 +260,25 @@ class RenderContracts(unittest.TestCase):
                 narrator.synthesize("Hello there", Path(directory) / "speech.wav", "Hook")
             self.assertEqual(factory.return_value.interactions.create.call_count, 3)
 
+    def test_restarted_primary_reuses_companion_audio_after_throttle(self):
+        error = RuntimeError("quota")
+        error.status_code = 429
+        buffer = BytesIO()
+        Sine(220).to_audio_segment(duration=1000).export(buffer, format="wav")
+        response = SimpleNamespace(output_audio=SimpleNamespace(data=base64.b64encode(buffer.getvalue()).decode()))
+        with tempfile.TemporaryDirectory() as directory, patch("natural_speech.GEMINI_API_KEY", "fixture"), \
+                patch.dict("os.environ", {"GEMINI_TTS_FALLBACK_MODEL": "companion"}), \
+                patch("natural_speech.genai.Client") as factory, patch("natural_speech.time.sleep"):
+            request = factory.return_value.interactions.create
+            request.side_effect = [error, error, response]
+            root = Path(directory)
+            for name in ("first", "restart"):
+                narrator = GeminiNarrator("primary", "Charon", root / "cache")
+                narrator.synthesize("Hello there", root / (name + ".wav"), "Hook")
+            self.assertEqual([c.kwargs["model"] for c in request.call_args_list],
+                             ["primary", "companion", "companion"])
+            self.assertEqual((root / "first.wav").read_bytes(), (root / "restart.wav").read_bytes())
+
     def test_connected_speech_preserves_dialogue(self):
         sentences = ["இது ஒரு test.", "Actually, it is interesting!", "நீங்க என்ன நினைக்கிறீங்க?"]
         grouped = TTSEngine._connected_utterances(sentences)

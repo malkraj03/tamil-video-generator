@@ -188,7 +188,7 @@ jobs:
         if: steps.plan.outputs.mode == 'resume' && steps.repair.outputs.repaired == 'false'
         run: echo "DELIVERY_ARTIFACT=$RECOVERED_ARTIFACT" >> "$GITHUB_ENV"
       - name: Keep expensive completed speech even on partial failure
-        if: always() && (steps.plan.outputs.mode == 'new' || steps.repair.outputs.repaired == 'true' || steps.repair.outcome == 'failure')
+        if: always() && (steps.plan.outputs.mode == 'new' || steps.repair.outcome == 'success' || steps.repair.outcome == 'failure')
         continue-on-error: true
         uses: actions/cache/save@v4
         with:
