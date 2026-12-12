@@ -179,7 +179,10 @@ STRICT REQUIREMENTS:
 7. Do NOT use numbered lists or markdown in narration. JSON only.
 8. Open on a dilemma in the first 3 seconds. Establish emotional stakes, plant a
    clue, show a difficult choice, then reveal an earned reversal near the end.
-   Include a tender or funny human moment before the twist. Resolve one small
+   Where the scene allows it, give a character a funny, revealing action: they
+   rehearse a brave line, for example, and say something smaller when the door
+   opens. Invent a fresh beat, not that example verbatim. Let grief or danger
+   play straight; use tenderness rather than forcing a joke. Resolve one small
    conflict and end on a consequential question, not an arbitrary mid-sentence cut.
 9. Keep the existing characters and outline continuity. Label the caption as fiction.
 10. Make the first image pose a question even on mute. Show a hand doing something,

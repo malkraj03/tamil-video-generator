@@ -12,6 +12,15 @@ from natural_speech import GeminiNarrator, SpeechUnavailable
 
 
 class DailyDeliveryTests(unittest.TestCase):
+    def test_search_promotes_only_existing_topic_tags(self):
+        from discovery import search_ranked_keywords
+        keywords = ["SideB", "CassetteTape", "தமிழ்கதை"]
+        with patch("discovery.get_youtube_suggestions",
+                   return_value=["cassette tape", "unrelated celebrity", "தமிழ்கதை"]):
+            self.assertEqual(search_ranked_keywords(keywords), ["CassetteTape", "தமிழ்கதை", "SideB"])
+        with patch("discovery.get_youtube_suggestions", return_value=[]):
+            self.assertEqual(search_ranked_keywords(keywords), keywords)
+
     def test_platform_copy_preserves_tamil_and_limits(self):
         from discovery import discovery_copy
         copy = discovery_copy("A"*5200+" #SideB", ["Side B", "#தமிழ்கதை", "sideb", "Cassette",

@@ -6,6 +6,16 @@ Shorts and Instagram Reels, then uploads after QC. This is a generation start
 time, not a guaranteed public release time. Pushing code runs a names-only
 credential check, **not** a public upload. Manual dispatch defaults to dry-run.
 
+**Failure emails:** Set repository secrets `ALERT_GMAIL_ADDRESS` (your
+monitoring Gmail inbox) and `ALERT_GMAIL_APP_PASSWORD` (a Google App Password
+for that same account, not your normal password). Enable Google 2-Step
+Verification to create an App Password if your account supports it. On a failed
+scheduled or manual **production** run, a separate job emails that inbox with
+the failed stage and a link to the run attempt. Push checks, dry runs, skipped
+jobs and successful deliveries do not send mail. Missing mail credentials or an
+SMTP rejection fail the notification job visibly without retrying publication.
+This monitors runs that start; it cannot alert from an Actions-wide outage.
+
 **60-day inactivity protection:** GitHub can disable scheduled workflows in
 public repos after 60 days without repository activity. A separate **Publishing
 schedule health** job runs every Monday at 03:17 UTC. After 35 days without a

@@ -300,6 +300,10 @@ then ask one specific question for comments.
 - Include dates, names and numbers only when well established; never invent them for drama.
 - Add light situational humour, not constant hype. Mix short questions, reactions,
   and explanatory answers. Keep each spoken sentence under 25 words.
+- Make the humour do explanatory work: let the host make one plausible wrong
+  guess using an everyday Tamil-life comparison, then let the visual evidence
+  correct them. Call back to that guess at the payoff if it fits. Vary the setup
+  between episodes; never invent a fact for a punchline or joke about a victim.
 - For uncertain claims use: "சிலர் கூறும் கோட்பாடுப்படி", "இதுக்கு உறுதியான ஆதாரம் இல்ல", "ஆராய்ச்சியாளர்கள் கருத்துப்படி"
 
 ═══ OUTPUT ═══

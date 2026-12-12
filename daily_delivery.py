@@ -13,7 +13,7 @@ from zoneinfo import ZoneInfo
 import config
 from automation_runner import run_instagram_pipeline
 from daily_state import save
-from discovery import discovery_copy
+from discovery import discovery_copy, search_ranked_keywords
 from generate_once import run_pipeline
 from instagram_story_engine import InstagramStoryEngine
 from instagram_uploader import InstagramUploader
@@ -71,7 +71,8 @@ def pack(path, role, title, description, keywords=(), **extras):
             extras["cover_offset_ms"] = 2000
         finally:
             candidate.unlink(missing_ok=True)
-    copy = discovery_copy(description, keywords, fiction=bool(extras.get("series_id") or extras.get("premiere")),
+    copy = discovery_copy(description, search_ranked_keywords(keywords),
+                          fiction=bool(extras.get("series_id") or extras.get("premiere")),
                           shorts=role == "vertical")
     return dict(title=title[:100], **copy, sha256=_fingerprint(BUNDLE / f"{role}.mp4"), **extras)
 

@@ -46,6 +46,8 @@ jobs:
     if: github.event_name != 'push' && github.ref_name == github.event.repository.default_branch
     runs-on: ubuntu-latest
     timeout-minutes: 240
+    outputs:
+      failed_stage: ${{ steps.prepare.outcome == 'failure' && 'Generation or quality checks' || steps.publish.outcome == 'failure' && 'Platform delivery (check individual receipts)' || 'Runner setup, recovery, or artifact handling' }}
     permissions:
       contents: write # Encrypted recoverable journal on automation-state
       actions: read
@@ -163,6 +165,7 @@ jobs:
           key: generation-v2-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: generation-v2-
       - name: Generate and validate narrated releases
+        id: prepare
         if: steps.plan.outputs.mode == 'new'
         env:
           DISABLE_3D_PREMIERE: ${{ steps.animation.outcome != 'success' }}
@@ -202,6 +205,7 @@ jobs:
               raise SystemExit("; ".join(plan["errors"]))
           PY
       - name: Publish to YouTube, Shorts and Instagram
+        id: publish
         if: steps.plan.outputs.mode != 'done' && env.DRY_RUN != 'true'
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
@@ -217,3 +221,21 @@ jobs:
           AWS_ACCESS_KEY_ID: ${{ secrets.REEL_STAGING_ACCESS_KEY }}
           AWS_SECRET_ACCESS_KEY: ${{ secrets.REEL_STAGING_SECRET_KEY }}
         run: python daily_delivery.py publish
+
+  notify-failure:
+    needs: deliver
+    if: ${{ always() && needs.deliver.result == 'failure' && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && !inputs.dry_run)) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Email the monitoring inbox
+        env:
+          ALERT_GMAIL_ADDRESS: ${{ secrets.ALERT_GMAIL_ADDRESS }}
+          ALERT_GMAIL_APP_PASSWORD: ${{ secrets.ALERT_GMAIL_APP_PASSWORD }}
+          FAILED_STAGE: ${{ needs.deliver.outputs.failed_stage }}
+        run: python3 scripts/email_failure.py

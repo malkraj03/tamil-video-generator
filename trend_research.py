@@ -106,7 +106,7 @@ def get_youtube_suggestions(query: str, hl: str = "en") -> List[str]:
         resp = requests.get(
             _SUGGEST_URL,
             params={"client": "youtube", "ds": "yt", "q": query,
-                    "output": "json", "hl": hl},
+                    "output": "json", "hl": hl, "gl": "IN"},
             headers=_HEADERS, timeout=10,
         )
         resp.raise_for_status()
