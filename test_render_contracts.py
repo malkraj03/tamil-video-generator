@@ -20,6 +20,18 @@ from natural_speech import GeminiNarrator, delivery_style, select_narration_prof
 
 
 class RenderContracts(unittest.TestCase):
+    def test_facts_reel_keeps_the_answer_or_skips_the_cut(self):
+        from shorts_engine import _complete_opening
+        def line(section, seconds):
+            return SentenceAudio("Test", Path("unused"), seconds, 0, section)
+        hook, answer = line("Hook", 18), line("Introduction", 24)
+        result = _complete_opening([hook, answer, line("Background", 8)])
+        self.assertEqual([item.section for item in result], ["Hook", "Introduction"])
+        self.assertEqual(result[-1].gap_after_s, 0)
+        self.assertEqual(answer.gap_after_s, .3)
+        self.assertFalse(_complete_opening([hook, line("Introduction", 45)]))
+        self.assertFalse(_complete_opening([hook]))
+
     def test_streamed_render_keeps_caption_timing_across_shots_and_matching_audio(self):
         from PIL import Image
         from video_engine import VideoEngine

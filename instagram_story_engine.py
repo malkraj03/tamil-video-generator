@@ -68,15 +68,18 @@ class InstagramStoryEngine:
         theme = theme or random.choice(INSTAGRAM_STORY_THEMES)
         prompt = f"""You are a master viral short-video storyteller for Tamil Instagram audiences.
 
-Create ONE emotionally addictive serialized story in the theme: {theme}
+Create ONE original Tamil story that different generations could enjoy together. Theme: {theme}
 
 STRICT REQUIREMENTS:
 1. Story language and audience tone: colloquial, emotionally engaging Tamil.
 2. This is for DAILY Instagram Reels. The story must be split into exactly {part_count} parts.
-3. Each part must feel like a satisfying mini-episode but end with a strong cliffhanger.
-4. Themes that perform well: sentiment, betrayal, revenge, comeback, sacrifice, family struggle, success after pain.
+3. Each part must feel like a satisfying mini-episode. Earlier parts can open a
+   fresh question; the finale closes the main arc instead of promising another part.
+4. Favour recognisable situations in a bus, kitchen, shop or courtyard. Give
+   people of different ages agency: switch who notices the clue and who guesses
+   wrong. No helpless-grandparent or know-it-all-child formula.
 5. Avoid supernatural nonsense unless it supports emotional drama. Prioritize realism and relatability.
-6. The overall arc must escalate strongly from part to part.
+6. The overall arc should build, with a complete resolution in the final part.
 7. Make the lead character memorable and the ending emotionally powerful.
 8. Each episode needs a human choice, a consequence, and one earned surprise.
    Plant clues before reveals; preserve character motives and continuity.
@@ -149,6 +152,15 @@ Return ONLY valid JSON:
             f"Part {p.get('part_number')}: {p.get('summary')}"
             for p in parts[max(0, idx - 2):idx]
         ) or "This is the opening part."
+        lens = (
+            "One ordinary object behaves unexpectedly. Plant a fair clue to why.",
+            "Two people interpret the same clue differently. Let the viewer choose before the reveal.",
+            "Someone fixes the wrong problem. The unexpected result exposes what was really happening.",
+            "Return to a small detail from earlier. A different character notices what everyone missed.",
+        )[idx % 4]
+        ending = ("Resolve the series promise. End on a visual callback, not a next-part teaser."
+                  if idx == len(parts) - 1 else
+                  "Pay off THIS episode first. Only then leave one specific question for the next part.")
         prompt = f"""Expand the following Tamil Instagram serialized story episode into a reel-ready scene plan.
 
 Series title: {state.get('series_tamil_title')}
@@ -175,7 +187,7 @@ STRICT REQUIREMENTS:
    arbitrary shouting. Each sentence should be at most 22 words.
 5. Each scene must have a SHORT English overlay (2-5 words) and a concrete
    English stock-video query (2-4 words, visible action, no cinematic adjectives).
-6. The last scene must end with a strong cliffhanger and a natural CTA to watch the next part.
+6. {ending}
 7. Do NOT use numbered lists or markdown in narration. JSON only.
 8. Open on a dilemma in the first 3 seconds. Establish emotional stakes, plant a
    clue, show a difficult choice, then reveal an earned reversal near the end.
@@ -190,12 +202,19 @@ STRICT REQUIREMENTS:
     later reveal so a viewer could recognize the clue without the narrator naming
     the emotion. Vary wide, reaction, and detail shots for a reason, not at random.
     Keep wardrobe, geography and prop details consistent across cuts.
+11. Editorial lens, only where it fits the existing outline: {lens}
+    Introduce the person and their immediate goal in one line, even midway through a series.
+    Let a child follow the visible action without knowing a meme; give adults a second
+    layer in the dialogue or reaction. No baby talk, humiliation, jump scares, risky
+    challenges or jokes at someone's expense. The surprise can be gentle. Don't
+    invent danger or imply a fictional mystery really happened. Use ordinary words;
+    explain any necessary technical word through what changes on screen.
 
 Return ONLY valid JSON:
 {{
   "part_number": {part.get('part_number')},
   "part_title": "Tamil title",
-  "caption": "Tamil Instagram caption ending with a next-part hook",
+  "caption": "Tamil caption: mark fiction, pose the episode's specific question without spoiling it",
   "hashtags": ["#tamilreels", "#storytime"],
   "scenes": [
     {{
@@ -230,7 +249,8 @@ Return ONLY valid JSON:
         prompt = f"""Revise this fictional Tamil-English episode to about {target} spoken words.
 Its current narration measured {measured_seconds:.1f} seconds; target about 85 seconds.
 Preserve the characters, scene count, visual_query values, part number, planted clue,
-earned twist and complete ending. Keep natural Tamil-English dialogue. Add meaningful
+earned twist and complete ending. Keep the visible clue, all-ages language and kind humour;
+do not replace the payoff with a next-part teaser. Keep natural Tamil-English dialogue. Add meaningful
 dialogue or character action if short; remove repetition if long. No filler or silence.
 Return the same JSON object with revised narration and caption only.
 {json.dumps(episode, ensure_ascii=False)}"""

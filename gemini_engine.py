@@ -274,7 +274,11 @@ Ask a question the viewer can actually answer by the end. No greeting or invitat
 Example style: "2000 வருடங்களுக்கு முன்னாடி, உலகத்துல மிகப்பெரிய நகரங்களுல ஒன்னு தமிழ்நாட்டுல இருந்தது... இது நம்ம எல்லாருக்கும் தெரிஞ்ச கதை இல்ல..."
 
 [SECTION: Introduction]
-~20 seconds — why this matters to the viewer; get straight into the story.
+~20 seconds — together the Hook and Introduction also play as a standalone
+Reel. Answer the opening's small question here: show the clue, then explain
+one true thing in everyday Tamil. A child should follow what changed; an adult
+should learn why. Explain unfamiliar English terms in context. End this section
+on the answer, not a teaser. Save the deeper question for Background.
 
 [SECTION: Background]
 ~50 seconds — establish place, people and stakes through a concrete scene.
@@ -323,6 +327,8 @@ for a 5-10 minute video. Preserve the facts, natural code-switching and complete
 Editorial fixes: {'; '.join(issues)}.
 Use these exact sections: Hook, Introduction, Background, Main Content Part 1,
 Main Content Part 2, Deep Dive, Conclusion. Answer the hook in the ending.
+Keep Hook + Introduction a self-contained mini-explainer with one immediate
+factual payoff; the Conclusion resolves the deeper question.
 
 Current script ({word_count} words):
 {script}

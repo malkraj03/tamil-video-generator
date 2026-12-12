@@ -207,6 +207,21 @@ def _make_short_subtitle(sa: SentenceAudio, theme: dict, w: int, h: int) -> Imag
     return overlay
 
 
+def _complete_opening(audios):
+    """Only cut at the scripted mini-explainer's ending, never at the time limit."""
+    selected = []
+    for sa in audios:
+        section = sa.section.strip().casefold()
+        if section not in ("hook", "introduction"):
+            break
+        selected.append(replace(sa))
+    sections = [sa.section.strip().casefold() for sa in selected]
+    if not sections or sections[0] != "hook" or sections[-1] != "introduction":
+        return []
+    set_audio_timeline(selected)
+    return selected if 15 <= sum(sa.clip_duration_s for sa in selected) <= 60 else []
+
+
 def generate_short(
     sentence_audios: List[SentenceAudio],
     scene_images: List,
@@ -224,20 +239,13 @@ def generate_short(
 
     theme = random.choice(_THEMES)
 
-    # Select sentences from the start until we reach the target duration.
-    selected: List[SentenceAudio] = []
-    total = 0.0
-    for sa in sentence_audios:
-        if total + sa.clip_duration_s > 60:
-            break
-        selected.append(replace(sa))
-        total += sa.clip_duration_s
-    if total < 15:
-        logger.warning(f"Short: only {total:.0f}s of material, skipping")
+    selected = _complete_opening(sentence_audios)
+    if not selected:
+        logger.warning("Short: no complete hook and payoff within 15-60s; skip this facts cut")
         return None
 
+    total = sum(sa.clip_duration_s for sa in selected)
     logger.info(f"Short: {len(selected)} sentences, {total:.0f}s")
-    set_audio_timeline(selected)
     from caption_engine import write_srt
     write_srt(selected, VIDEO_DIR / f"short_{run_id}.en.srt")
     audio_path = TTSEngine(provider="edge").combine_audio(selected, f"{run_id}_short")

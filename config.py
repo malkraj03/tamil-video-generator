@@ -85,11 +85,11 @@ INSTAGRAM_REEL_MAX_SECS = int(os.getenv("INSTAGRAM_REEL_MAX_SECS", "120"))
 INSTAGRAM_SHARE_TO_FEED = os.getenv("INSTAGRAM_SHARE_TO_FEED", "true").lower() in ("1", "true", "yes")
 INSTAGRAM_STORY_THEMES = [
     "sentimental family story",
-    "betrayal and revenge story",
+    "neighbourhood mix-up comedy with a surprisingly kind explanation",
     "underdog success story",
     "friendship and sacrifice story",
-    "love failure to comeback success story",
-    "poverty to achievement story",
+    "an everyday gadget mystery solved by two generations working together",
+    "a small-town invention that solves the wrong problem first",
 ]
 
 # ── Video ────────────────────────────────────────────────────
