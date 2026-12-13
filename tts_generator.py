@@ -97,8 +97,7 @@ class TamilTTSGenerator:
                     audio_path = self.generate_speech(paragraph, part_file, rate=rate)
                     audio_files.append(audio_path)
                 except Exception as e:
-                    logger.warning(f"Error generating part {idx}: {e}")
-                    continue
+                    raise RuntimeError(f"Narration incomplete at part {idx}") from e
 
             if not audio_files:
                 raise RuntimeError("No audio segments were generated")
@@ -134,7 +133,7 @@ class TamilTTSGenerator:
                 audio = AudioSegment.from_mp3(audio_file)
                 combined += audio + gap
             except Exception as e:
-                logger.warning(f"Error loading audio file {audio_file}: {e}")
+                raise ValueError("Narration includes an unreadable segment") from e
 
         return combined
 

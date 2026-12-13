@@ -6,6 +6,7 @@ import smtplib
 import ssl
 from contextlib import suppress
 from email.message import EmailMessage
+from datetime import datetime, timezone
 
 
 def notify(env):
@@ -17,10 +18,19 @@ def notify(env):
     repo, run, attempt = env["GITHUB_REPOSITORY"], env["GITHUB_RUN_ID"], env["GITHUB_RUN_ATTEMPT"]
     message = EmailMessage()
     message["From"] = message["To"] = address
-    message["Subject"] = f"[Tamil video] Delivery failed: run {run}, attempt {attempt}"
+    message["Message-ID"] = f"<alert-{repo.replace('/', '-')}-{run}-{attempt}@users.noreply.github.com>"
+    warning = env.get("ALERT_SEVERITY") == "WARNING"
+    subject = "Delivery completed with provider incidents" if warning else "Delivery failed"
+    message["Subject"] = f"[Tamil video] {subject}: run {run}, attempt {attempt}"
+    status = ("The production run completed with a provider circuit opening." if warning else
+              "The production publishing run did not finish successfully.")
     message.set_content(
-        f"The production publishing run did not finish successfully.\n"
+        f"{status}\n"
+        f"Severity: {env.get('ALERT_SEVERITY') or 'ERROR'}\n"
+        f"Workflow: {repo} / {run} / attempt {attempt}\n"
+        f"Reported at: {datetime.now(timezone.utc).isoformat()}\n"
         f"Stage: {env.get('FAILED_STAGE') or 'See workflow log'}\n"
+        f"{env.get('DELIVERY_DIAGNOSTIC') or 'No stage checkpoint available; see the linked log.'}\n"
         f"{env['GITHUB_SERVER_URL']}/{repo}/actions/runs/{run}/attempts/{attempt}\n\n"
         "Some destinations may already be live. Check delivery receipts before retrying; "
         "do not manually repost a video with a confirmed platform ID."

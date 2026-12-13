@@ -1,0 +1,4 @@
+#!include:.dockerignore
+!.dockerignore
+!Dockerfile.cloudrun
+!cloudbuild.yaml

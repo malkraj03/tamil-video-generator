@@ -27,24 +27,37 @@ logger = logging.getLogger("pipeline")
 
 def _editorial_plan(gemini, checkpoint=None):
     from screenplay_engine import build_screenplay
+    from editorial_review import approve, fingerprint, request
+    from gemini_engine import _script_issues
 
     if checkpoint and checkpoint.is_file():
-        logger.info("Restoring the approved script and shot queries for this delivery")
-        return json.loads(checkpoint.read_text(encoding="utf-8"))
-    logger.info("Generating topic and script")
-    topic = gemini.research_topic(gemini.generate_topic())
-    script = gemini.generate_script(topic)
-    scenes = [
-        {**scene, "sentences": scene["sentences"][i:i + 2],
-         "narration": " ".join(scene["sentences"][i:i + 2])}
-        for scene in build_screenplay(script)
-        for i in range(0, len(scene["sentences"]), 2)
-    ]
-    logger.info("Finding motion footage for %s shots", len(scenes))
-    queries = gemini.generate_scene_queries(scenes)
-    if len(queries) != len(scenes):
-        raise ValueError("Visual queries must match every shot")
-    plan = dict(topic=topic, script=script, scenes=scenes, queries=queries)
+        saved = json.loads(checkpoint.read_text(encoding="utf-8"))
+        topic, script = saved["topic"], saved["script"]
+        if saved.get("review", {}).get("status") == "APPROVED":
+            draft = {k: saved[k] for k in ("script", "scenes", "queries", "metadata")}
+            if saved["review"]["digest"] == fingerprint([topic, draft]):
+                return saved
+        if not topic.get("evidence"):
+            topic = gemini.research_topic(topic)
+    else:
+        topic = gemini.research_topic(gemini.generate_topic())
+        script = gemini.generate_script(topic)
+    def produce(text):
+        scenes = [{**s, "sentences": s["sentences"][i:i+2], "narration": " ".join(s["sentences"][i:i+2])}
+                  for s in build_screenplay(text) for i in range(0, len(s["sentences"]), 2)]
+        queries = gemini.generate_scene_queries(scenes)
+        if len(queries) != len(scenes):
+            raise ValueError("Visual queries must match every shot")
+        return dict(script=text, scenes=scenes, queries=queries, metadata=gemini.generate_metadata(topic, text))
+    def revise(old, issues):
+        text = request(gemini, "Rewrite the complete documentary narration, preserving its [SECTION: ...] markers. "
+                       "Address the editor's issues using only supplied evidence. No commentary.\n"
+                       + json.dumps([topic, old["script"], issues], ensure_ascii=False))
+        if _script_issues(text):
+            raise ValueError("Documentary rewrite did not meet the script contract")
+        return produce(text)
+    draft, review = approve(gemini, "documentary", produce(script), topic, revise, factual=True)
+    plan = dict(topic=topic, **draft, review=review)
     if checkpoint:
         checkpoint.parent.mkdir(parents=True, exist_ok=True)
         tmp = checkpoint.with_suffix(".tmp")
@@ -68,7 +81,8 @@ def _prepare_content(gemini, run_id, w, h, checkpoint=None):
         with VideoFileClip(str(source), audio=False) as clip:
             clip.save_frame(str(image), t=min(1, clip.duration / 2))
         images.append(image)
-    return plan["topic"], plan["script"], scenes, images, videos
+    topic = {**plan["topic"], "approved_metadata": plan["metadata"], "editorial_review": plan["review"]}
+    return topic, plan["script"], scenes, images, videos
 
 
 def _load_draft(path):
@@ -119,6 +133,13 @@ def run_pipeline(skip_upload: bool = False, resolution: str = "1920x1080",
         stage = "topic, script or motion footage"
         if resume_draft:
             run_id, topic_data, script, scenes, scene_images, scene_videos = _load_draft(resume_draft)
+            from editorial_review import fingerprint
+            context = {k: v for k, v in topic_data.items() if k not in ("approved_metadata", "editorial_review")}
+            restored = dict(script=script, scenes=scenes, metadata=topic_data.get("approved_metadata"),
+                            queries=[s.get("direction", {}).get("visual_query") for s in scenes])
+            receipt = topic_data.get("editorial_review", {})
+            if receipt.get("status") != "APPROVED" or receipt.get("digest") != fingerprint([context, restored]):
+                raise ValueError("Draft lacks a matching editorial approval; generate a reviewed plan instead")
             logger.info("Resuming saved draft %s (%s shots)", run_id, len(scenes))
         else:
             topic_data, script, scenes, scene_images, scene_videos = _prepare_content(
@@ -144,16 +165,25 @@ def run_pipeline(skip_upload: bool = False, resolution: str = "1920x1080",
 
         stage = "narration"
         sentence_audios = tts.generate_scene_audio(scenes, run_id)
+        from caption_engine import transcribe_voice, write_srt
+        stage = "recorded speech alignment"
+        transcribe_voice(sentence_audios, gemini, cache_dir=config.TEMP_DIR / "caption_cache", repair=tts.repair_chapter)
         combined_audio = tts.combine_audio(sentence_audios, run_id)
+        elapsed, chapters = 0.0, []
+        for audio in sentence_audios:
+            for idx, seconds in audio.visual_shots:
+                scene = scenes[idx]
+                if not chapters or chapters[-1]["section"] != scene["section"]:
+                    chapters.append(dict(section=scene["section"], start_seconds=int(elapsed)))
+                scene.update(start_seconds=round(elapsed, 3), duration_seconds=round(seconds, 3))
+                elapsed += seconds
         duration = sum(sa.clip_duration_s for sa in sentence_audios) + config.LONG_OUTRO_SECONDS
         stage = "narration duration"
         if not config.VIDEO_MIN_DURATION_SECS <= duration <= config.VIDEO_MAX_DURATION_SECS:
             if editorial_checkpoint:
                 editorial_checkpoint.unlink(missing_ok=True)
             raise ValueError(f"Finished narration would produce {duration:.1f}s; revise script to 360–600s")
-        from caption_engine import translate_captions, write_srt
-        stage = "English subtitles"
-        translate_captions(sentence_audios, gemini, cache_dir=config.TEMP_DIR / "caption_cache")
+        write_srt(sentence_audios, config.VIDEO_DIR / f"tamil_video_{run_id}.ta.srt")
         write_srt(sentence_audios, config.VIDEO_DIR / f"tamil_video_{run_id}.en.srt")
         total_audio_dur = sum(sa.duration_s for sa in sentence_audios)
         logger.info(f"Total narration: {total_audio_dur:.1f}s ({total_audio_dur/60:.1f} min)")
@@ -166,6 +196,9 @@ def run_pipeline(skip_upload: bool = False, resolution: str = "1920x1080",
         from video_engine import VideoEngine
         stage = "video composition"
         video_eng = VideoEngine()
+        if (w, h) in ((1920, 1080), (3840, 2160)):
+            from render_review import native_master_size
+            video_eng.w, video_eng.h = native_master_size(scene_videos)
         video_path = video_eng.compose(
             sentence_audios=sentence_audios,
             scene_images=scene_images,
@@ -207,19 +240,13 @@ def run_pipeline(skip_upload: bool = False, resolution: str = "1920x1080",
         logger.info("=" * 60)
 
         stage = "metadata and thumbnail"
-        try:
-            metadata = gemini.generate_metadata(topic_data, script)
-        except Exception as e:
-            logger.warning(f"Metadata generation failed; using fallback metadata: {e}")
-            metadata = {}
-        title = metadata.get("title", topic_data["topic"])
-        description = metadata.get(
-            "description",
-            f"{topic_data['topic']} - Tamil documentary style educational content generated automatically.",
-        )
+        metadata = topic_data["approved_metadata"]
+        title = metadata["title"]
+        description = metadata["description"]
         if topic_data.get("sources"):
             description += "\n\nReferences:\n" + "\n".join(topic_data["sources"])
         description += "\n\nNarrated in Tamil and English with synthetic speech. Stock footage is illustrative."
+        description += "\n\n" + "\n".join(f"{c['start_seconds']//60}:{c['start_seconds']%60:02d} {c['section']}" for c in chapters)
         tags = metadata.get("tags", [topic_data.get("category", "Tamil Facts"), "Tamil", "facts"])
         result["title"] = title
         logger.info(f"Title: {title}")
@@ -271,7 +298,10 @@ def run_pipeline(skip_upload: bool = False, resolution: str = "1920x1080",
             "description": description, "tags": tags, "qc_passed": True,
             "speech_model": tts._narrator.model if tts._narrator else None,
             "production": {"topic": topic_data, "voiceover": script, "scenes": scenes,
-                           "thumbnail_text": thumb_text},
+                           "thumbnail_text": thumb_text, "FINAL_APPROVED_SCRIPT": script,
+                           "FINAL_APPROVED_SCENE_PLAN": scenes, "FINAL_VIDEO_PROMPTS": [s.get("direction") for s in scenes],
+                           "FINAL_METADATA": {**metadata, "description": description, "chapters": chapters},
+                           **topic_data.get("editorial_review", {})},
         }
         manifest_path = config.TEMP_DIR / f"{run_id}_render.json"
         manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -290,15 +320,14 @@ def run_pipeline(skip_upload: bool = False, resolution: str = "1920x1080",
             ]) or os.path.exists("credentials.json")
 
             if has_creds:
+                from seo_package import local_package, upload_fields
+                fields = upload_fields("long", local_package(video_path, "long", manifest["production"]))
                 from youtube_uploader import YouTubeUploader
                 uploader = YouTubeUploader()
                 if uploader.youtube:
                     video_id = uploader.upload_video(
                         video_path=str(video_path),
-                        title=title,
-                        description=description,
-                        tags=tags,
-                        category_id="27",
+                        **fields,
                         privacy_status="public",
                     )
                     if video_id:
@@ -311,27 +340,19 @@ def run_pipeline(skip_upload: bool = False, resolution: str = "1920x1080",
                         # Upload the Short as a separate vertical video
                         short_path = result.get("short_path")
                         if short_path and os.path.exists(short_path):
-                            from config import CHANNEL_HANDLE
-                            short_title = f"{title} #shorts"
-                            short_desc = (f"{description}\n\n"
-                                          f"{CHANNEL_HANDLE} #shorts "
-                                          f"#tamilshorts #youtubeshorts")
-                            short_tags = (tags or []) + [
-                                "shorts", "tamil shorts", "youtubeshorts",
-                                "short", "tamil", "facts",
-                            ]
+                            short_fields = upload_fields("short", local_package(short_path, "short",
+                                                       {"topic": topic_data, "format": "standalone excerpt"}))
                             short_id = uploader.upload_video(
                                 video_path=short_path,
-                                title=short_title[:100],
-                                description=short_desc[:5000],
-                                tags=short_tags,
-                                category_id="27",
+                                **short_fields,
                                 privacy_status="public",
                             )
                             if short_id:
                                 result["short_id"] = short_id
                                 logger.info(f"Short uploaded! "
                                              f"https://www.youtube.com/shorts/{short_id}")
+                            else:
+                                result["error"] = "Short upload not confirmed; reconcile before retrying"
                     else:
                         logger.warning("YouTube upload returned no video ID")
                         result["error"] = "Upload failed"
@@ -350,10 +371,10 @@ def run_pipeline(skip_upload: bool = False, resolution: str = "1920x1080",
         tts.cleanup(run_id)
         logger.info("Temporary audio files removed")
 
-        result["success"] = skip_upload or bool(result.get("video_id"))
+        result["success"] = skip_upload or (bool(result.get("video_id")) and not result.get("error"))
         result["qc_passed"] = True
         logger.info("=" * 60)
-        logger.info("PIPELINE COMPLETED SUCCESSFULLY")
+        logger.info("Pipeline outcome: %s", "completed" if result["success"] else "incomplete")
         logger.info("=" * 60)
 
     except Exception as e:

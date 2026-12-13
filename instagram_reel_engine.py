@@ -19,10 +19,10 @@ from moviepy.editor import AudioFileClip, CompositeAudioClip, concatenate_videoc
 
 from config import DELIVERY_VIDEO_PARAMS, INSTAGRAM_REEL_MAX_SECS, INSTAGRAM_REEL_MIN_SECS, VIDEO_DIR, TEMP_DIR
 from shorts_engine import SHORT_HEIGHT, SHORT_WIDTH, _THEMES, _vertical_narration_clip
-from video_engine import dialogue_mix, _infer_music_mood
+from video_engine import dialogue_mix, _infer_music_mood, score_cues, sound_accents
 from tts_engine import TTSEngine
 from visual_engine import fetch_scene_images, fetch_scene_videos, require_motion_coverage
-from caption_engine import translate_captions, write_srt
+from caption_engine import transcribe_voice, write_srt
 
 logger = logging.getLogger(__name__)
 
@@ -69,7 +69,7 @@ def render_instagram_reel(episode: Dict, run_id: str, *, purpose="story") -> Opt
     scene_images = []
 
     tts = TTSEngine(voice=os.getenv("INSTAGRAM_TTS_VOICE", "ta-IN-PallaviNeural"),
-                    purpose=purpose,
+                    purpose="story" if purpose == "story" else "short",
                     expressive_voice=os.getenv("INSTAGRAM_GEMINI_TTS_VOICE" if purpose == "story"
                                                else "GEMINI_TTS_VOICE", "auto"))
     sentence_audios = tts.generate_scene_audio(scenes, run_id)
@@ -78,6 +78,8 @@ def render_instagram_reel(episode: Dict, run_id: str, *, purpose="story") -> Opt
         return None
 
     # Preserve the twist and ending. Never truncate a story to fit the limit.
+    transcribe_voice(sentence_audios, cache_dir=TEMP_DIR / "caption_cache", repair=tts.repair_chapter)
+    combined_audio = tts.combine_audio(sentence_audios, run_id)
     total = sum(sa.clip_duration_s for sa in sentence_audios)
     min_secs, max_secs = (INSTAGRAM_REEL_MIN_SECS, INSTAGRAM_REEL_MAX_SECS) if purpose == "story" else (35, 60)
     if not min_secs <= total <= max_secs:
@@ -88,8 +90,7 @@ def render_instagram_reel(episode: Dict, run_id: str, *, purpose="story") -> Opt
             for idx, duration in audio.visual_shots:
                 episode["scenes"][idx].update(start_seconds=round(elapsed, 3), rendered_duration_seconds=round(duration, 3))
                 elapsed += duration
-    translate_captions(sentence_audios, cache_dir=TEMP_DIR / "caption_cache")
-    combined_audio = tts.combine_audio(sentence_audios, run_id)
+    write_srt(sentence_audios, VIDEO_DIR / f"instagram_reel_{run_id}.ta.srt")
     write_srt(sentence_audios, VIDEO_DIR / f"instagram_reel_{run_id}.en.srt")
 
     clips = []
@@ -99,7 +100,11 @@ def render_instagram_reel(episode: Dict, run_id: str, *, purpose="story") -> Opt
 
     video = concatenate_videoclips(clips, method="compose")
     mood_text = f"{episode.get('theme', '')} {episode.get('part_title', '')}"
-    mix = dialogue_mix(combined_audio, video.duration, _infer_music_mood(mood_text), run_id)
+    mood = _infer_music_mood(mood_text)
+    if purpose != "story" and mood == "cinematic":
+        mood = "playful"
+    mix = dialogue_mix(combined_audio, video.duration, mood, run_id, score_cues(sentence_audios, episode["scenes"], mood),
+                       sound_accents(sentence_audios, episode["scenes"]))
     narration = AudioFileClip(str(mix))
     video = video.set_audio(CompositeAudioClip([narration]).set_duration(video.duration))
 

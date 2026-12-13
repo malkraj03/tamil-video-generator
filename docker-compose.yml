@@ -1,13 +1,15 @@
-version: '3.8'
-
 services:
   tamil-video-generator:
     build: .
     container_name: tamil-video-generator
+    env_file:
+      - path: .env
+        required: false
     volumes:
       - ./audio_output:/app/audio_output
       - ./videos:/app/videos
       - ./logs:/app/logs
+      - ./state:/app/state
       - ./videos.db:/app/videos.db
       - ./credentials.json:/app/credentials.json:ro
     environment:

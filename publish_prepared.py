@@ -62,6 +62,7 @@ def _check_vertical(path, minimum, maximum):
 
 
 def publish_youtube(manifest_path):
+    from seo_package import local_package, upload_fields
     from youtube_uploader import YouTubeUploader
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     passed, issues = run_qc(
@@ -75,14 +76,18 @@ def publish_youtube(manifest_path):
         _check_vertical(short, 15, 60)
     receipt_path = manifest_path.with_name(manifest_path.stem + "_publication.json")
     receipt = json.loads(receipt_path.read_text()) if receipt_path.exists() else {}
+    production = manifest.get("production") or {"topic": manifest["title"]}
+    if not receipt.get("video"):
+        long_copy = upload_fields("long", local_package(manifest["video_path"], "long", production))
+    if short and not receipt.get("short"):
+        short_copy = upload_fields("short", local_package(short, "short", {"topic": production["topic"]}))
     uploader = YouTubeUploader()
     if not uploader.youtube:
         raise RuntimeError("YouTube authentication failed")
     video_id = _publish_once(
         receipt_path, receipt, "video", manifest["video_path"],
         lambda: uploader.upload_video(
-            manifest["video_path"], manifest["title"], manifest["description"],
-            manifest["tags"], privacy_status="public",
+            manifest["video_path"], **long_copy, privacy_status="public",
         ),
     )
     receipt["video"]["url"] = f"https://www.youtube.com/watch?v={video_id}"
@@ -91,9 +96,7 @@ def publish_youtube(manifest_path):
         short_id = _publish_once(
             receipt_path, receipt, "short", short,
             lambda: uploader.upload_video(
-                short, (manifest["title"] + " #Shorts")[:100],
-                manifest["description"] + f"\n\nFull video: https://www.youtube.com/watch?v={video_id}",
-                manifest["tags"] + ["shorts"], privacy_status="public",
+                short, **short_copy, privacy_status="public",
             ),
         )
         receipt["short"]["url"] = f"https://www.youtube.com/shorts/{short_id}"
@@ -106,13 +109,14 @@ def publish_youtube(manifest_path):
 
 
 def publish_instagram(manifest_path, video_url=None):
+    from seo_package import local_package
     from instagram_story_engine import InstagramStoryEngine
     from instagram_uploader import InstagramUploader, GRAPH_BASE
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     if manifest.get("format") == "explainer":
         return publish_instagram_explainer(manifest_path, manifest, video_url)
     episode, path = manifest["episode"], manifest["reel_path"]
-    _check_vertical(path, 60, 120)
+    _check_vertical(path, 45, 75)
     engine = InstagramStoryEngine()
     state = engine.load_state()
     if not state or state["series_id"] != episode["series_id"]:
@@ -126,8 +130,8 @@ def publish_instagram(manifest_path, video_url=None):
     expected = state["parts"][state["next_part_index"]]["part_number"]
     if expected != episode["part_number"]:
         raise ValueError("Reel would publish out of series order")
-    caption = episode.get("caption", "")
-    caption += "\n\n" + " ".join(episode.get("hashtags", []))
+    if not receipt.get("reel"):
+        caption = local_package(path, "vertical", episode)["caption"]
     uploader = InstagramUploader()
     if not uploader.enabled:
         raise RuntimeError("Instagram uploader is not configured")
@@ -154,6 +158,9 @@ def publish_instagram_explainer(manifest_path, manifest, video_url=None):
     _check_vertical(path, 60, 120)
     receipt_path = manifest_path.with_name(manifest_path.stem + "_publication.json")
     receipt = json.loads(receipt_path.read_text()) if receipt_path.exists() else {}
+    if not receipt.get("reel"):
+        from seo_package import local_package
+        caption = local_package(path, "explainer", {"topic": manifest["caption"]})["caption"]
     uploader = InstagramUploader()
     if not uploader.enabled:
         raise RuntimeError("Instagram uploader is not configured")
@@ -162,7 +169,7 @@ def publish_instagram_explainer(manifest_path, manifest, video_url=None):
         _save(receipt_path, receipt)
     media_id = _publish_once(
         receipt_path, receipt, "reel", path,
-        lambda: uploader.upload_reel(path, manifest["caption"], video_url=video_url,
+        lambda: uploader.upload_reel(path, caption, video_url=video_url,
                                     on_container=remember_container),
     )
     receipt["reel"]["format"] = "explainer"

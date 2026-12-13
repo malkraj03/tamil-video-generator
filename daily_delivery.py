@@ -22,6 +22,9 @@ from model_routing import RouteWindow
 from publish_prepared import _check_vertical, _fingerprint, _publish_once
 from youtube_uploader import YouTubeUploader
 from thumbnail_engine import attach_cover, video_covers
+from render_review import review_export, verdict
+from resilience import Manager
+from seo_package import make_package, upload_fields
 
 LOG = logging.getLogger("delivery")
 ROOT = config.PROJECT_ROOT
@@ -31,6 +34,26 @@ JOURNAL = config.STATE_DIR / "delivery.json"
 
 def read(path):
     return json.loads(path.read_text(encoding="utf-8"))
+
+
+def approved_hash(plan, role):
+    fingerprint = _fingerprint(BUNDLE / f"{role}.mp4")
+    if fingerprint != plan[role]["sha256"]:
+        raise ValueError("Release file hash mismatch")
+    if plan.get("render_review_version"):
+        review = read(BUNDLE / f"{role}.review.json")
+        if review.get("status") != "APPROVED" or review.get("sha256") != fingerprint or review.get("role") != role:
+            raise ValueError("Approval does not identify this final export")
+        verdict(json.dumps(review))
+    if plan.get("seo_version") or plan[role].get("seo_sha256"):
+        path = BUNDLE / f"{role}.seo.json"
+        if _fingerprint(path) != plan[role].get("seo_sha256"):
+            raise ValueError("SEO package changed after preparation")
+        package = read(path)
+        if (package["video_sha256"] != fingerprint or
+                any(plan[role].get(k) != v for k, v in upload_fields(role, package).items())):
+            raise ValueError("Publishing copy does not match approved SEO package")
+    return fingerprint
 
 
 def validate(path, vertical, captions=None):
@@ -45,15 +68,18 @@ def validate(path, vertical, captions=None):
                            "-af", "loudnorm=print_format=json", "-f", "null", "-"],
                           capture_output=True, text=True, timeout=900, check=True)
     levels = json.JSONDecoder().raw_decode(proc.stderr[proc.stderr.rfind("{"):])[0]
-    if not (-22 <= float(levels["input_i"]) <= -12 and float(levels["input_tp"]) <= -1):
+    if not (-16 <= float(levels["input_i"]) <= -14 and float(levels["input_tp"]) <= -1):
         raise ValueError(f"Final audio outside release levels: {path.name}")
 
 
-def pack(path, role, title, description, keywords=(), **extras):
+def pack(path, role, title, description, keywords=(), production=None, **extras):
     path = Path(path)
     validate(path, role != "long")
     shutil.copyfile(path, BUNDLE / (role + ".mp4"))
     shutil.copyfile(path.with_suffix(".en.srt"), BUNDLE / (role + ".en.srt"))
+    spoken = BUNDLE / (role + ".ta.srt")
+    if production is not None:
+        shutil.copyfile(path.with_suffix(".ta.srt"), spoken)
     if role == "vertical":
         label = "SIDE B   /   TAKE 17" if extras.get("premiere") else (
             f"STORY   /   PART {extras['part_number']}" if extras.get("series_id") else "TAMIL FACTS")
@@ -77,10 +103,19 @@ def pack(path, role, title, description, keywords=(), **extras):
             window.success("motion_frame")
         finally:
             candidate.unlink(missing_ok=True)
-    copy = discovery_copy(description, search_ranked_keywords(keywords),
-                          fiction=bool(extras.get("series_id") or extras.get("premiere")),
-                          shorts=role != "long")
-    return dict(title=title[:100], **copy, sha256=_fingerprint(BUNDLE / f"{role}.mp4"), **extras)
+    if production is not None:
+        report = review_export(BUNDLE / f"{role}.mp4", role, production, spoken)
+        (BUNDLE / f"{role}.review.json").write_text(json.dumps(report, ensure_ascii=False), encoding="utf-8")
+        history = read(JOURNAL).get("seo_openings", {}).get(role, []) if JOURNAL.is_file() else []
+        package = make_package(BUNDLE / f"{role}.mp4", role, production, report, spoken, previous=history)
+        destination = BUNDLE / f"{role}.seo.json"
+        destination.write_text(json.dumps(package, ensure_ascii=False, indent=2), encoding="utf-8")
+        copy = upload_fields(role, package)
+        extras.update(seo_sha256=_fingerprint(destination), seo_opening=package["opening_line"])
+    else:
+        copy = dict(title=title[:100], **discovery_copy(description, search_ranked_keywords(keywords),
+                    fiction=bool(extras.get("series_id") or extras.get("premiere")), shorts=role != "long"))
+    return dict(**copy, sha256=_fingerprint(BUNDLE / f"{role}.mp4"), **extras)
 
 
 def story():
@@ -92,14 +127,14 @@ def story():
     return pack(result["reel_path"], "vertical", episode["part_title"],
                 "Original fiction / தொடர் கதை\n" + episode["caption"],
                 keywords=episode.get("hashtags", []),
-                series_id=episode["series_id"], part_number=episode["part_number"])
+                series_id=episode["series_id"], part_number=episode["part_number"], production=episode)
 
 
 def facts_short(day):
     from fact_short import produce
     path, script = produce(day)
     (BUNDLE / "short-production.json").write_text(json.dumps(script, ensure_ascii=False), encoding="utf-8")
-    return pack(path, "short", script["part_title"], script["caption"], keywords=script["hashtags"])
+    return pack(path, "short", script["part_title"], script["caption"], keywords=script["hashtags"], production=script)
 
 
 def _brand_assets(plan, needed):
@@ -157,15 +192,16 @@ def add_long(plan, resolution):
         (BUNDLE / "documentary-production.json").write_text(json.dumps(manifest["production"], ensure_ascii=False), encoding="utf-8")
     shutil.copyfile(manifest["thumbnail_path"], BUNDLE / "thumbnail.jpg")
     plan["long"] = pack(manifest["video_path"], "long", manifest["title"], manifest["description"],
-                        keywords=manifest.get("tags", []))
+                        keywords=manifest.get("tags", []), production=manifest.get("production"))
     return manifest
 
 
 def prepare(day, journal, resolution):
+    Manager().guard()
     if journal.get("pending"):
         raise RuntimeError("Restore the pending bundle before rendering another")
     BUNDLE.mkdir(exist_ok=True)
-    plan = {"day": day, "errors": [], "brand_version": 2}
+    plan = {"day": day, "errors": [], "brand_version": 2, "render_review_version": 1, "seo_version": 1}
     if os.getenv("AUTOMATION_STATE_GIT") and os.getenv("DRY_RUN") != "true":
         # Before any provider call, record enough to restart even if no MP4 is produced.
         intent = journal.setdefault("preparing", {"day": day, "generation_key": os.environ["DELIVERY_ARTIFACT"]})
@@ -213,6 +249,7 @@ def add_vertical(plan, journal, manifest):
 
 
 def repair_long(journal, resolution):
+    Manager().guard()
     plan = read(BUNDLE / "plan.json")
     pending = journal["pending"]
     if plan["day"] != pending["day"] or pending["artifact"] != os.environ["RECOVERED_ARTIFACT"]:
@@ -334,6 +371,8 @@ def deliver(plan, journal, artifact, run_id, destinations):
                 raise ValueError("Release file hash mismatch")
             if receipts.get(channel, {}).get("id"):
                 continue
+            Manager().guard("instagram_publishing" if channel == "instagram" else "youtube_publishing")
+            approved_hash(plan, role)
             if channel == "instagram":
                 if receipts.get(channel):
                     raise RuntimeError("Unconfirmed media_publish; reconcile before retry")
@@ -356,6 +395,7 @@ def deliver(plan, journal, artifact, run_id, destinations):
                     JOURNAL, receipts, channel, path,
                     lambda: yt.upload_video(str(path), item["title"], item["description"][:5000],
                                             item.get("tags", ["Tamil", "shorts" if role == "vertical" else "documentary"]),
+                                            category_id=item.get("category_id", "27"),
                                             privacy_status="public"),
                     persist=lambda *_: save(JOURNAL, journal))
                 if channel == "youtube":
@@ -384,6 +424,11 @@ def deliver(plan, journal, artifact, run_id, destinations):
         journal["last_vertical"] = "story" if vertical.get("series_id") else "facts"
         journal["premiere_sent"] = journal.get("premiere_sent", False) or vertical.get("premiere", False)
     journal.update(completed_day=day, last_receipts=receipts)
+    for channel in receipts:
+        role = _role(plan, channel)
+        if plan[role].get("seo_opening"):
+            history = journal.setdefault("seo_openings", {})
+            history[role] = [*history.get(role, []), plan[role]["seo_opening"]][-30:]
     del journal["pending"]
     save(JOURNAL, journal)
     if plan["errors"]:

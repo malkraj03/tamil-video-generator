@@ -25,7 +25,7 @@ def master_video_audio(video_path: Path) -> dict:
     def measure(path):
         process = subprocess.run([
             "ffmpeg", "-hide_banner", "-i", str(path), "-vn", "-af",
-            "loudnorm=I=-16:TP=-2.5:LRA=11:print_format=json", "-f", "null", "-"
+            "loudnorm=I=-15:TP=-2.5:LRA=11:print_format=json", "-f", "null", "-"
         ], capture_output=True, text=True, check=True, timeout=300)
         return json.JSONDecoder().raw_decode(process.stderr[process.stderr.rfind("{"):])[0]
 
@@ -34,14 +34,14 @@ def master_video_audio(video_path: Path) -> dict:
     if not math.isfinite(loudness) or not math.isfinite(peak):
         raise ValueError("Final mix is silent or cannot be measured")
     # AAC encoding can introduce inter-sample overshoot; retain extra margin.
-    gain = min(-16.0 - loudness, -3.0 - peak)
-    needs_peak_control = loudness < -18 and loudness + gain < -18
+    gain = min(-15.0 - loudness, -2.5 - peak)
+    needs_peak_control = loudness + gain < -16
     audio_filter = f"volume={gain:.3f}dB"
     if needs_peak_control:
         # A peak alone must not force an otherwise quiet voice to stay inaudible.
         # The measured second pass limits peaks while retaining normal speech dynamics.
         audio_filter = (
-            "loudnorm=I=-16:TP=-2.5:LRA=11:"
+            "loudnorm=I=-15:TP=-2.5:LRA=11:"
             f"measured_I={before['input_i']}:measured_TP={before['input_tp']}:"
             f"measured_LRA={before['input_lra']}:measured_thresh={before['input_thresh']}:"
             f"offset={before['target_offset']}:linear=true"
@@ -53,11 +53,11 @@ def master_video_audio(video_path: Path) -> dict:
                 "ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-i", str(video_path),
                 "-map", "0:v:0", "-map", "0:a:0", "-c:v", "copy",
                 "-af", audio_filter, "-c:a", "aac", "-b:a", "192k",
-                "-ar", "48000", "-movflags", "+faststart", str(temporary),
+                "-ar", "48000", "-ac", "2", "-movflags", "+faststart", str(temporary),
             ], check=True, timeout=300)
             after = measure(temporary)
-            if float(after["input_tp"]) > -1.0:
-                raise ValueError("Final mix exceeds true-peak headroom")
+            if not (-16 <= float(after["input_i"]) <= -14 and float(after["input_tp"]) <= -1):
+                raise ValueError("Mastered AAC misses loudness or true-peak target")
             temporary.replace(video_path)
         finally:
             temporary.unlink(missing_ok=True)

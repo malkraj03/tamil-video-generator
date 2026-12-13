@@ -8,7 +8,6 @@ from google.auth.exceptions import GoogleAuthError
 from google.auth.transport.requests import AuthorizedSession
 from pydub import AudioSegment
 from pydub.exceptions import CouldntDecodeError
-from requests import RequestException
 
 
 class CloudRouteUnavailable(RuntimeError):
@@ -45,7 +44,7 @@ def synthesize_wav(text, style, voice, model):
                                               "audioConfig": {"audioEncoding": "LINEAR16"}},
                                         headers=headers, timeout=(10, 120))
                 if not response.ok:
-                    raise CloudRouteUnavailable(f"Cloud speech HTTP {response.status_code}")
+                    response.raise_for_status()
                 raw = base64.b64decode(response.json()["audioContent"], validate=True)
                 if raw[:4] != b"RIFF" or raw[8:12] != b"WAVE":
                     raise ValueError("Cloud speech returned no WAV")
@@ -53,7 +52,7 @@ def synthesize_wav(text, style, voice, model):
                 if not part.rms:
                     raise ValueError("Cloud speech returned a silent chunk")
                 combined += part
-    except (GoogleAuthError, RequestException, KeyError, CouldntDecodeError) as exc:
+    except (GoogleAuthError, KeyError, CouldntDecodeError) as exc:
         raise CloudRouteUnavailable(type(exc).__name__) from None
     output = BytesIO()
     combined.export(output, format="wav")

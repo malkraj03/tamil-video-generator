@@ -1,0 +1,4 @@
+steps:
+  - name: gcr.io/cloud-builders/docker
+    args: [build, -f, Dockerfile.cloudrun, -t, 'gcr.io/$PROJECT_ID/${_SERVICE}', .]
+images: ['gcr.io/$PROJECT_ID/${_SERVICE}']

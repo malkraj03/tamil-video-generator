@@ -58,10 +58,10 @@ class BudgetOptimizedVideoGenerator:
         
         # YouTube uploader
         self.youtube_uploader = None
-        if os.path.exists(config.get('youtube_credentials', 'credentials.json')):
+        if all(os.getenv(k) for k in ("YOUTUBE_CLIENT_ID", "YOUTUBE_CLIENT_SECRET", "YOUTUBE_REFRESH_TOKEN")) or os.path.exists(config.get('youtube_credentials', 'credentials.json')):
             try:
                 self.youtube_uploader = YouTubeUploader(
-                    credentials_file=config['youtube_credentials']
+                    credentials_file=config.get('youtube_credentials', 'credentials.json')
                 )
             except Exception as e:
                 logger.warning(f"YouTube uploader not available: {e}")
@@ -145,7 +145,7 @@ class BudgetOptimizedVideoGenerator:
             video_remote_path = self.storage_manager.upload_video(video_path, video_id)
             audio_remote_path = self.storage_manager.upload_audio(audio_path, video_id)
             
-            if not video_remote_path:
+            if not video_remote_path or not audio_remote_path:
                 logger.error("Failed to upload video to Cloud Storage")
                 return {
                     'success': False,
@@ -206,7 +206,9 @@ class BudgetOptimizedVideoGenerator:
             logger.info("=" * 80)
             
             return {
-                'success': True,
+                'success': not self.youtube_uploader or bool(youtube_video_id),
+                'publication_status': ('published' if youtube_video_id else
+                                       'unconfirmed' if self.youtube_uploader else 'not_configured'),
                 'video_id': youtube_video_id,
                 'cloud_path': video_remote_path,
                 'title': content['title'],

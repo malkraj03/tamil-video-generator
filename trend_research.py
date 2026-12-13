@@ -91,12 +91,13 @@ def _parse_suggest_response(text: str) -> List[str]:
         data = json.loads(m.group(0))
     except json.JSONDecodeError:
         return []
-    if not isinstance(data, list) or len(data) < 2:
+    if not isinstance(data, list) or len(data) < 2 or not isinstance(data[1], list):
         return []
     suggestions = []
     for item in data[1]:
-        if isinstance(item, list) and item:
-            suggestions.append(item[0])
+        phrase = item[0] if isinstance(item, list) and item else item
+        if isinstance(phrase, str) and phrase.strip():
+            suggestions.append(phrase.strip())
     return suggestions
 
 
@@ -113,6 +114,16 @@ def get_youtube_suggestions(query: str, hl: str = "en") -> List[str]:
         return _parse_suggest_response(resp.text)
     except Exception as e:
         logger.debug(f"Suggest failed for '{query}': {e}")
+        return []
+
+
+def get_google_suggestions(query: str, hl: str = "ta") -> List[str]:
+    try:
+        resp = requests.get(_SUGGEST_URL, params={"client": "firefox", "q": query,
+                            "hl": hl, "gl": "IN"}, headers=_HEADERS, timeout=6)
+        resp.raise_for_status()
+        return _parse_suggest_response(resp.text)
+    except requests.RequestException:
         return []
 
 

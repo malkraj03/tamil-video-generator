@@ -67,10 +67,10 @@ def generate_video():
         return jsonify(result), status_code
     
     except Exception as e:
-        logger.error(f"Error generating video: {e}", exc_info=True)
+        logger.error("Cloud generation failed (%s)", type(e).__name__)
         return jsonify({
             'success': False,
-            'error': str(e)
+            'error': 'Cloud generation failed'
         }), 500
 
 
@@ -84,7 +84,12 @@ def cleanup_old_files():
         logger.info("Received cleanup request")
         
         # Get days parameter from request
-        days = request.json.get('days', 14) if request.json else 14
+        body = request.get_json(silent=True)
+        if (request.data or body is not None) and not isinstance(body, dict):
+            return jsonify(success=False, error="Expected a JSON object"), 400
+        days = (body or {}).get('days', 14)
+        if type(days) is not int or days < 1:
+            return jsonify(success=False, error="Retention must be a positive number of days"), 400
         
         # Load configuration
         config = {
@@ -108,10 +113,10 @@ def cleanup_old_files():
         return jsonify(result), status_code
     
     except Exception as e:
-        logger.error(f"Error cleaning up files: {e}", exc_info=True)
+        logger.error("Cloud cleanup failed (%s)", type(e).__name__)
         return jsonify({
             'success': False,
-            'error': str(e)
+            'error': 'Cloud cleanup failed'
         }), 500
 
 
@@ -152,10 +157,10 @@ def get_status():
         }), 200
     
     except Exception as e:
-        logger.error(f"Error getting status: {e}", exc_info=True)
+        logger.error("Cloud status unavailable (%s)", type(e).__name__)
         return jsonify({
             'success': False,
-            'error': str(e)
+            'error': 'Cloud status unavailable'
         }), 500
 
 

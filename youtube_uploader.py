@@ -108,7 +108,7 @@ class YouTubeUploader:
                 logger.warning("YouTube authentication not available")
 
         except Exception as e:
-            logger.error(f"Authentication error: {e}")
+            logger.error("YouTube authentication failed (%s)", type(e).__name__)
             raise
 
     def upload_video(self, video_path: str, title: str, description: str,
@@ -130,6 +130,8 @@ class YouTubeUploader:
         Returns:
             Video ID if successful, None otherwise
         """
+        from resilience import Manager
+        Manager().guard("youtube_publishing")
         try:
             if not self.youtube:
                 logger.error("YouTube service not initialized")
@@ -206,13 +208,13 @@ class YouTubeUploader:
             return None
 
         except HttpError as e:
-            logger.error(f"HTTP error during upload: {e}")
+            logger.error("YouTube upload HTTP %s", e.resp.status)
             if e.resp.status == 403:
                 logger.error("Quota exceeded or insufficient permissions. "
                              "Check YouTube Data API quota in Google Cloud Console.")
             return None
         except Exception as e:
-            logger.error(f"Error uploading video: {e}")
+            logger.error("YouTube upload failed (%s)", type(e).__name__)
             return None
 
     def _execute_upload(self, request, max_retries: int = 5) -> Optional[Dict]:
@@ -243,7 +245,7 @@ class YouTubeUploader:
                         logger.error("Max retries exceeded")
                         return None
                 else:
-                    logger.error(f"HTTP error: {e}")
+                    logger.error("Resumable upload HTTP %s", e.resp.status)
                     return None
 
         return response
@@ -267,7 +269,7 @@ class YouTubeUploader:
             return True
 
         except Exception as e:
-            logger.error(f"Error setting thumbnail: {e}")
+            logger.error("Thumbnail upload failed (%s)", type(e).__name__)
             return False
 
     def get_video_status(self, video_id: str) -> Optional[Dict]:
@@ -287,7 +289,7 @@ class YouTubeUploader:
             return None
 
         except Exception as e:
-            logger.error(f"Error getting video status: {e}")
+            logger.error("Video status unavailable (%s)", type(e).__name__)
             return None
 
 

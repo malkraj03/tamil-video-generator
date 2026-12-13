@@ -124,6 +124,69 @@ motion footage, a scored mix and editor-composited captions. Search-grounded
 fact production requires a Gemini model with Google Search grounding/quota;
 missing evidence blocks that factual output, not the fictional production.
 
+**Export release check:** New scheduled bundles review the actual finished MP4
+after cover selection. Stereo AAC must be 48 kHz, -16 to -14 LUFS integrated
+and at or below -1 dBTP. Full decode and TV/mobile mono bandwidth simulations
+are technical checks, not physical listening sessions. Gemini Files receives
+the complete export for an audiovisual review, then the temporary remote file
+is deleted. Every one of 12 categories must score at least 9 and there must
+be no reported defect. No response or unavailable quota means no approval.
+The archived review is bound to the final MP4's SHA-256. Existing frozen
+bundles retain their historical delivery contract. Provider sampling and a
+model score cannot prove every frame or spoken syllable is correct.
+
+New productions transcribe each recorded narration chapter before composition.
+Burned-in captions use the timed Tamil/English speech; English translation
+is a separate SRT. Mismatched speech can receive one chapter pickup, not
+a silent substitution from the script. Long-form uses UHD only if every
+source has sufficient pixel dimensions for the crop. This cannot establish
+whether the stock provider upscaled its original. Stock does not guarantee
+recurring actors; identity drift is a reason to reject a finished episode.
+
+**Post-render SEO:** New scheduled delivery bundles contain `long.seo.json`,
+`short.seo.json` and `vertical.seo.json`. Each is generated after audiovisual
+approval from the speech-derived SRT, frame samples, review observations and
+production evidence. New releases verify the saved metadata hash and upload
+fields before publication. Previously frozen releases keep their original
+copy on recovery. Direct reviewed uploads save a sibling `.seo.json`.
+
+YouTube uploads use the recommended title, public description, search tags
+and category. Reels use their own caption and up to five hashtags. Thumbnail
+and cover concepts, pinned comments, alt text, playlist and end-screen ideas
+are **recommendations**, not additional platform writes. The rendered cover is
+not replaced by an unreviewed SEO concept. Grounded references can be carried
+over; the writer cannot insert arbitrary links. Episode navigation uses the
+series identity and part number, not guessed permalinks.
+
+Search provenance distinguishes observed autocomplete from editorial suggestions.
+Google Trends India is consulted for current topics; the optional read-only
+`YOUTUBE_DATA_API_KEY` enables one YouTube search for comparison titles per
+package and consumes Data API quota. Neither is required to invent an answer
+when data is absent. No Instagram demand or search volume is estimated.
+Platform references: [YouTube chapters](https://support.google.com/youtube/answer/9884579),
+[hashtag rules](https://support.google.com/youtube/answer/6390658),
+[YouTube tag guidance](https://support.google.com/youtube/answer/57407),
+and [Instagram Creators' five-hashtag announcement](https://www.threads.com/@creators/post/DSalXGPCWM4).
+
+For post-publication analysis, `python seo_performance.py snapshots.json`
+reads exported measurements, without requesting broader OAuth permissions or
+editing posts. Supply `{"current": {...}, "history": [...]}` with `media_id`,
+`platform` (`YouTube` or `Instagram`), `content_type`, `category`, `window_days`
+and `metrics` for each row. Use the first N days from publication consistently.
+CTR uses percentage points; watch duration uses seconds. Missing metrics
+remain unknown. Recommendations require at least seven days and three other
+videos of the same platform, format, category and observation window.
+
+**Editorial release check:** Before fetching footage or synthesizing speech,
+the documentary, facts Short and fiction episode receive separate scores for
+hook, originality, retention, spoken language, entertainment/emotion, accuracy,
+continuity, feasibility, speakability and ending. Every score must be at least
+8.5/10, with no unsupported claims or mandatory fixes. One changed draft can
+be submitted for a fresh review. This is a model assessment against the supplied
+evidence, not independent historical verification or a listening test. Media QC
+still runs separately. For a worked shooting draft, see [the Thanjavur
+documentary](DOCUMENTARY_PILOT.md).
+
 **YouTube Shorts:** The release date selects one of 12 rotating knowledge
 categories. A failed editorial lead can move once to the next category.
 Shorts must have 5–8 planned shots, a 1–2 second opening beat and a measured

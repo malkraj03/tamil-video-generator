@@ -12,6 +12,7 @@ Produces a professional-looking video with:
 """
 
 import logging
+import math
 import os
 import random
 import subprocess
@@ -93,6 +94,8 @@ def _infer_music_mood(text: str) -> str:
 def _generate_ambient_music(duration_s: float, out_path: Path, mood: str = "cinematic"):
     sr = 22050
     profiles = {
+        "playful": {"tones": [(147, .08), (220, .06), (294, .04)], "mod": .65, "shimmer": 440,
+                    "shimmer_amp": .012, "beat": 1.8, "beat_amp": .015},
         "cinematic": {"tones": [(65, 0.12), (98, 0.09), (147, 0.07), (220, 0.04)], "mod": 0.045, "shimmer": 330, "shimmer_amp": 0.018, "beat": 0.0, "beat_amp": 0.0},
         "mystery": {"tones": [(55, 0.14), (82, 0.10), (123, 0.07), (165, 0.05)], "mod": 0.032, "shimmer": 247, "shimmer_amp": 0.014, "beat": 0.0, "beat_amp": 0.0},
         "cosmic": {"tones": [(73, 0.11), (110, 0.09), (146, 0.07), (220, 0.05)], "mod": 0.022, "shimmer": 392, "shimmer_amp": 0.020, "beat": 0.0, "beat_amp": 0.0},
@@ -122,13 +125,41 @@ def _generate_ambient_music(duration_s: float, out_path: Path, mood: str = "cine
 
 # ── color themes ─────────────────────────────────────────────
 
-def dialogue_mix(narration, duration, mood, run_id):
+def dialogue_mix(narration, duration, mood, run_id, cues=None, accents=()):
     """Mix the same recorded voice and mood score on either route."""
     window = RouteWindow("score", ["ducked_music", "quiet_music"])
     bed = TEMP_DIR / f"{run_id}_bed.mp3"
     mix = TEMP_DIR / f"{run_id}_dialogue.m4a"
     try:
-        _generate_ambient_music(duration, bed, mood=mood)
+        if cues:
+            with tempfile.TemporaryDirectory(dir=TEMP_DIR) as work:
+                root = Path(work)
+                names = []
+                for i, (seconds, color) in enumerate(cues):
+                    piece = root / f"cue-{i}.mp3"
+                    if color == "silence":
+                        subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i",
+                            "anullsrc=r=22050:cl=stereo", "-t", str(seconds), str(piece)], check=True, timeout=120)
+                    else:
+                        _generate_ambient_music(seconds, piece, color)
+                    names.append(f"file '{piece.name}'\nduration {seconds:.6f}\n")
+                (root / "score.txt").write_text("".join(names))
+                subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "concat", "-safe", "1",
+                    "-i", "score.txt", "-ar", "48000", "-ac", "2", str(bed.resolve())], cwd=root, check=True, timeout=240)
+        else:
+            _generate_ambient_music(duration, bed, mood=mood)
+        # Quiet, original diegetic accents only for corresponding shot directions.
+        # Mix into the bed before ducking, never into the dialogue bus.
+        if accents:
+            tones = [f"0.025*sin(2*PI*{freq}*(t-{at:.3f}))*exp(-14*max(0,t-{at:.3f}))*"
+                     f"between(t,{at:.3f},{at+.3:.3f})" for at, freq in accents if math.isfinite(at)]
+            with tempfile.TemporaryDirectory(dir=TEMP_DIR) as work:
+                scored = Path(work) / "accented.mp3"
+                subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-i", str(bed), "-f", "lavfi", "-i",
+                    f"aevalsrc='{'+'.join(tones)}':s=48000:d={duration}", "-filter_complex",
+                    "[0:a][1:a]amix=inputs=2:duration=first:normalize=0", "-b:a", "192k", str(scored)],
+                    check=True, timeout=300)
+                scored.replace(bed)
         filters = {
             "ducked_music": "[0:a]asplit[voice][key];[key]apad[keypad];[1:a]volume=0.09[bed];"
                             "[bed][keypad]sidechaincompress=threshold=0.035:ratio=4:attack=18:release=300[duck];"
@@ -151,6 +182,41 @@ def dialogue_mix(narration, duration, mood, run_id):
             return mix
     finally:
         bed.unlink(missing_ok=True)
+
+
+def score_cues(audios, scenes, default):
+    cues = []
+    for audio in audios:
+        for idx, duration in audio.visual_shots:
+            sc = scenes[idx].get("direction", scenes[idx]) if scenes else {}
+            cue = str(sc.get("music", "")).lower()
+            if any(w in cue for w in ("silence", "room tone only", "no music")):
+                mood = "silence"
+            elif any(w in cue for w in ("suspense", "ominous", "dread", "drone")):
+                mood = "mystery"
+            elif any(w in cue for w in ("playful", "plucked", "light pulse")):
+                mood = "playful"
+            elif any(w in cue for w in ("piano", "gentle", "warm", "tender")):
+                mood = "cinematic"
+            else:
+                mood = default
+            if cues and cues[-1][1] == mood:
+                cues[-1] = (cues[-1][0] + duration, mood)
+            else:
+                cues.append((duration, mood))
+    return cues
+
+
+def sound_accents(audios, scenes):
+    accents, elapsed = [], 0.
+    for audio in audios:
+        for idx, seconds in audio.visual_shots:
+            scene = scenes[idx] if scenes else {}
+            cue = str(scene.get("direction", scene).get("sound_effect", "")).casefold().strip()
+            if cue in {"bell", "single bell", "brass strike", "soft chime", "soft tap", "clock tick"}:
+                accents.append((elapsed, 880 if cue not in {"soft tap", "clock tick"} else 240))
+            elapsed += seconds
+    return accents
 
 _THEMES = [
     {"title": (255, 215, 0), "text": (255, 255, 255), "sub_bg": (0, 0, 0, 180), "accent": (100, 149, 237)},
@@ -267,7 +333,9 @@ class VideoEngine:
             segments.append("outro.mp4")
             (root / "segments.txt").write_text("".join(f"file '{s}'\n" for s in segments))
             total = round(cursor * self.fps) / self.fps + LONG_OUTRO_SECONDS
-            mix = dialogue_mix(narration_path, total, _infer_music_mood(title), run_id)
+            mood = _infer_music_mood(title)
+            mix = dialogue_mix(narration_path, total, mood, run_id, score_cues(sentence_audios, scenes, mood),
+                               sound_accents(sentence_audios, scenes))
             try:
                 encode(["-f", "concat", "-safe", "1", "-i", "segments.txt", "-i", str(mix.resolve()),
                         "-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy", "-af", "apad", "-t", str(total),
@@ -394,6 +462,8 @@ class VideoEngine:
 
         f_sub = _find_font(40)
         lines = _wrap(sa.sentence, f_sub, self.w - 180)
+        if len(lines) > 2 or any(f_sub.getlength(line) > self.w - 180 for line in lines):
+            raise ValueError("Spoken caption exceeds documentary safe area")
         line_h = 55
         sub_h = len(lines) * line_h + 54
         sub_y = self.h - sub_h - 68

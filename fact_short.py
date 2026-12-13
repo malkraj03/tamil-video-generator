@@ -7,6 +7,7 @@ from zoneinfo import ZoneInfo
 
 from gemini_engine import GeminiEngine, _clean_json, _generate_with_retry
 from instagram_reel_engine import ReelDurationError, render_instagram_reel
+from editorial_review import review_vertical
 
 CATEGORIES = (
     "Funny and unbelievable facts", "Surprising historical incidents", "Inventions and their origins",
@@ -121,6 +122,8 @@ EVIDENCE: """ + json.dumps(topic, ensure_ascii=False)
         except (KeyError, TypeError, ValueError) as exc:
             raise UnusableLead("Short lacks a usable evidence-linked production sheet") from exc
         script = json.loads(_clean_json(raw))
+        script = review_vertical(engine, script, {**topic, "event_date": script.get("event_date"),
+                                 "publication_date": script.get("publication_date")}, lambda s: validate_sheet(s, topic, today), factual=True)
         script.update(sources=topic["sources"], evidence=topic["evidence"], category=topic["category"],
                       voiceover=" ".join(s["narration"] for s in script["scenes"]))
         try:

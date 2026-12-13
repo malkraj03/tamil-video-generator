@@ -1,0 +1,57 @@
+name: Resilience controls
+on:
+  workflow_dispatch:
+    inputs:
+      action:
+        type: choice
+        options: [status, enable, disable, reset, policy]
+        default: status
+        required: true
+        description: Inspect or update durable routing controls; never generate or publish
+      key:
+        description: Global flag or stage/provider
+        required: false
+        type: string
+      policy:
+        description: Space-separated policy settings, e.g. cooldown=600 probes=2
+        required: false
+        type: string
+
+concurrency:
+  group: daily-media-delivery
+  cancel-in-progress: false
+
+jobs:
+  controls:
+    if: github.ref_name == github.event.repository.default_branch
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install --retries 2 requests cryptography Pillow
+      - name: Restore encrypted controls and execute operator request
+        env:
+          ACTION: ${{ inputs.action }}
+          KEY: ${{ inputs.key }}
+          POLICY: ${{ inputs.policy }}
+          STATE_ENCRYPTION_KEY: ${{ secrets.STATE_ENCRYPTION_KEY }}
+          YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
+        run: |
+          export AUTOMATION_STATE_GIT="$RUNNER_TEMP/control-state"
+          export AUTOMATION_STATE_DIR="$RUNNER_TEMP/restored"
+          git fetch origin refs/heads/automation-state
+          git worktree add --detach "$AUTOMATION_STATE_GIT" FETCH_HEAD
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          python daily_state.py
+          if [[ "$ACTION" == status ]]; then
+            python resilience.py status
+          else
+            read -r -a settings <<< "$POLICY"
+            python resilience.py "$ACTION" "$KEY" "${settings[@]}"
+          fi

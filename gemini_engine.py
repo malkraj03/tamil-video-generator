@@ -8,13 +8,12 @@ import json
 import logging
 import random
 import re
-import time
 from datetime import datetime
 from typing import Dict, List
 
 from google import genai
-from google.genai import errors as genai_errors
 from model_routing import RouteWindow
+from resilience import Manager
 from trend_research import fresh_india_searches, get_trending_topics
 
 from config import (
@@ -35,8 +34,8 @@ def _script_issues(script):
                    "main content part 2", "deep dive", "conclusion"] or not all(bodies):
         issues.append("restore all seven labelled sections in order, including a complete ending")
     spoken = " ".join(bodies)
-    if not 650 <= len(spoken.split()) <= 950:
-        issues.append("bring the spoken text to 700-850 words without padding")
+    if not 850 <= len(spoken.split()) <= 1150:
+        issues.append("bring the spoken text to 850-1150 words without padding")
     if not re.search(r"[\u0b80-\u0bff]", spoken) or not re.search(r"[A-Za-z]{2,}", spoken):
         issues.append("use conversational Tamil with natural English phrases")
     passages = [" ".join(p.casefold().split()) for body in bodies
@@ -55,29 +54,6 @@ def _clean_json(text: str) -> str:
     return text.strip()
 
 
-# Retryable HTTP status codes from Gemini (transient errors)
-_RETRYABLE_STATUS_CODES = {429, 500, 502, 503, 504}
-
-
-def _is_retryable(exc: Exception) -> bool:
-    """Return True for transient Gemini API errors worth retrying."""
-    if isinstance(exc, genai_errors.APIError):
-        # APIError stores .status on the class; ServerError subclasses it
-        status = getattr(exc, "status", None) or getattr(exc, "args", [None])[0]
-        try:
-            code = int(status) if status is not None else None
-        except (TypeError, ValueError):
-            code = None
-        if code in _RETRYABLE_STATUS_CODES:
-            return True
-        # Fall back to message inspection
-        msg = str(exc)
-        if any(s in msg for s in ("429", "500", "502", "503", "504",
-                                  "UNAVAILABLE", "OVERLOADED", "RESOURCE_EXHAUSTED")):
-            return True
-    return False
-
-
 def _generate_with_retry(client, model_name: str, prompt: str,
                          max_attempts: int = 3, base_delay: float = 15.0,
                          fallback_models=None, *, route_kind="text", validate_response=None) -> str:
@@ -87,50 +63,15 @@ def _generate_with_retry(client, model_name: str, prompt: str,
     routes without waiting. Bound retries on transient server errors.
     """
     window = RouteWindow(route_kind, [model_name, *(fallback_models or [])])
-    models_to_try = window.routes
-    last_exc = None
-    for model_idx, mname in enumerate(models_to_try):
-        for attempt in range(1, max_attempts + 1):
-            try:
-                resp = client.models.generate_content(model=mname, contents=prompt)
-                if validate_response:
-                    validate_response(resp.text)
-                window.success(mname)
-                if model_idx > 0:
-                    logger.info(f"Success using fallback model: {mname}")
-                return resp.text
-            except Exception as exc:
-                last_exc = exc
-                status = getattr(exc, "code", None) or getattr(exc, "status_code", None) or getattr(exc, "status", None)
-                try:
-                    code = int(status) if status is not None else None
-                except (TypeError, ValueError):
-                    code = None
-                # 404 = model doesn't exist; skip to next fallback immediately
-                if code == 404:
-                    logger.info(f"Model {mname} not available (404), trying next fallback...")
-                    break
-                # 429 = daily quota exhausted; retrying won't help, skip to next model
-                if code == 429:
-                    logger.warning(
-                        f"Model {mname} quota exhausted (429). Trying next fallback model..."
-                    )
-                    break
-                if not _is_retryable(exc) or attempt == max_attempts:
-                    if model_idx < len(models_to_try) - 1:
-                        logger.warning(
-                            f"Model {mname} failed after {attempt} attempts: {exc}. "
-                            f"Trying next fallback model..."
-                        )
-                        break
-                    raise
-                delay = base_delay * (2 ** (attempt - 1)) + random.uniform(0, 2.0)
-                logger.warning(
-                    f"Gemini transient error on {mname} (attempt {attempt}/{max_attempts}): "
-                    f"{exc}. Retrying in {delay:.1f}s..."
-                )
-                time.sleep(delay)
-    raise last_exc  # pragma: no cover
+    def generate(model):
+        text = client.models.generate_content(model=model, contents=prompt).text
+        if not isinstance(text, str) or not text.strip():
+            raise ValueError("Empty provider output")
+        if validate_response:
+            validate_response(text)
+        return text
+    return Manager().run(route_kind, window.routes, model_name, generate, max_attempts,
+                         base_delay, window.success, health=lambda m: client.models.get(model=m))
 
 
 class GeminiEngine:
@@ -139,7 +80,8 @@ class GeminiEngine:
     def __init__(self):
         if not GEMINI_API_KEY:
             raise ValueError("GEMINI_API_KEY environment variable is required")
-        self.client = genai.Client(api_key=GEMINI_API_KEY)
+        self.client = genai.Client(api_key=GEMINI_API_KEY, http_options={"timeout": 180000,
+                                   "retry_options": {"attempts": 1}})
         self.model_name = GEMINI_MODEL
         # Fallback models exclude the primary (it's tried first by _generate_with_retry)
         self.fallback_models = [m for m in GEMINI_FALLBACK_MODELS if m != GEMINI_MODEL]
@@ -249,23 +191,22 @@ Return ONLY valid JSON — no markdown fences, no extra text:
             prompt += (f" As of {as_of}, substantiate the actual recent event in India and article "
                        "publication dates separately in ISO YYYY-MM-DD, with cited evidence. Look for "
                        "two independent reliable publishers; a repost is not corroboration.")
-        for model in dict.fromkeys([self.model_name, *self.fallback_models]):
-            try:
-                response = self.client.models.generate_content(model=model, contents=prompt,
-                    config={"tools": [{"google_search": {}}]})
-                grounding = response.candidates[0].grounding_metadata
-                notes, urls = [], []
-                for support in grounding.grounding_supports or []:
-                    refs = [grounding.grounding_chunks[i].web for i in support.grounding_chunk_indices or []]
-                    links = [r.uri for r in refs if r and r.uri and r.uri.startswith("https://")]
-                    if support.segment.text and links:
-                        notes.append({"note": support.segment.text, "sources": links})
-                        urls.extend(links)
-                if len(notes) >= 2:
-                    return {**topic, "evidence": notes, "sources": list(dict.fromkeys(urls))}
-            except Exception as exc:
-                logger.warning("Research route %s unavailable (%s)", model, type(exc).__name__)
-        raise ValueError("No grounded research packet; withholding factual production")
+        def research(model):
+            response = self.client.models.generate_content(model=model, contents=prompt,
+                config={"tools": [{"google_search": {}}]})
+            grounding = response.candidates[0].grounding_metadata
+            notes, urls = [], []
+            for support in grounding.grounding_supports or []:
+                refs = [grounding.grounding_chunks[i].web for i in support.grounding_chunk_indices or []]
+                links = [r.uri for r in refs if r and r.uri and r.uri.startswith("https://")]
+                if support.segment.text and links:
+                    notes.append({"note": support.segment.text, "sources": links})
+                    urls.extend(links)
+            if len(notes) < 2:
+                raise ValueError("No grounded research packet")
+            return {**topic, "evidence": notes, "sources": list(dict.fromkeys(urls))}
+        return Manager().run("research", list(dict.fromkeys([self.model_name, *self.fallback_models])),
+                             self.model_name, research, health=lambda m: self.client.models.get(model=m))
 
     def generate_script(self, topic_data: Dict) -> str:
         """Generate a concise conversational Tamil-English host script."""
@@ -277,7 +218,7 @@ Return ONLY valid JSON — no markdown fences, no extra text:
         prompt = f"""You are a professional Tamil YouTube scriptwriter known for engaging, conversational narration — like a popular Tamil creator who keeps viewers hooked.
 
 Write a COMPLETE narration script for a **6-10 minute** Tamil-English YouTube video.
-Aim for 7 minutes, about 700-850 spoken words. Leave room for natural pauses.
+Aim for 850-1150 spoken words; measured narration must fit 6-10 minutes.
 
 Topic: {topic}
 Tamil title: {tamil_topic}
@@ -290,10 +231,10 @@ Key points to cover:
 ═══ STRICT REQUIREMENTS ═══
 
 1. Write in NATURAL, CONVERSATIONAL Tamil — the way a popular Tamil YouTuber speaks casually yet informatively. NOT formal literary Tamil. NOT textbook Tamil.
-2. Use 700-850 spoken words in total. No padding, repeated teasers, or lengthy intro.
+2. No padding, repeated teasers, or lengthy intro.
 3. Do NOT use numbered lists, bullet points, or markdown in the narration.
-4. Use natural code-switching: roughly 75% colloquial Tamil in Tamil script and
-   25% English words/short phrases in Latin script. Speak like a friendly Tamil
+4. Use natural code-switching: roughly 70% colloquial Tamil in Tamil script and
+   30% English words/short phrases in Latin script. Speak like a friendly Tamil
    host talking to one curious friend. Never repeat a sentence in both languages.
    Example: "ஒரு second யோசிச்சு பாருங்க. நம்ம phone battery மாதிரி தான் —
    ஆனா இங்க ஒரு unexpected twist இருக்கு."
@@ -325,10 +266,10 @@ on the answer, not a teaser. Save the deeper question for Background.
 ~90 seconds — a counterintuitive reveal that changes the viewer's understanding.
 
 [SECTION: Deep Dive]
-~60 seconds — evidence, limitations, and a surprising detail. Explain uncertainty honestly.
+The bigger picture: real-world impact, evidence, limitations and a Tamil or Indian connection where relevant.
 
 [SECTION: Conclusion]
-~20 seconds — return to the opening image and explain what we can now see differently;
+Final 30-60 seconds — return to the opening image and explain what we can now see differently;
 then ask one specific question for comments.
 
 ═══ STYLE GUIDELINES ═══
@@ -360,7 +301,7 @@ Return ONLY the script text with [SECTION: ...] markers. No other formatting or 
         issues = _script_issues(script)
         if issues:
             logger.warning("Script requires an editorial revision: %s", "; ".join(issues))
-            ext_prompt = f"""Revise this Tamil-English host script to 700-850 spoken words
+            ext_prompt = f"""Revise this Tamil-English host script to 850-1150 spoken words
 for a 6-10 minute video. Preserve the facts, natural code-switching and complete ending.
 Editorial fixes: {'; '.join(issues)}.
 Use these exact sections: Hook, Introduction, Background, Main Content Part 1,
@@ -447,13 +388,25 @@ Real search-demand phrases for this category (use as tag/keyword inspiration):
 Return ONLY valid JSON — no markdown fences:
 {{
   "title": "SEO-optimised English title, max 70 chars",
+  "title_options": ["three distinct titles, including the selected title"],
+  "thumbnail_concepts": ["three distinct, specific compositions"],
+  "voiceover_direction": "pace, attitude, emphasis and pauses",
   "tamil_title": "Short Tamil title for thumbnail (max 5 words)",
   "description": "Full YouTube description with summary, key points, chapters, hashtags",
   "tags": ["15-20 tags mixing Tamil and English, relevant to the topic"],
   "thumbnail_text": "2-4 impactful words for thumbnail overlay (Tamil or English)"
 }}"""
 
-        text = _generate_with_retry(self.client, self.model_name, prompt, fallback_models=self.fallback_models)
+        def check(raw):
+            meta = json.loads(_clean_json(raw))
+            for key in ("title_options", "thumbnail_concepts"):
+                if not isinstance(meta[key], list) or len(set(meta[key])) != 3 or len(meta[key]) != 3:
+                    raise ValueError("Expected three distinct " + key)
+            if (meta["title"] not in meta["title_options"] or not 1 <= len(meta["thumbnail_text"].split()) <= 4
+                    or not meta["voiceover_direction"] or not meta["description"] or not meta["tags"]):
+                raise ValueError("Incomplete documentary metadata")
+        text = _generate_with_retry(self.client, self.model_name, prompt, fallback_models=self.fallback_models,
+                                    validate_response=check)
         metadata = json.loads(_clean_json(text))
         logger.info(f"Metadata — title: {metadata.get('title', '?')}")
         return metadata
@@ -479,14 +432,15 @@ the object, to its use, to the consequence. Never pass off actors as historical 
 {chr(10).join(summaries)}
 
 Return ONLY a JSON array of shot objects in source order. Each has visual_query
-(short stock search), visual_prompt (standalone frame setting, action, lighting,
-no generated text), camera (angle and movement), music and sound_effect
+(short stock search), visual_prompt (standalone 16:9 composition with subject, setting, time period,
+wardrobe where applicable, lighting and atmosphere, no generated text), camera (angle and movement),
+on_screen_graphic (caption, map, or explanatory annotation), music and sound_effect
 (motivated cue or silence)."""
         def check(raw):
             shots = json.loads(_clean_json(raw))
             if not isinstance(shots, list) or len(shots) != len(scenes) or not all(
                     isinstance(s, dict) and all(isinstance(s.get(k), str) and s[k].strip() for k in
-                    ("visual_query", "visual_prompt", "camera", "music", "sound_effect")) for s in shots):
+                    ("visual_query", "visual_prompt", "camera", "on_screen_graphic", "music", "sound_effect")) for s in shots):
                 raise ValueError("Incomplete documentary shot list")
         text = _generate_with_retry(self.client, self.model_name, prompt, fallback_models=self.fallback_models,
                                     validate_response=check)

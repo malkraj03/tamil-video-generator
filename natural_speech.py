@@ -16,6 +16,7 @@ from pydub import AudioSegment
 
 from config import GEMINI_API_KEY
 from model_routing import RouteWindow
+from resilience import Manager, WaitingForProvider
 
 
 @dataclass(frozen=True)
@@ -71,7 +72,7 @@ def select_narration_profile(purpose="facts", category="", topic="", voice_overr
     return profile
 
 
-def delivery_style(section: str, purpose: str) -> str:
+def delivery_style(section: str, purpose: str, text: str = "") -> str:
     base = (
         "A warm, relaxed Tamil storyteller speaking personally to one listener. "
         "Colloquial Indian Tamil and natural Indian English code-switching. "
@@ -90,6 +91,8 @@ def delivery_style(section: str, purpose: str) -> str:
             "Give the listener a short breath before the reveal, then say it plainly. "
             "Keep quiet lines clear; no spooky whisper or imitation of another narrator. "
         )
+    elif purpose == "short":
+        base += "A nimble, curious host. Punch the question, pause for the guess, land the answer without rushing."
     else:
         base += "Sound curious and lightly playful while explaining an interesting fact to a friend. "
     if section.lower() == "hook":
@@ -98,7 +101,13 @@ def delivery_style(section: str, purpose: str) -> str:
         base += "Land the payoff with quiet satisfaction and a relaxed, complete ending. "
     elif section.lower() == "deep dive":
         base += "Explain the detail clearly without switching to a formal lecture voice. "
-    return base
+    if "pronunciation pickup" in section:
+        base += "Retake: articulate each name and technical term clearly; preserve every spoken word and natural phrasing. "
+    guide = {"UNESCO": "you-NESS-koh", "LUFS": "luffs", "AI": "A I",
+             "Thanjavur": "தஞ்சாவூர்", "Brihadisvara": "பிரகதீஸ்வரர்"}
+    hints = [f"{term}: {pron}" for term, pron in guide.items() if re.search(
+        r"(?<![A-Za-z])" + re.escape(term) + r"(?![A-Za-z])", text, re.I)]
+    return base + (" Pronunciation only, never read these instructions: " + "; ".join(hints) if hints else "")
 
 
 class GeminiNarrator:
@@ -125,7 +134,7 @@ class GeminiNarrator:
         if not window.days and self.model in window.routes:
             window.routes.remove(self.model)
             window.routes.insert(0, self.model)
-        style = delivery_style(section, self.purpose)
+        style = delivery_style(section, self.purpose, text)
         for model in window.routes:
             cached = self._cache_path(model, style, text)
             if cached.is_file():
@@ -137,18 +146,14 @@ class GeminiNarrator:
                     continue
                 output.write_bytes(raw)
                 return
-        for index, model in enumerate(window.routes):
+        def speak(model):
             self.model = model
-            try:
-                self._synthesize(text, output, section)
-            except SpeechUnavailable:
-                if index + 1 == len(window.routes):
-                    raise
-                logging.getLogger(__name__).warning("%s unavailable; trying %s with %s voice",
-                                                     model, window.routes[index + 1], self.voice)
-                continue
-            window.success(model)
-            return
+            return self._synthesize(text, output, section)
+        try:
+            Manager().run("speech", window.routes, self.primary_model, speak, prefer=window.success,
+                          health=lambda m: self.client.models.get(model=m) if not m.startswith("cloud:") else None)
+        except WaitingForProvider as exc:
+            raise SpeechUnavailable(f"{exc}. No automatic downgrade to Edge voice.") from None
 
     def _cache_path(self, model, style, text):
         key = hashlib.sha256(json.dumps(
@@ -157,7 +162,7 @@ class GeminiNarrator:
         return self.cache_dir / f"{key}.wav"
 
     def _synthesize(self, text: str, output: Path, section: str):
-        style = delivery_style(section, self.purpose)
+        style = delivery_style(section, self.purpose, text)
         cached = self._cache_path(self.model, style, text)
         if self.model.startswith("cloud:"):
             from cloud_speech import synthesize_wav, CloudRouteUnavailable
@@ -171,46 +176,24 @@ class GeminiNarrator:
             temporary.replace(cached)
             output.write_bytes(raw)
             return
-        for attempt in range(3):
-            try:
-                # Pace requests rather than bursting into the provider's minute quota.
-                remaining = 12.0 - (time.monotonic() - GeminiNarrator._last_request_started)
-                if remaining > 0:
-                    time.sleep(remaining)
-                GeminiNarrator._last_request_started = time.monotonic()
-                response = self.client.interactions.create(
-                    timeout=120.0,
-                    model=self.model,
-                    input=[{"type": "user_input", "content": [{
-                        "type": "text", "text": text,
-                        "annotations": [{"type": "speech_metadata", "style": style}],
-                    }]}],
-                    response_format={"type": "audio"},
-                    generation_config={"speech_config": [{"voice": self.voice}]},
-                )
-                block = response.output_audio
-                if block is None or not block.data:
-                    raise ValueError("Speech provider returned no audio")
-                raw = base64.b64decode(block.data, validate=True)
-                self._validate(raw, text)
-                temporary = cached.with_suffix(".part")
-                temporary.write_bytes(raw)
-                temporary.replace(cached)
-                output.write_bytes(raw)
-                return
-            except Exception as exc:
-                code = getattr(exc, "status_code", None) or getattr(exc, "code", None)
-                transient = code in {429, 500, 502, 503, 504}
-                fallback = os.getenv("GEMINI_TTS_FALLBACK_MODEL", "").strip()
-                if transient and attempt < 2 and not (code == 429 and fallback and fallback != self.model):
-                    # A bounded cooldown; never inherit an hours-long Retry-After.
-                    time.sleep(30 if code == 429 else 2 ** (attempt + 1))
-                    continue
-                # Do not log exceptions containing full requests or credentials.
-                raise (SpeechUnavailable if transient else RuntimeError)(
-                    f"Expressive narration failed ({type(exc).__name__}, status={code}). "
-                    "Retry after provider recovery. No automatic downgrade to Edge voice."
-                ) from None
+        remaining = 12.0 - (time.monotonic() - GeminiNarrator._last_request_started)
+        if remaining > 0:
+            time.sleep(remaining)
+        GeminiNarrator._last_request_started = time.monotonic()
+        response = self.client.interactions.create(
+            timeout=120.0, model=self.model,
+            input=[{"type": "user_input", "content": [{"type": "text", "text": text,
+                    "annotations": [{"type": "speech_metadata", "style": style}]}]}],
+            response_format={"type": "audio"}, generation_config={"speech_config": [{"voice": self.voice}]})
+        block = response.output_audio
+        if block is None or not block.data:
+            raise ValueError("Speech provider returned no audio")
+        raw = base64.b64decode(block.data, validate=True)
+        self._validate(raw, text)
+        temporary = cached.with_suffix(".part")
+        temporary.write_bytes(raw)
+        temporary.replace(cached)
+        output.write_bytes(raw)
 
     @staticmethod
     def _validate(raw: bytes, text: str):

@@ -46,8 +46,8 @@ echo ""
 echo -e "${BLUE}Step 2: Enabling required APIs...${NC}"
 gcloud services enable \
   run.googleapis.com \
-  scheduler.googleapis.com \
-  storage-api.googleapis.com \
+  cloudscheduler.googleapis.com \
+  storage.googleapis.com \
   texttospeech.googleapis.com \
   youtube.googleapis.com \
   logging.googleapis.com \
@@ -74,22 +74,7 @@ echo ""
 echo -e "${BLUE}Step 4: Granting permissions...${NC}"
 gcloud projects add-iam-policy-binding $PROJECT_NAME \
   --member=serviceAccount:$SERVICE_ACCOUNT_EMAIL \
-  --role=roles/storage.admin \
-  --quiet
-
-gcloud projects add-iam-policy-binding $PROJECT_NAME \
-  --member=serviceAccount:$SERVICE_ACCOUNT_EMAIL \
-  --role=roles/run.admin \
-  --quiet
-
-gcloud projects add-iam-policy-binding $PROJECT_NAME \
-  --member=serviceAccount:$SERVICE_ACCOUNT_EMAIL \
-  --role=roles/scheduler.admin \
-  --quiet
-
-gcloud projects add-iam-policy-binding $PROJECT_NAME \
-  --member=serviceAccount:$SERVICE_ACCOUNT_EMAIL \
-  --role=roles/texttospeech.admin \
+  --role=roles/serviceusage.serviceUsageConsumer \
   --quiet
 
 gcloud projects add-iam-policy-binding $PROJECT_NAME \
@@ -97,25 +82,10 @@ gcloud projects add-iam-policy-binding $PROJECT_NAME \
   --role=roles/logging.logWriter \
   --quiet
 
-gcloud projects add-iam-policy-binding $PROJECT_NAME \
-  --member=serviceAccount:$SERVICE_ACCOUNT_EMAIL \
-  --role=roles/iam.serviceAccountUser \
-  --quiet
-
 echo -e "${GREEN}✓ Permissions granted${NC}"
 echo ""
 
-# Step 5: Create Service Account Key
-echo -e "${BLUE}Step 5: Creating Service Account Key...${NC}"
-KEY_FILE="$HOME/gcp-key.json"
-if [ ! -f "$KEY_FILE" ]; then
-    gcloud iam service-accounts keys create $KEY_FILE \
-      --iam-account=$SERVICE_ACCOUNT_EMAIL
-    echo -e "${GREEN}✓ Key created: $KEY_FILE${NC}"
-else
-    echo -e "${YELLOW}Key already exists: $KEY_FILE${NC}"
-fi
-echo ""
+# Cloud Run uses its attached service account; no downloadable key is needed.
 
 # Step 6: Create Cloud Storage Bucket
 echo -e "${BLUE}Step 6: Creating Cloud Storage Bucket...${NC}"
@@ -127,6 +97,8 @@ else
 fi
 
 # Set lifecycle policy
+gcloud storage buckets add-iam-policy-binding "gs://$BUCKET_NAME" \
+  --member="serviceAccount:$SERVICE_ACCOUNT_EMAIL" --role=roles/storage.objectAdmin
 cat > /tmp/lifecycle.json << 'EOF'
 {
   "lifecycle": {
@@ -146,8 +118,8 @@ echo ""
 
 # Step 7: Build and Deploy to Cloud Run
 echo -e "${BLUE}Step 7: Building Docker image...${NC}"
-gcloud builds submit --tag gcr.io/$PROJECT_NAME/$CLOUD_RUN_SERVICE \
-  -f Dockerfile.cloudrun .
+gcloud builds submit --config cloudbuild.yaml --project "$PROJECT_NAME" \
+  --substitutions "_SERVICE=$CLOUD_RUN_SERVICE" .
 echo -e "${GREEN}✓ Docker image built${NC}"
 echo ""
 
@@ -159,20 +131,13 @@ gcloud run deploy $CLOUD_RUN_SERVICE \
   --memory 2Gi \
   --timeout 3600 \
   --service-account $SERVICE_ACCOUNT_EMAIL \
-  --set-env-vars \
-    GCP_PROJECT_ID=$PROJECT_NAME,\
-    GCP_BUCKET_NAME=$BUCKET_NAME,\
-    GOOGLE_APPLICATION_CREDENTIALS=/app/gcp-key.json,\
-    VIDEO_RESOLUTION=1920x1080,\
-    VIDEO_FPS=30,\
-    VIDEO_DURATION_MAX=20,\
-    TTS_VOICE=ta-IN-Standard-A,\
-    TTS_SPEAKING_RATE=1.0,\
-    DATABASE_PATH=/tmp/videos.db \
-  --allow-unauthenticated \
+  --update-env-vars "GCP_PROJECT_ID=$PROJECT_NAME,GCP_BUCKET_NAME=$BUCKET_NAME,VIDEO_RESOLUTION=1920x1080,VIDEO_FPS=30,VIDEO_DURATION_MAX=20,TTS_VOICE=ta-IN-Standard-A,TTS_SPEAKING_RATE=1.0,DATABASE_PATH=/tmp/videos.db" \
+  --no-allow-unauthenticated \
   --quiet
 
 echo -e "${GREEN}✓ Deployed to Cloud Run${NC}"
+gcloud run services add-iam-policy-binding "$CLOUD_RUN_SERVICE" --region "$REGION" \
+  --member="serviceAccount:$SERVICE_ACCOUNT_EMAIL" --role=roles/run.invoker
 echo ""
 
 # Step 9: Get Cloud Run URL
@@ -247,14 +212,13 @@ echo "  Service Account: $SERVICE_ACCOUNT_EMAIL"
 echo "  Cloud Run URL: $CLOUD_RUN_URL"
 echo ""
 echo -e "${BLUE}Next Steps:${NC}"
-echo "  1. Upload YouTube credentials:"
-echo "     gsutil cp youtube_credentials.json gs://$BUCKET_NAME/"
+echo "  1. Configure YouTube credentials through your deployment's secret manager."
 echo ""
 echo "  2. Test video generation:"
-echo "     curl -X POST $CLOUD_RUN_URL/generate"
+echo "     Use an authenticated scheduler request (this may publish a video)."
 echo ""
 echo "  3. Check status:"
-echo "     curl $CLOUD_RUN_URL/status"
+echo "     curl -H \"Authorization: Bearer \$(gcloud auth print-identity-token)\" $CLOUD_RUN_URL/status"
 echo ""
 echo "  4. View logs:"
 echo "     gcloud logging read 'resource.type=cloud_run_revision' --limit 50"

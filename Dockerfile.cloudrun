@@ -1,5 +1,5 @@
 # Cloud Run Dockerfile - Optimized for Google Cloud Run
-FROM python:3.10-slim
+FROM python:3.12-slim
 
 # Set working directory
 WORKDIR /app
@@ -20,7 +20,9 @@ COPY requirements.txt .
 COPY requirements-cloud.txt .
 
 # Install Python dependencies
-RUN pip install --no-cache-dir -r requirements.txt -r requirements-cloud.txt
+RUN --mount=type=secret,id=build_ca \
+    if [ -f /run/secrets/build_ca ]; then export PIP_CERT=/run/secrets/build_ca; fi; \
+    pip install --no-cache-dir -r requirements.txt -r requirements-cloud.txt
 
 # Copy application files
 COPY . .

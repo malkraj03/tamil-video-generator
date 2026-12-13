@@ -114,9 +114,10 @@ class VideoDatabase:
             
             cursor.execute('''
                 UPDATE videos 
-                SET status = ?, video_id = ?, published_at = ?
+                SET status = ?, video_id = COALESCE(?, video_id),
+                    published_at = CASE WHEN ? IS NULL THEN published_at ELSE COALESCE(published_at, ?) END
                 WHERE id = ?
-            ''', (status, youtube_video_id, datetime.now(), video_id))
+            ''', (status, youtube_video_id, youtube_video_id, datetime.now().isoformat(" "), video_id))
             
             conn.commit()
             conn.close()
@@ -283,6 +284,8 @@ class VideoDatabase:
     
     def cleanup_old_files(self, days: int = 30):
         """Clean up old video and audio files"""
+        if type(days) is not int or days < 1:
+            raise ValueError("Retention must be positive")
         try:
             conn = sqlite3.connect(self.db_path)
             cursor = conn.cursor()
@@ -291,6 +294,12 @@ class VideoDatabase:
             cursor.execute('''
                 SELECT video_path, audio_path FROM videos 
                 WHERE created_at < datetime('now', '-' || ? || ' days')
+                  AND video_id IS NOT NULL AND video_id != ''
+                  AND NOT EXISTS (
+                    SELECT 1 FROM videos AS other WHERE other.id != videos.id
+                    AND (other.video_path IN (videos.video_path, videos.audio_path)
+                         OR other.audio_path IN (videos.video_path, videos.audio_path))
+                  )
             ''', (days,))
             
             rows = cursor.fetchall()
@@ -298,12 +307,14 @@ class VideoDatabase:
             deleted_count = 0
             for video_path, audio_path in rows:
                 try:
-                    if video_path and Path(video_path).exists():
-                        Path(video_path).unlink()
-                        deleted_count += 1
-                    if audio_path and Path(audio_path).exists():
-                        Path(audio_path).unlink()
-                        deleted_count += 1
+                    for raw, folder in ((video_path, "videos"), (audio_path, "audio_output")):
+                        if not raw:
+                            continue
+                        path = Path(raw)
+                        if (Path(folder).resolve() in path.resolve().parents and not path.is_symlink()
+                                and path.is_file()):
+                            path.unlink()
+                            deleted_count += 1
                 except Exception as e:
                     logger.warning(f"Error deleting file: {e}")
             

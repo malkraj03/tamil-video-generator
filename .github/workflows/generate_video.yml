@@ -48,6 +48,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 240
     outputs:
+      diagnostic: ${{ steps.diagnose.outputs.summary }}
       failed_stage: ${{ steps.repair.outcome == 'failure' && 'Missing media repair' || steps.prepare.outcome == 'failure' && 'Generation or quality checks' || steps.publish.outcome == 'failure' && 'Platform delivery (check individual receipts)' || 'Runner setup, recovery, or artifact handling' }}
     permissions:
       contents: write # Encrypted recoverable journal on automation-state
@@ -67,6 +68,8 @@ jobs:
       CHANNEL_NAME: ${{ vars.CHANNEL_NAME || 'Tamil Facts & History' }}
       CHANNEL_HANDLE: ${{ vars.CHANNEL_HANDLE || '@TamilFactsHistory' }}
     steps:
+      - name: Record execution start
+        run: echo "AUDIT_RUN_START=$(date +%s)" >> "$GITHUB_ENV"
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
@@ -92,7 +95,7 @@ jobs:
         env:
           MODEL_FALLBACK_DAYS: '0'
           PIPELINE_FALLBACK_DAYS: '0'
-        run: python -m unittest test_render_contracts test_daily_delivery -q
+        run: python -m unittest test_seo test_audit test_resilience test_render_contracts test_daily_delivery -q
 
       - name: Look for the previous scheduler's series cursor (migration only)
         uses: actions/cache/restore@v4
@@ -188,6 +191,7 @@ jobs:
         id: prepare
         if: steps.plan.outputs.mode == 'new'
         env:
+          YOUTUBE_DATA_API_KEY: ${{ secrets.YOUTUBE_DATA_API_KEY }}
           DISABLE_3D_PREMIERE: ${{ steps.animation.outcome != 'success' }}
           ENABLE_CLOUD_TTS_BACKUP: ${{ steps.cloud_speech.outcome == 'success' }}
           CLOUD_TTS_PROJECT: ${{ vars.CLOUD_TTS_PROJECT }}
@@ -203,6 +207,7 @@ jobs:
         id: repair
         if: steps.plan.outputs.mode == 'resume'
         env:
+          YOUTUBE_DATA_API_KEY: ${{ secrets.YOUTUBE_DATA_API_KEY }}
           ENABLE_CLOUD_TTS_BACKUP: ${{ steps.cloud_speech.outcome == 'success' }}
           CLOUD_TTS_PROJECT: ${{ vars.CLOUD_TTS_PROJECT }}
           CLOUD_TTS_MODEL: ${{ vars.CLOUD_TTS_MODEL || 'gemini-2.5-flash-tts' }}
@@ -251,7 +256,14 @@ jobs:
         id: reel_file
         if: steps.plan.outputs.mode != 'done' && env.DRY_RUN != 'true' && hashFiles('temp/delivery/vertical.mp4') != ''
         continue-on-error: true
-        run: cp temp/delivery/vertical.mp4 "$RUNNER_TEMP/reel-$GITHUB_RUN_ATTEMPT.mp4"
+        run: |
+          python - <<'PY'
+          from daily_delivery import BUNDLE, approved_hash, read
+          from resilience import Manager
+          Manager().guard("instagram_publishing")
+          approved_hash(read(BUNDLE / "plan.json"), "vertical")
+          PY
+          cp temp/delivery/vertical.mp4 "$RUNNER_TEMP/reel-$GITHUB_RUN_ATTEMPT.mp4"
       - name: Stage exact Reel as a raw MP4
         id: reel_asset
         if: steps.reel_file.outcome == 'success'
@@ -285,10 +297,17 @@ jobs:
           AWS_ACCESS_KEY_ID: ${{ secrets.REEL_STAGING_ACCESS_KEY }}
           AWS_SECRET_ACCESS_KEY: ${{ secrets.REEL_STAGING_SECRET_KEY }}
         run: python daily_delivery.py publish
+      - name: Collect redacted checkpoint context for the alert
+        id: diagnose
+        if: ${{ !cancelled() && env.DRY_RUN != 'true' && steps.plan.outputs.mode != 'done' }}
+        continue-on-error: true
+        env:
+          JOB_STATUS: ${{ job.status }}
+        run: echo "summary=$(python3 scripts/failure_context.py)" >> "$GITHUB_OUTPUT"
 
   notify-failure:
     needs: deliver
-    if: ${{ always() && needs.deliver.result == 'failure' && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && !inputs.dry_run)) }}
+    if: ${{ always() && (needs.deliver.result == 'failure' || (needs.deliver.result == 'success' && needs.deliver.outputs.diagnostic != '')) && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && !inputs.dry_run)) }}
     runs-on: ubuntu-latest
     timeout-minutes: 3
     permissions:
@@ -298,10 +317,32 @@ jobs:
         with:
           persist-credentials: false
       - name: Email the monitoring inbox
+        id: email
         env:
           ALERT_GMAIL_ADDRESS: ${{ secrets.ALERT_GMAIL_ADDRESS }}
           ALERT_GMAIL_APP_PASSWORD: ${{ secrets.ALERT_GMAIL_APP_PASSWORD }}
           ALERT_RESEND_API_KEY: ${{ secrets.ALERT_RESEND_API_KEY }}
           ALERT_RESEND_FROM: ${{ vars.ALERT_RESEND_FROM }}
-          FAILED_STAGE: ${{ needs.deliver.outputs.failed_stage }}
+          FAILED_STAGE: ${{ needs.deliver.result == 'success' && 'Provider fallback or recovery' || needs.deliver.outputs.failed_stage }}
+          ALERT_SEVERITY: ${{ needs.deliver.result == 'success' && 'WARNING' || (needs.deliver.outputs.diagnostic == '' && 'CRITICAL' || 'ERROR') }}
+          DELIVERY_DIAGNOSTIC: ${{ needs.deliver.outputs.diagnostic }}
         run: python3 scripts/email_failure.py
+      - name: Record notification outcome independently of production
+        if: always()
+        env:
+          OUTCOME: ${{ steps.email.outcome }}
+          STAGE: ${{ needs.deliver.outputs.failed_stage }}
+        run: |
+          python3 - <<'PY'
+          import json, os
+          from pathlib import Path
+          event = {k: os.getenv(k) for k in ("GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT", "STAGE", "OUTCOME")}
+          # Transport success means submission, not confirmed inbox delivery.
+          Path("notification-event.json").write_text(json.dumps(event))
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: notification-${{ github.run_id }}-${{ github.run_attempt }}
+          path: notification-event.json
+          retention-days: 14

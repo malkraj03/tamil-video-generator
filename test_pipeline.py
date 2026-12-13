@@ -179,7 +179,7 @@ def test_dependencies():
     
     dependencies = {
         'moviepy': 'Video processing',
-        'pyttsx3': 'Text-to-speech',
+        'edge_tts': 'Text-to-speech',
         'PIL': 'Image processing',
         'numpy': 'Numerical computing',
         'requests': 'HTTP requests',

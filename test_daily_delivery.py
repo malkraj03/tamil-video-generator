@@ -12,6 +12,16 @@ from natural_speech import GeminiNarrator, SpeechUnavailable
 
 
 class DailyDeliveryTests(unittest.TestCase):
+    def test_export_approval_from_different_file_blocks_upload(self):
+        self.plan["render_review_version"] = 1
+        (delivery.BUNDLE / "long.review.json").write_text(json.dumps(
+            {"status": "APPROVED", "role": "long", "sha256": "earlier-render"}))
+        with patch.object(delivery, "YouTubeUploader") as yt, patch.object(delivery, "send_reel") as ig:
+            with self.assertRaisesRegex(RuntimeError, "Incomplete destinations"):
+                self.send()
+            yt.assert_not_called()
+            ig.assert_not_called()
+
     def test_split_brand_repair_never_cross_posts_reel_as_short(self):
         self.plan["brand_version"] = 2
         with patch.object(delivery, "YouTubeUploader") as yt, patch.object(delivery, "send_reel") as ig:
@@ -260,6 +270,7 @@ class DailyDeliveryTests(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         root = Path(tmp.name)
+        self.enterContext(patch("model_routing.STATE_DIR", root))
         self.path = root / "delivery.json"
         for name, value in (("BUNDLE", root), ("JOURNAL", self.path)):
             ctx = patch.object(delivery, name, value)
@@ -328,10 +339,14 @@ class DailyDeliveryTests(unittest.TestCase):
         checkpoint = self.path.parent / "editorial" / "release.json"
         gemini = Mock()
         gemini.generate_topic.return_value = {"topic": "ELIZA"}
-        gemini.research_topic.side_effect = lambda topic: topic
+        gemini.research_topic.side_effect = lambda topic: {**topic, "evidence": ["fixture"]}
         gemini.generate_script.return_value = "[SECTION: Hook] Hello ELIZA."
         gemini.generate_scene_queries.return_value = ["computer terminal"]
-        first = _editorial_plan(gemini, checkpoint)
+        from editorial_review import CRITERIA
+        gemini.generate_metadata.return_value = {"title": "ELIZA"}
+        verdict = {"scores": dict.fromkeys(CRITERIA, 9), "fixes": [], "unsupported_claims": [], "warnings": []}
+        with patch("editorial_review.request", return_value=json.dumps(verdict)):
+            first = _editorial_plan(gemini, checkpoint)
         fresh_runner = Mock()
         self.assertEqual(_editorial_plan(fresh_runner, checkpoint), first)
         self.assertFalse(fresh_runner.mock_calls)

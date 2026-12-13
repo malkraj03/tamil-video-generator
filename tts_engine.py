@@ -91,6 +91,7 @@ def _scene_gap_ms(section: str) -> int:
 
 
 def _master_voice(seg: AudioSegment) -> AudioSegment:
+    seg = seg.set_channels(1)
     seg = high_pass_filter(seg, 65)
     seg = low_pass_filter(seg, 11000)
     seg = compress_dynamic_range(seg, threshold=-20.0, ratio=1.5, attack=15, release=180)
@@ -111,6 +112,7 @@ class SentenceAudio:
     gap_after_s: float = 0.3
     natural_delivery: bool = False
     shot_weights: tuple = ()
+    spoken_cues: tuple = ()
 
     @property
     def clip_duration_s(self) -> float:
@@ -166,7 +168,7 @@ class TTSEngine:
                 model=os.getenv("GEMINI_TTS_MODEL", "gemini-3.8-flash-tts"),
                 voice=self.narration_profile.voice,
                 cache_dir=self.output_dir / "speech_cache",
-                purpose=self.narration_profile.purpose,
+                purpose="short" if purpose == "short" else self.narration_profile.purpose,
             )
             logger.info("Narration profile: %s (%s, %s delivery)",
                         self.narration_profile.name, self.narration_profile.voice,
@@ -287,6 +289,12 @@ class TTSEngine:
             ))
         set_audio_timeline(results)
         return results
+
+    def repair_chapter(self, sa):
+        if not self._narrator:
+            raise ValueError("Recorded speech did not match; expressive chapter repair unavailable")
+        self._narrator.synthesize(sa.sentence, sa.audio_path, sa.section + " / pronunciation pickup")
+        sa.duration_s = self._duration(sa.audio_path)
 
     def combine_audio(
         self, sentence_audios: List[SentenceAudio], run_id: str

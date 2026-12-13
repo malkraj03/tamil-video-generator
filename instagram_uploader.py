@@ -64,6 +64,8 @@ class InstagramUploader:
 
         Returns the published Instagram media ID, or None on failure.
         """
+        from resilience import Manager
+        Manager().guard("instagram_publishing")
         if not self.enabled:
             logger.warning("Instagram uploader is not configured")
             return None

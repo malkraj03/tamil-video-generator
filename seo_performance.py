@@ -1,0 +1,71 @@
+"""Read-only analysis of supplied, like-for-like Analytics/Insights snapshots."""
+import argparse
+import json
+import math
+import statistics
+from pathlib import Path
+
+
+METRICS = {
+    "YouTube": ("impressions", "ctr_percent", "views", "avg_view_duration_seconds", "avg_percentage_viewed",
+                "subscribers_gained", "returning_viewers"),
+    "Instagram": ("reach", "views", "avg_watch_seconds", "shares", "saves", "comments", "profile_visits",
+                  "follows", "non_follower_reach"),
+}
+
+
+def analyze(current, history):
+    keys = ("platform", "content_type", "category", "window_days")
+    if not all(current.get(k) for k in (*keys, "media_id")) or current["platform"] not in METRICS:
+        raise ValueError("Missing measured platform, media, format, category or observation window")
+    if type(current["window_days"]) is not int or current["window_days"] <= 0:
+        raise ValueError("Expected a completed observation window in days")
+    peers = {p["media_id"]: p for p in history if p.get("media_id") != current["media_id"]
+             and p.get("media_id") and all(p.get(k) == current[k] for k in keys)}
+    out = dict(media_id=current["media_id"], comparison_count=len(peers), comparisons={}, recommendations=[])
+    if current["window_days"] < 7 or len(peers) < 3:
+        return {**out, "status": "insufficient_comparable_history"}
+
+    def metrics(row):
+        values = row["metrics"]
+        clean = {}
+        for k in METRICS[current["platform"]]:
+            v = values.get(k)
+            if v is not None:
+                if type(v) not in (float, int) or not math.isfinite(v) or v < 0:
+                    raise ValueError("Invalid measured metric: " + k)
+                clean[k] = v
+        for k, total in (("shares", "reach"), ("saves", "reach"), ("follows", "reach"),
+                         ("subscribers_gained", "views")):
+            if k in clean and clean.get(total):
+                clean[f"{k}_per_1000"] = 1000 * clean[k] / clean[total]
+        return clean
+    group = [metrics(p) for p in peers.values()]
+    for k, v in metrics(current).items():
+        values = [r[k] for r in group if k in r]
+        if len(values) >= 3:
+            median = statistics.median(values)
+            out["comparisons"][k] = dict(measured=v, peer_median=median, n=len(values),
+                                         ratio=v / median if median else None)
+    ratios = {k: v["ratio"] for k, v in out["comparisons"].items() if v["ratio"] is not None}
+    rec = out["recommendations"]
+    if ratios.get("impressions", 1) < .75 and ratios.get("ctr_percent", 0) >= .9:
+        rec.append("Inspect search terms and traffic-source mix before blaming the title.")
+    if ratios.get("impressions", 0) >= 1 and ratios.get("ctr_percent", 1) < .8:
+        rec.append("Compare title and thumbnail clarity within the same traffic source.")
+    if ratios.get("ctr_percent", 0) >= .9 and ratios.get("avg_percentage_viewed", 1) < .8:
+        rec.append("Inspect the opening retention curve for a mismatch with the packaging promise.")
+    if ratios.get("avg_view_duration_seconds", 0) >= 1 and ratios.get("subscribers_gained_per_1000", 1) < .8:
+        rec.append("Test a clearer channel identity at the ending of a future comparable video.")
+    if min(ratios.get("saves_per_1000", 0), ratios.get("shares_per_1000", 0)) >= 1.2:
+        rec.append("Review what viewers saved and shared before developing a related episode.")
+    return {**out, "status": "directional_comparison" if out["comparisons"] else "no_comparable_metrics",
+            "warnings": ["Comparisons are not causal; no published metadata has been changed."]}
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("snapshots", type=Path, help="JSON object with current and history snapshots")
+    args = parser.parse_args()
+    data = json.loads(args.snapshots.read_text())
+    print(json.dumps(analyze(data["current"], data["history"]), ensure_ascii=False, indent=2))

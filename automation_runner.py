@@ -17,8 +17,9 @@ from datetime import datetime
 from pathlib import Path
 
 from generate_once import run_pipeline
+from editorial_review import review_vertical
 from instagram_reel_engine import render_instagram_reel, ReelDurationError
-from instagram_story_engine import InstagramStoryEngine
+from instagram_story_engine import InstagramStoryEngine, _check_directed_episode, _check_episode
 from instagram_uploader import InstagramUploader
 
 logging.basicConfig(
@@ -44,14 +45,22 @@ def run_instagram_pipeline(skip_upload: bool = False) -> dict:
         engine = InstagramStoryEngine()
         state = engine.ensure_active_series()
         episode = engine.expand_next_part(state)
+        def review(candidate):
+            validate = _check_directed_episode if candidate.get("continuity_state") else _check_episode
+            approved = review_vertical(engine, candidate, {"series_bible": state.get("series_bible"),
+                "previous": state.get("continuity_state"), "outline": candidate.get("outline"),
+                "handoff": candidate.get("continuity_state")},
+                lambda s: validate(json.dumps(s), candidate["part_number"]), factual=False)
+            state["pending_episode"] = approved
+            engine.save_state(state)
+            return approved
+        episode = review(episode)
         run_id = datetime.now().strftime("ig_%Y%m%d_%H%M%S")
         try:
             reel_path = render_instagram_reel(episode, run_id)
         except ReelDurationError as exc:
             logger.info("Revising episode once using measured narration duration")
-            episode = engine.revise_episode_duration(episode, exc.duration)
-            state["pending_episode"] = episode
-            engine.save_state(state)
+            episode = review(engine.revise_episode_duration(episode, exc.duration))
             reel_path = render_instagram_reel(episode, run_id + "_revised")
         if not reel_path:
             result["error"] = "Instagram reel render failed"
@@ -72,11 +81,10 @@ def run_instagram_pipeline(skip_upload: bool = False) -> dict:
         state_advanced = False
         if not skip_upload:
             uploader = InstagramUploader()
-            caption = episode.get("caption", "")
-            hashtags = " ".join(episode.get("hashtags", []))
-            full_caption = f"{caption}\n\n{hashtags}".strip()
             if uploader.enabled:
-                media_id = uploader.upload_reel(str(reel_path), full_caption)
+                from seo_package import local_package
+                package = local_package(reel_path, "vertical", episode)
+                media_id = uploader.upload_reel(str(reel_path), package["caption"])
                 if not media_id:
                     result["error"] = "Instagram upload failed"
                     return result

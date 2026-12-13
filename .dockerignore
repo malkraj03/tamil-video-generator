@@ -1,0 +1,15 @@
+**
+!/*.py
+!requirements.txt
+!requirements-cloud.txt
+!config.json
+!assets/
+!assets/fonts/
+!assets/fonts/**
+!animation/
+!animation/*.js
+!animation/*.mjs
+!animation/*.html
+!animation/package*.json
+!scripts/
+!scripts/*.py

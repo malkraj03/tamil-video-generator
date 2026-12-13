@@ -219,6 +219,8 @@ class CloudStorageManager:
         Returns:
             Number of deleted files
         """
+        if type(days) is not int or days < 1:
+            raise ValueError("Retention must be a positive number of days")
         try:
             cutoff_date = datetime.utcnow() - timedelta(days=days)
             blobs = self.client.list_blobs(self.bucket_name, prefix=prefix)
@@ -235,8 +237,8 @@ class CloudStorageManager:
             return deleted_count
             
         except Exception as e:
-            logger.error(f"Error cleaning up old files: {e}")
-            return 0
+            logger.error("Storage cleanup failed (%s)", type(e).__name__)
+            raise RuntimeError("Storage cleanup did not complete") from None
     
     def get_file_url(self, remote_path: str, expiration_hours: int = 24) -> Optional[str]:
         """

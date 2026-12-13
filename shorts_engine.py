@@ -159,11 +159,13 @@ def _make_short_subtitle(sa: SentenceAudio, theme: dict, w: int, h: int) -> Imag
     # Leave clearance for the Reels/Shorts right-hand action buttons.
     safe_width = int(w * .76)
     lines = _wrap(sa.sentence, f_sub, safe_width)
-    while len(lines) > 3 and f_sub.size > 20:
+    while (len(lines) > 2 or any(f_sub.getlength(line) > safe_width for line in lines)) and f_sub.size > 40:
         f_sub = _font(f_sub.size - 2)
         lines = _wrap(sa.sentence, f_sub, safe_width)
 
-    line_h = int(f_sub.size * 1.15)
+    if len(lines) > 2 or any(f_sub.getlength(line) > safe_width for line in lines):
+        raise ValueError("Spoken caption exceeds two readable vertical lines")
+    line_h = int(f_sub.size * 1.45)
     total_h = len(lines) * line_h
     y_start = int(h * 0.61)
 
@@ -188,7 +190,7 @@ def _make_short_subtitle(sa: SentenceAudio, theme: dict, w: int, h: int) -> Imag
     for ln in lines:
         bbox = draw.textbbox((0, 0), ln, font=f_sub)
         tw = bbox[2] - bbox[0]
-        x = (w - tw) // 2
+        x = int(w * .06) + (safe_width - tw) // 2
         for dx, dy in [(4, 4), (-4, 4), (4, -4), (-4, -4), (0, 5)]:
             draw.text((x + dx, y + dy), ln, fill=(0, 0, 0, 235), font=f_sub)
         draw.text((x, y), ln, fill=(255, 245, 160, 255), font=f_sub)
@@ -247,6 +249,8 @@ def generate_short(
     total = sum(sa.clip_duration_s for sa in selected)
     logger.info(f"Short: {len(selected)} sentences, {total:.0f}s")
     from caption_engine import write_srt
+    if all(sa.spoken_cues for sa in selected):
+        write_srt(selected, VIDEO_DIR / f"short_{run_id}.ta.srt")
     write_srt(selected, VIDEO_DIR / f"short_{run_id}.en.srt")
     audio_path = TTSEngine(provider="edge").combine_audio(selected, f"{run_id}_short")
 

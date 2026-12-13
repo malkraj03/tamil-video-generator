@@ -217,6 +217,8 @@ def main():
         print("=" * 80 + "\n")
         result = app.generate_video_now()
         app.show_status()
+        if not result.get("success"):
+            sys.exit(1)
     
     elif args.mode == 'status':
         app.show_status()

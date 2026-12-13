@@ -20,6 +20,50 @@ from natural_speech import GeminiNarrator, delivery_style, select_narration_prof
 
 
 class RenderContracts(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.enterContext(patch("model_routing.STATE_DIR", Path(directory.name)))
+    def test_recognized_speech_keeps_silence_and_rejects_wrong_transcript(self):
+        from caption_engine import _aligned_cues
+        sa = SentenceAudio("இது ஒரு test", Path("unused"), 2, 0, "Hook", gap_after_s=.2)
+        cue = dict(start=.25, end=1.75, text=sa.sentence, en="This is a test.")
+        sa.spoken_cues = _aligned_cues(json.dumps([cue]), sa)
+        pages = caption_pages(sa)
+        self.assertEqual([p for p, _ in pages], ["", sa.sentence, ""])
+        self.assertAlmostEqual(sum(t for _, t in pages), 2.2)
+        with self.assertRaisesRegex(ValueError, "disagrees"):
+            _aligned_cues(json.dumps([{**cue, "text":"Different speech entirely"}]), sa)
+        with self.assertRaisesRegex(ValueError, "timing"):
+            _aligned_cues(json.dumps([cue, cue]), sa)
+
+    def test_finished_video_review_rejects_one_low_score_or_defect(self):
+        from render_review import verdict, DIMENSIONS
+        scores = {k: {"score": 9, "observation": "0:03 clear transition"} for k in DIMENSIONS}
+        self.assertEqual(verdict(json.dumps(dict(scores=scores, defects=[])))["scores"], scores)
+        with self.assertRaisesRegex(ValueError, "identity changes"):
+            verdict(json.dumps(dict(scores=scores, defects=["0:12 identity changes"])))
+        scores["pronunciation"]["score"] = 8.9
+        with self.assertRaisesRegex(ValueError, "pronunciation"):
+            verdict(json.dumps(dict(scores=scores, defects=[])))
+
+    def test_editorial_gate_rechecks_real_revision_and_vetoes_unsupported_claim(self):
+        from editorial_review import approve, CRITERIA
+        scores = dict.fromkeys(CRITERIA, 9)
+        ok = dict(scores=scores, fixes=[], warnings=[], unsupported_claims=[])
+        weak = dict(ok, scores=dict(scores, hook_strength=8.4))
+        veto = dict(ok, unsupported_claims=["Opening date lacks evidence"])
+        args = (None, "documentary", {"script": "first"}, {"evidence": ["fixture"]})
+        with patch("editorial_review.request", side_effect=[json.dumps(weak), json.dumps(ok)]) as audit:
+            draft, result = approve(*args, lambda *_: {"script": "revised"}, factual=True)
+            self.assertEqual((audit.call_count, draft["script"], result["status"]), (2, "revised", "APPROVED"))
+        with patch("editorial_review.request", side_effect=[json.dumps(veto)] * 2):
+            with self.assertRaisesRegex(ValueError, "withheld"):
+                approve(*args, lambda *_: {"script": "revised"}, factual=True)
+        with patch("editorial_review.request", return_value=json.dumps(weak)):
+            with self.assertRaisesRegex(ValueError, "did not change"):
+                approve(*args, lambda old, _: old, factual=True)
+
     def test_short_requires_supported_recent_event_not_just_recent_article(self):
         from datetime import date
         from fact_short import BEATS, validate_sheet
@@ -507,7 +551,7 @@ class RenderContracts(unittest.TestCase):
             narrator = GeminiNarrator("test", "Sulafat", Path(directory))
             with self.assertRaisesRegex(RuntimeError, "No automatic downgrade"):
                 narrator.synthesize("Hello there", Path(directory) / "speech.wav", "Hook")
-            self.assertEqual(factory.return_value.interactions.create.call_count, 3)
+            self.assertEqual(factory.return_value.interactions.create.call_count, 1)
 
     def test_restarted_primary_reuses_companion_audio_after_throttle(self):
         error = RuntimeError("quota")
@@ -519,13 +563,13 @@ class RenderContracts(unittest.TestCase):
                 patch.dict("os.environ", {"GEMINI_TTS_FALLBACK_MODEL": "companion"}), \
                 patch("natural_speech.genai.Client") as factory, patch("natural_speech.time.sleep"):
             request = factory.return_value.interactions.create
-            request.side_effect = [error, error, response]
+            request.side_effect = [error, response]
             root = Path(directory)
             for name in ("first", "restart"):
                 narrator = GeminiNarrator("primary", "Charon", root / "cache")
                 narrator.synthesize("Hello there", root / (name + ".wav"), "Hook")
             self.assertEqual([c.kwargs["model"] for c in request.call_args_list],
-                             ["primary", "companion", "companion"])
+                             ["primary", "companion"])
             self.assertEqual((root / "first.wav").read_bytes(), (root / "restart.wav").read_bytes())
 
     def test_connected_speech_preserves_dialogue(self):

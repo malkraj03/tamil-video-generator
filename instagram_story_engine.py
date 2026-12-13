@@ -89,7 +89,8 @@ class InstagramStoryEngine:
     def __init__(self):
         if not GEMINI_API_KEY:
             raise ValueError("GEMINI_API_KEY environment variable is required")
-        self.client = genai.Client(api_key=GEMINI_API_KEY)
+        self.client = genai.Client(api_key=GEMINI_API_KEY, http_options={"timeout": 180000,
+                                   "retry_options": {"attempts": 1}})
         self.model_name = GEMINI_MODEL
         self.fallback_models = [m for m in GEMINI_FALLBACK_MODELS if m != GEMINI_MODEL]
         self.state_file = INSTAGRAM_SERIES_FILE
