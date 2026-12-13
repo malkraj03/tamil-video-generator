@@ -20,6 +20,15 @@ from natural_speech import GeminiNarrator, delivery_style, select_narration_prof
 
 
 class RenderContracts(unittest.TestCase):
+    def test_series_cannot_checkpoint_duplicate_part_numbers(self):
+        from instagram_story_engine import _check_outline
+        part = {"part_number": 1, "title": "A bell", "summary": "A bell rings.", "hook": "Who?", "cliffhanger": "Why?"}
+        outline = {"main_characters": ["The bell maker"], "parts": [part, dict(part, part_number=2)]}
+        _check_outline(json.dumps(outline), 2)
+        outline["parts"][1]["part_number"] = 1
+        with self.assertRaisesRegex(ValueError, "out-of-order"):
+            _check_outline(json.dumps(outline), 2)
+
     def test_quiet_mix_preserves_stereo_voice_and_music_tail_after_ducking_failure(self):
         import video_engine
         run = subprocess.run
@@ -43,13 +52,25 @@ class RenderContracts(unittest.TestCase):
         from instagram_story_engine import _check_episode
         scenes = [{"narration": f"இது கதை {i}", "visual_query": "ringing bell", "overlay_text": "Bell"}
                   for i in range(6)]
-        episode = {"part_number": 2, "scenes": scenes}
+        episode = {"part_number": 2, "scenes": scenes, "part_title": "The bell", "caption": "Original fiction"}
         _check_episode(json.dumps(episode), 2)
         with self.assertRaisesRegex(ValueError, "number"):
             _check_episode(json.dumps(episode), 1)
+        with self.assertRaisesRegex(ValueError, "title or caption"):
+            _check_episode(json.dumps({**episode, "caption": " "}), 2)
         scenes[-1] = scenes[0]
         with self.assertRaisesRegex(ValueError, "repeats"):
             _check_episode(json.dumps(episode), 2)
+
+    def test_trend_lead_cannot_relabel_itself_out_of_editorial_review(self):
+        from gemini_engine import GeminiEngine
+        engine = GeminiEngine.__new__(GeminiEngine)
+        engine.client, engine.used_topics, engine.model_name, engine.fallback_models = None, [], "test", []
+        with patch("gemini_engine.fresh_india_searches", return_value=["lead"]), \
+                patch("gemini_engine.random.randrange", return_value=0), \
+                patch("gemini_engine.get_trending_topics", return_value=[]), patch.object(engine, "_save_used_topics"), \
+                patch("gemini_engine._generate_with_retry", return_value='{"topic":"test","category":"history"}'):
+            self.assertEqual(engine.generate_topic()["category"], "Trending Topics")
 
     def test_footage_outage_promotes_backup_but_empty_search_does_not(self):
         from unittest.mock import Mock

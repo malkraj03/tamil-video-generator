@@ -187,7 +187,9 @@ class GeminiEngine:
 Generate ONE specific, engaging video topic in the category: **{category}**
 
 The topic must:
-1. Be interesting to Tamil-speaking audiences (college students, professionals, curious viewers).
+1. Give a Tamil-speaking family one question they can argue about over tea.
+   A first-time viewer should understand the stakes; an expert should recognize
+   the detail that makes the answer non-obvious.
 2. Fit a 5-10 minute conversational video: fun facts, ancient stories, or a well-supported current trend.
 3. Not be overly broad ("History of India") or trivially narrow.
 4. Have STRONG visual storytelling potential with multiple scene changes, archival-style moments, comparisons, or extreme/rare facts.
@@ -224,7 +226,9 @@ Return ONLY valid JSON — no markdown fences, no extra text:
         data = json.loads(_clean_json(text))
         if not isinstance(data, dict) or not isinstance(data.get("topic"), str) or not data["topic"].strip():
             raise ValueError("Topic response is missing a usable topic")
-        data["category"] = data.get("category") or category
+        # This is an editorial decision, not a model prediction: trending leads
+        # must go through the skeptical review even if the model relabels them.
+        data["category"] = category
 
         self.used_topics.append(data["topic"])
         self._save_used_topics()
@@ -295,8 +299,11 @@ then ask one specific question for comments.
 
 ═══ STYLE GUIDELINES ═══
 
-- Conversational transitions: "சரி, இப்போ நாம பாக்கப்போறது...", "இங்க தான் கதை twist ஆகுது...", "நீங்க நம்ப மாட்டீங்க..."
-- Rhetorical questions: "இது எப்படி possible-ன்னு யோசிச்சிருக்கீங்களா?"
+- Replace generic suspense lines with a detail a viewer could actually spot.
+  Give two plausible explanations, then show the observation that distinguishes
+  them. Where evidence cannot decide, say exactly what remains unknown.
+  Use a familiar Tamil-life comparison only if it explains the mechanism;
+  say where the comparison stops working rather than stretching it for drama.
 - Use analogies to explain complex ideas simply.
 - Include dates, names and numbers only when well established; never invent them for drama.
 - Add light situational humour, not constant hype. Mix short questions, reactions,

@@ -254,13 +254,17 @@ def deliver(plan, journal, artifact, run_id, destinations):
         return
     pending = journal.setdefault("pending", dict(day=day, artifact=artifact, run_id=run_id,
                                                   destinations=destinations, receipts={}))
+    # Check every attempted destination before any new upload, even if the
+    # artifact pointer hasn't changed. A plan and MP4 can agree with each
+    # other without matching the media identified by the durable receipt.
+    checked = {}
+    for dest, receipt in pending["receipts"].items():
+        role = "long" if dest == "youtube" else "vertical"
+        if role not in checked:
+            checked[role] = _fingerprint(BUNDLE / f"{role}.mp4")
+        if checked[role] != receipt["sha256"] or checked[role] != plan.get(role, {}).get("sha256"):
+            raise ValueError("Bundle changed a previously attempted upload")
     if pending["day"] == day and pending["artifact"] != artifact and pending["artifact"] == os.getenv("RECOVERED_ARTIFACT"):
-        # The replacement artifact is already durable. Verify every attempted
-        # destination before moving the cursor; never reset its receipts.
-        for dest, receipt in pending["receipts"].items():
-            role = "long" if dest == "youtube" else "vertical"
-            if _fingerprint(BUNDLE / f"{role}.mp4") != receipt["sha256"]:
-                raise ValueError("Replacement bundle changed a previously attempted upload")
         pending.update(run_id=run_id, artifact=artifact)
     if (pending["day"], pending["artifact"]) != (day, artifact):
         raise ValueError("Pending run does not match this bundle")
@@ -280,7 +284,9 @@ def deliver(plan, journal, artifact, run_id, destinations):
             continue
         path = BUNDLE / f"{role}.mp4"
         try:
-            if _fingerprint(path) != item["sha256"]:
+            if role not in checked:
+                checked[role] = _fingerprint(path)
+            if checked[role] != item["sha256"]:
                 raise ValueError("Release file hash mismatch")
             if receipts.get(channel, {}).get("id"):
                 continue

@@ -12,6 +12,22 @@ from natural_speech import GeminiNarrator, SpeechUnavailable
 
 
 class DailyDeliveryTests(unittest.TestCase):
+    def test_original_bundle_retry_checks_receipt_before_any_other_upload(self):
+        plan = self.plan
+        old_hash = plan["vertical"]["sha256"]
+        path = delivery.BUNDLE / "vertical.mp4"
+        path.write_bytes(b"different vertical")
+        plan["vertical"]["sha256"] = delivery._fingerprint(path)
+        state = {"pending": {"day": plan["day"], "artifact": "original",
+                             "destinations": ["youtube", "shorts", "instagram"],
+                             "receipts": {"shorts": {"id": "already-live", "sha256": old_hash}}}}
+        with patch.object(delivery, "YouTubeUploader") as yt, patch.object(delivery, "send_reel") as ig:
+            with self.assertRaisesRegex(ValueError, "previously attempted"):
+                delivery.deliver(plan, state, "original", "2", [])
+            yt.assert_not_called()
+            ig.assert_not_called()
+        self.assertNotIn("completed_day", state)
+
     def test_runner_missing_oauth_never_reads_local_token(self):
         with patch.dict(os.environ, {"GITHUB_ACTIONS": "true", "YOUTUBE_REFRESH_TOKEN": ""}), \
                 patch("youtube_uploader.os.path.exists", side_effect=AssertionError("local auth attempted")):

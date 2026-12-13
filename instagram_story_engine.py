@@ -27,10 +27,28 @@ from gemini_engine import _clean_json, _generate_with_retry
 
 logger = logging.getLogger(__name__)
 
+
+def _check_outline(raw, count):
+    outline = json.loads(_clean_json(raw))
+    parts = outline.get("parts") if isinstance(outline, dict) else None
+    if not isinstance(parts, list) or len(parts) != count:
+        raise ValueError("Incomplete series outline")
+    for number, part in enumerate(parts, start=1):
+        if (not isinstance(part, dict) or part.get("part_number") != number
+                or not all(isinstance(part.get(k), str) and part[k].strip()
+                           for k in ("title", "summary", "hook", "cliffhanger"))):
+            raise ValueError("Incomplete or out-of-order series part")
+    cast = outline.get("main_characters")
+    if not isinstance(cast, list) or not cast or not all(isinstance(c, str) and c.strip() for c in cast):
+        raise ValueError("Series outline lacks a usable cast")
+
+
 def _check_episode(raw, number):
     episode = json.loads(_clean_json(raw))
     if not isinstance(episode, dict) or episode.get("part_number") != number:
         raise ValueError("Story response changed the episode number")
+    if not all(isinstance(episode.get(k), str) and episode[k].strip() for k in ("part_title", "caption")):
+        raise ValueError("Story lacks a publishable title or caption")
     scenes = episode.get("scenes")
     if not isinstance(scenes, list) or not 6 <= len(scenes) <= 9:
         raise ValueError("Story requires six to nine narrated scenes")
@@ -130,7 +148,8 @@ Return ONLY valid JSON:
   ]
 }}"""
         text = _generate_with_retry(
-            self.client, self.model_name, prompt, fallback_models=self.fallback_models
+            self.client, self.model_name, prompt, fallback_models=self.fallback_models,
+            route_kind="story_outline", validate_response=lambda raw: _check_outline(raw, part_count),
         )
         data = json.loads(_clean_json(text))
         parts = data.get("parts", [])
@@ -230,6 +249,9 @@ STRICT REQUIREMENTS:
     challenges or jokes at someone's expense. The surprise can be gentle. Don't
     invent danger or imply a fictional mystery really happened. Use ordinary words;
     explain any necessary technical word through what changes on screen.
+    For the turning point, let two characters want different things for understandable
+    reasons. Give the quieter one an action, not a speech. End on what they do
+    differently once they know the truth; don't explain the moral after the image.
 12. Supply 8-12 distinct hashtag candidates in Tamil script and English. Start
     with the specific object, setting or mystery in THIS episode, then its
     actual storytelling genre. Include at least two natural Tamil search terms.
