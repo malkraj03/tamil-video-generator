@@ -1,0 +1,94 @@
+# Quality-first operation
+
+The scheduled and manually dispatched Actions delivery path is in scope. Legacy
+Cloud Run deployments are not controlled by an Actions flag. Do not deploy
+those services or link billing. No local inference server is required by CI.
+
+## Before a controlled run
+
+Keep `ENABLE_VALIDATED_PRODUCTION` unset. Use a dedicated **unbilled staging
+project**, not a second key on the production project. Block billable Actions
+overages and storage; use standard included runners. Set `STAGING_GEMINI_API_KEY`
+as an Actions secret. Never paste the key into a workflow variable or a log.
+The staging worker uses the existing state encryption secret to persist **only**
+its quota ledger and success marker; it never checkpoints its episode cursor.
+
+Set `STAGING_QUOTA_OBSERVATION` (and later `PRODUCTION_QUOTA_OBSERVATION`)
+as JSON repository variables. An operator or trusted monitoring integration
+must supply real values from the project. The following is a **deliberately
+invalid template**. Repeat the model object for each of the three models.
+`remaining` is a conservative remaining daily request count, **not peak use**.
+`max_input_tokens` bounds a single input, including multimodal media; reserve
+a conservative upper bound, not an average. Times must include a UTC offset.
+
+```json
+{
+  "environment": "staging",
+  "source": "Google AI Studio",
+  "billing": "unbilled",
+  "dedicated_project": true,
+  "no_paid_overages": true,
+  "verified_at": null,
+  "key_sha256": null,
+  "models": {
+    "gemini-3.8-flash": {"free": true, "rpm": null, "rpd": null, "tpm": null, "remaining": null, "max_input_tokens": null},
+    "gemini-3.5-flash-lite": {},
+    "gemini-3.8-flash-tts": {}
+  }
+}
+```
+
+Use the SHA-256 of the exact UTF-8 key bytes without a trailing newline.
+This binds an observation to a key; it is **not** independent billing
+verification. Check [active limits](https://aistudio.google.com/rate-limit)
+and [Google's definitions](https://ai.google.dev/gemini-api/docs/rate-limits).
+If today's usage or unbilled status is unknown, leave the observation unset.
+Refresh after each midnight Pacific; no automatic assumption of a full refill.
+Updating remaining capacity within a day conservatively also subtracts the
+worker's recorded use. Shared use outside this worker invalidates the forecast.
+
+The production planner chooses one affordable format per new delivery, giving
+precedence to the least recently approved. Reservations estimate calls, not
+confirmed provider consumption. Model columns below: creative Flash,
+structured Lite, approved expressive TTS. Budgets are **planning estimates**.
+
+| Format | Flash | Lite | TTS |
+| --- | ---: | ---: | ---: |
+| Reel | 7 | 10 | 3 |
+| Short | 9 | 12 | 3 |
+| Documentary | 10 | 18 | 10 |
+| Controlled all-format dry run | 26 | 40 | 16 |
+
+Do not start the controlled run if a project's daily maximum is below those
+estimates. A reset alone cannot fix a daily maximum below the requirement.
+Do not lower the estimates, change the voice or rotate keys to force admission.
+Multi-day staging of separately approved assets is needed in that case.
+Retryable starts and pronunciation pickups also consume reservations; failed
+requests are never refunded. A crash leaves the balance conservative until
+lease expiry. The Actions concurrency group and non-force encrypted Git push
+protect this repository's worker; this is not a cross-repository quota broker.
+
+Dispatch once on main with dry run checked, **only after verification**.
+A second admitted staging run of the same SHA is blocked. Check actual
+artifacts, listen to Tamil/English, inspect subtitle sync and the job summary.
+Only then set `ENABLE_VALIDATED_PRODUCTION=true`; Git also must contain an
+encrypted staging success marker for the current SHA. A green push check
+or an admission delay is not that marker.
+
+## Benchmark and acceptance
+
+Creative, final audiovisual and final SEO review stay on the previous Flash
+route. No alternative voice, local model or Lite creative writer has passed
+acceptance. For each format, generate original samples against identical
+briefs/evidence with the reference and candidate under a verified quota.
+`python scripts/blind_benchmark.py reference.txt candidate.txt brief.txt NEW_DIR`
+shuffles labels. Give a fluent Tamil-English judge only the brief, A/B texts
+and judge form, not the private key. Record scene-specific observations, scores
+and vetoes before unblinding. Repeat across horror, sentimental, factual and
+documentary material. A factual or continuity veto fails regardless of average.
+Audio candidates require separate blind listening and recorded-caption checks;
+text scores alone cannot qualify a voice. No benchmark auto-enables a model.
+
+Not yet validated: provider-backed quotas, all-format E2E, human voice parity,
+project billing telemetry, provider-measured tokens, future episode buffers,
+or cross-host operation outside Actions concurrency. Keep production held.

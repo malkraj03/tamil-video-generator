@@ -14,6 +14,7 @@ from zoneinfo import ZoneInfo
 
 import config
 import free_tier
+import production_budget as budget
 from automation_runner import run_instagram_pipeline
 from daily_state import save
 from discovery import discovery_copy, search_ranked_keywords
@@ -147,9 +148,13 @@ def _brand_assets(plan, needed):
         if dest not in needed or role in plan:
             continue
         issue = f"Missing {dest} production"
+        if free_tier.enabled():
+            os.environ["PRODUCTION_FORMAT"] = dest
         try:
             plan[role] = render(plan["day"]) if dest == "shorts" else render()
         except Exception as exc:
+            if free_tier.enabled():
+                budget.finish(dest, "WAITING_FOR_QUOTA" if isinstance(exc, budget.BudgetHold) else "REQUIRES_REVIEW")
             # For unclassified failures show the code location, not arbitrary provider text.
             frames = [f for f in traceback.extract_tb(exc.__traceback__) if Path(f.filename).parent == ROOT]
             where = f"{Path(frames[-1].filename).name}:{frames[-1].lineno}" if frames else "provider"
@@ -160,6 +165,8 @@ def _brand_assets(plan, needed):
             if issue not in plan["errors"]:
                 plan["errors"].append(issue)
         else:
+            if free_tier.enabled():
+                budget.finish(dest, "APPROVED")
             plan["errors"] = [e for e in plan["errors"] if e != issue]
             changed = True
     return changed
@@ -183,6 +190,8 @@ def premiere():
 
 
 def add_long(plan, resolution):
+    if free_tier.enabled():
+        os.environ["PRODUCTION_FORMAT"] = "youtube"
     release = plan.get("generation_key") or os.getenv("RECOVERED_ARTIFACT") or os.getenv("DELIVERY_ARTIFACT")
     checkpoint = None
     if release and os.getenv("DRY_RUN") != "true":
@@ -203,6 +212,8 @@ def add_long(plan, resolution):
     shutil.copyfile(manifest["thumbnail_path"], BUNDLE / "thumbnail.jpg")
     plan["long"] = pack(manifest["video_path"], "long", manifest["title"], manifest["description"],
                         keywords=manifest.get("tags", []), production=manifest.get("production"))
+    if free_tier.enabled():
+        budget.finish("youtube", "APPROVED")
     return manifest
 
 
@@ -212,20 +223,39 @@ def prepare(day, journal, resolution):
         raise RuntimeError("Restore the pending bundle before rendering another")
     BUNDLE.mkdir(exist_ok=True)
     plan = {"day": day, "errors": [], "brand_version": 2, "render_review_version": 1, "seo_version": 1}
+    formats = list(budget.COSTS)
+    if free_tier.enabled():
+        formats = os.getenv("RESERVED_FORMATS", "").split(",")
+        if not formats or not set(formats).issubset(budget.COSTS):
+            raise budget.BudgetHold("No formats admitted for generation")
+        plan["destinations"] = formats
     if os.getenv("AUTOMATION_STATE_GIT") and os.getenv("DRY_RUN") != "true":
         # Before any provider call, record enough to restart even if no MP4 is produced.
-        intent = journal.setdefault("preparing", {"day": day, "generation_key": os.environ["DELIVERY_ARTIFACT"]})
+        intent = journal.setdefault("preparing", {"day": day, "generation_key": os.environ["DELIVERY_ARTIFACT"],
+                                                  "destinations": formats})
         save(JOURNAL, journal)
         plan.update(intent)
     try:
-        add_long(plan, resolution)
+        if "youtube" in formats:
+            add_long(plan, resolution)
     except Exception as exc:
+        if free_tier.enabled():
+            budget.finish("youtube", "WAITING_FOR_QUOTA" if isinstance(exc, budget.BudgetHold) else "REQUIRES_REVIEW")
         LOG.warning("Long-form unavailable (%s)", type(exc).__name__)
         plan.pop("long", None)
         plan["errors"].append("Long-form generation failed")
 
-    _brand_assets(plan, ["shorts", "instagram"])
+    _brand_assets(plan, formats)
     if not any(plan.get(k) for k in ("long", "short", "vertical")):
+        if free_tier.enabled():
+            with budget.ledger() as state:
+                waits = [state["jobs"].get(f"{budget.worker()}:{dest}", {}).get("status") for dest in formats]
+            if waits and all(status == "WAITING_FOR_QUOTA" for status in waits):
+                if os.getenv("GITHUB_OUTPUT"):
+                    with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+                        print("waiting=true", file=out)
+                LOG.warning("WAITING_FOR_QUOTA: no release approved; retaining recovery intent")
+                return
         raise RuntimeError("; ".join(plan["errors"]))
     (BUNDLE / "plan.json").write_text(json.dumps(plan, ensure_ascii=False), encoding="utf-8")
     for issue in plan["errors"]:
@@ -468,7 +498,9 @@ def main():
         return
     channels = ([] if args.skip_youtube else ["youtube", "shorts"]) + ([] if args.skip_instagram else ["instagram"])
     if channels:
-        deliver(read(BUNDLE / "plan.json"), journal, os.environ["DELIVERY_ARTIFACT"],
+        plan = read(BUNDLE / "plan.json")
+        channels = [c for c in channels if c in plan.get("destinations", channels)]
+        deliver(plan, journal, os.environ["DELIVERY_ARTIFACT"],
                 os.environ["GITHUB_RUN_ID"], channels)
 
 

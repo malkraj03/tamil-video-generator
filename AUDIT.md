@@ -1,3 +1,18 @@
+# Quality-first zero-budget checkpoint
+
+| ID | Severity | Finding at `47cc8a1` | Change and evidence | Remaining risk |
+| --- | --- | --- | --- | --- |
+| ZB-1 | High | Creative and final review routes inherited a Lite-first default without a blinded benchmark. | Creative-only route tests; Lite reserved for structured stages. | No equivalence benchmark or certified local replacement. |
+| ZB-2 | High | Restart discarded worker counters; screenshot-based limits did not establish current capacity. | Project/key-bound observation, encrypted ledger, pre-call debits, expiring reservations, concurrent-worker and cancellation tests. | Manual verified observation; not live provider accounting. |
+| ZB-3 | High | Production schedules could publish without a verified cloud render. | Production requires opt-in plus a same-commit staging marker; staging has separate credentials, state and attempt guard. | No controlled cloud validation has passed. |
+| ZB-4 | High | A quota hold could switch voice/model. | One speech model per free delivery; data-driven RPM/TPM guards and hard holds tested. | No new perceptual listening or subtitle-sync approval. |
+
+Baseline reproduced: 98 offline tests; GitHub run 49125749043 passed the
+credential-name check only. A local regression test rendered two short fixture
+shots with FFmpeg. Separately, an archived 57.1-second 1080x1920 H.264/AAC
+master measured -15.36 LUFS / -2.50 dBTP on the stereo mix. Neither test is
+evidence of a complete newly generated production video.
+
 # Release audit: hold production sign-off
 
 Baseline: `ff7d76e` **plus the pre-existing dirty worktree**, not `main` alone.

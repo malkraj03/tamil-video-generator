@@ -63,8 +63,8 @@ INSTAGRAM_IG_USER_ID = os.getenv("INSTAGRAM_IG_USER_ID", "")
 # Primary model + fallbacks (tried in order if a model is overloaded/unavailable)
 # As of late 2026: gemini-3.8-flash is the latest; older 2.x/1.5 models are
 # deprecated or shut down, so fallbacks use current generation models.
-GEMINI_MODEL = "gemini-3.5-flash-lite" if os.getenv("FREE_TIER_ONLY") == "true" else os.getenv("GEMINI_MODEL", "gemini-3.8-flash")
-GEMINI_FALLBACK_MODELS = ["gemini-3.8-flash", "gemini-3.6-flash"] if os.getenv("FREE_TIER_ONLY") == "true" else [
+GEMINI_MODEL = "gemini-3.8-flash" if os.getenv("FREE_TIER_ONLY") == "true" else os.getenv("GEMINI_MODEL", "gemini-3.8-flash")
+GEMINI_FALLBACK_MODELS = [] if os.getenv("FREE_TIER_ONLY") == "true" else [
     "gemini-3.8-flash",
     "gemini-3.5-flash",
     "gemini-3.5-flash-lite",

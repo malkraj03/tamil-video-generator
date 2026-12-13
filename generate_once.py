@@ -387,6 +387,9 @@ def run_pipeline(skip_upload: bool = False, resolution: str = "1920x1080",
         logger.info("=" * 60)
 
     except Exception as e:
+        from production_budget import BudgetHold
+        if isinstance(e, BudgetHold):
+            raise
         logger.error(f"Pipeline failed: {e}", exc_info=True)
         result["error"] = str(e)
         result["failure_stage"] = stage

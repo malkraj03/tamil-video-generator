@@ -24,6 +24,9 @@ def notify(env):
     message["Subject"] = f"[Tamil video] {subject}: run {run}, attempt {attempt}"
     status = ("The production run completed with a provider circuit opening." if warning else
               "The production publishing run did not finish successfully.")
+    if env.get("BUDGET_NOTICE"):
+        message.replace_header("Subject", f"[Tamil video] Production delayed: run {run}")
+        status = "No generation admitted; the production release is waiting."
     message.set_content(
         f"{status}\n"
         f"Severity: {env.get('ALERT_SEVERITY') or 'ERROR'}\n"

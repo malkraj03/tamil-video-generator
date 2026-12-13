@@ -18,6 +18,7 @@ from pydub import AudioSegment
 from config import GEMINI_API_KEY
 from model_routing import RouteWindow
 from resilience import Manager, WaitingForProvider
+from production_budget import BudgetHold
 
 
 @dataclass(frozen=True)
@@ -131,7 +132,7 @@ class GeminiNarrator:
         fallback = os.getenv("GEMINI_TTS_FALLBACK_MODEL", "").strip()
         cloud = ("cloud:" + os.getenv("CLOUD_TTS_MODEL", "gemini-2.5-flash-tts")
                  if not free_tier.enabled() and os.getenv("ENABLE_CLOUD_TTS_BACKUP") == "true" else "")
-        window = RouteWindow("speech", [self.primary_model, fallback, cloud])
+        window = RouteWindow("speech", [self.primary_model] if free_tier.enabled() else [self.primary_model, fallback, cloud])
         if not window.days and self.model in window.routes:
             window.routes.remove(self.model)
             window.routes.insert(0, self.model)
@@ -152,7 +153,9 @@ class GeminiNarrator:
             return self._synthesize(text, output, section)
         try:
             Manager().run("speech", window.routes, self.primary_model, speak, prefer=window.success,
-                          health=lambda m: self.client.models.get(model=m) if not m.startswith("cloud:") else None)
+                          health=None if free_tier.enabled() else lambda m: self.client.models.get(model=m) if not m.startswith("cloud:") else None)
+        except BudgetHold:
+            raise
         except WaitingForProvider as exc:
             raise SpeechUnavailable(f"{exc}. No automatic downgrade to Edge voice.") from None
 
@@ -165,7 +168,7 @@ class GeminiNarrator:
     def _synthesize(self, text: str, output: Path, section: str):
         style = delivery_style(section, self.purpose, text)
         cached = self._cache_path(self.model, style, text)
-        free_tier.reserve(self.model)
+        free_tier.reserve(self.model, len((text + style).encode()) + 64)
         if self.model.startswith("cloud:"):
             from cloud_speech import synthesize_wav, CloudRouteUnavailable
             try:

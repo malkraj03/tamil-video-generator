@@ -40,14 +40,15 @@ from receipts. Failed media validation, missing state or an ambiguous
 publication must not be bypassed. Mail transport uncertainty must not cause a
 second email. These guardrails are independent of both fallback-day settings.
 
-**No-billing schedule:** Both dry runs and production use `FREE_TIER_ONLY=true`.
+**No-billing schedule:** Production is held pending a successful controlled
+staging run of the same commit. See [zero-budget operations](ZERO_BUDGET.md).
+Both dry runs and production use `FREE_TIER_ONLY=true`.
 Keep the Gemini key on an **unbilled Free tier project**; code cannot verify
 your billing agreement or prevent charges if you switch to a paid project.
-Text and review start with `gemini-3.5-flash-lite` (15 RPM, 500 requests in
-one worker); Flash backups are limited to 5 RPM and 20 requests each.
-The two expressive TTS models each have 3 RPM and 10 requests per worker,
-and validated cached speech does not consume an allowance. Model allowances
-are based on this project's AI Studio dashboard, not a promise by Google.
+Creative writing and final review use the original Flash model, with no
+unbenchmarked creative fallback. Lite handles structured work. Speech stays
+on the approved primary model and voice; cache hits do not consume requests.
+Limits and remaining capacity require a current project-specific observation.
 Google's project-wide daily limits still apply across workers and dry runs.
 Use one project; don't rotate keys to circumvent quotas.
 

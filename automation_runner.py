@@ -104,6 +104,9 @@ def run_instagram_pipeline(skip_upload: bool = False) -> dict:
         result["success"] = True
         return result
     except Exception as e:
+        from production_budget import BudgetHold
+        if isinstance(e, BudgetHold):
+            raise
         result["failure_stage"] = stage
         logger.error(f"Instagram pipeline failed: {e}", exc_info=True)
         result["error"] = str(e)

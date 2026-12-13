@@ -214,6 +214,10 @@ class Manager:
                     if isinstance(exc, MemoryError) or isinstance(exc, OSError) and exc.errno in (12, 13, 28, 30):
                         raise  # local resource exhaustion, not a provider outage
                     failure = classify(exc, self.clock())
+                    if failure[0] in ("rate_limit", "quota", "billing") and os.getenv("COST_MODE") == "ZERO_BUDGET":
+                        from production_budget import BudgetHold
+                        self.finish(key, ticket, failure)
+                        raise BudgetHold(f"WAITING_FOR_QUOTA: {stage}/{route} {failure[0]}") from None
                     last = failure
                     failures.append(exc)
                     retry = self.finish(key, ticket, failure)

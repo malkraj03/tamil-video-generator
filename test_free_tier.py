@@ -1,13 +1,17 @@
 import json
+import hashlib
 import os
 import tempfile
+import time
 import unittest
+from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import Mock, patch
 
 import free_tier
+import production_budget as budget
 from gemini_engine import GeminiEngine
-from resilience import ContentMiss, RejectedOutput
+from resilience import Manager, RejectedOutput
 
 
 class FreeTierTests(unittest.TestCase):
@@ -16,21 +20,90 @@ class FreeTierTests(unittest.TestCase):
                                      MODEL_FALLBACK_DAYS="0", PIPELINE_FALLBACK_DAYS="0"))
         root = self.enterContext(tempfile.TemporaryDirectory())
         self.enterContext(patch("model_routing.STATE_DIR", Path(root)))
-        self.enterContext(patch.object(free_tier, "_usage", {}))
+        self.now = time.time()
+        limits = {m: dict(free=True, rpm=3, rpd=35, remaining=35, tpm=100_000, max_input_tokens=10_000)
+                  for m in budget.COSTS["youtube"]}
+        self.obs = dict(models=limits, verified_at=datetime.fromtimestamp(self.now, timezone.utc).isoformat(),
+                        billing="unbilled", dedicated_project=True, no_paid_overages=True, environment="staging",
+                        key_sha256=hashlib.sha256(b"fixture").hexdigest(), source="Google AI Studio")
+        self.enterContext(patch.dict(os.environ, GITHUB_ACTIONS="false", GEMINI_API_KEY="fixture",
+                                     ZERO_BUDGET_SNAPSHOT=json.dumps(self.obs), DRY_RUN="true",
+                                     DELIVERY_ARTIFACT="fixture", PRODUCTION_FORMAT="youtube", QUOTA_STATE_GIT=""))
 
-    def test_tts_attempts_are_paced_and_eleventh_is_denied_without_calling_provider(self):
-        with patch("free_tier.time.monotonic", return_value=500), patch("free_tier.time.sleep") as sleeper:
+    def test_persistent_voice_budget_restart_rate_window_and_release(self):
+        budget.admit(["youtube"])
+        now = [self.now+1]
+        def advance(delay):
+            now[0] += delay
+        with patch("production_budget.time.time", side_effect=lambda: now[0]), patch("production_budget.time.sleep", side_effect=advance):
             for _ in range(10):
-                free_tier.reserve("gemini-3.8-flash-tts")
-            with self.assertRaises(ContentMiss):
-                free_tier.reserve("gemini-3.8-flash-tts")
-            self.assertEqual(sleeper.call_count, 9)
-            self.assertGreaterEqual(sleeper.call_args.args[0], 20)
-            with self.assertRaises(ContentMiss):
+                free_tier.reserve(budget.VOICE, 500)
+            self.assertGreaterEqual(now[0]-self.now, 180)
+            with self.assertRaises(budget.BudgetHold):
+                free_tier.reserve(budget.VOICE)
+            with self.assertRaises(budget.BudgetHold):
                 free_tier.reserve("cloud:gemini-2.5-flash-tts")
-            free_tier.reserve("gemini-3.8-flash-lite-tts")
+        budget.finish("youtube", "INTERRUPTED")
+        with budget.ledger() as state:
+            self.assertEqual(state["used"][budget.VOICE], 10)
+            self.assertEqual(state["jobs"]["fixture:youtube"]["reserved"], {})
+
+    def test_unknown_billing_and_partial_capacity_do_not_admit_dry_run(self):
+        with patch.dict(os.environ, ZERO_BUDGET_SNAPSHOT="{}"), self.assertRaises(budget.BudgetHold):
+            budget.admit(["youtube"])
+        self.obs["models"][budget.CREATIVE]["remaining"] = 9
+        with patch.dict(os.environ, ZERO_BUDGET_SNAPSHOT=json.dumps(self.obs)):
+            self.assertEqual(budget.admit(list(budget.COSTS), require_all=True), [])
+        with budget.ledger() as state:
+            self.assertTrue(all(not j["reserved"] for j in state["jobs"].values()))
+
+    def test_lite_cannot_replace_an_unavailable_creative_model(self):
+        for task in ("story_outline", "story_script", "text", "av_review", "seo_review"):
+            self.assertEqual(free_tier.routes(task, budget.STRUCTURED, ["local"]), [budget.CREATIVE])
+        self.assertEqual(free_tier.routes("metadata", budget.CREATIVE, []), [budget.STRUCTURED])
+
+    def test_other_worker_cannot_spend_reserved_capacity_and_cancel_returns_only_unused(self):
+        self.obs["models"][budget.VOICE]["remaining"] = 10
+        with patch.dict(os.environ, ZERO_BUDGET_SNAPSHOT=json.dumps(self.obs)):
+            self.assertEqual(budget.admit(["youtube"]), ["youtube"])
+            free_tier.reserve(budget.VOICE, 20)
+            with patch.dict(os.environ, DELIVERY_ARTIFACT="other"):
+                self.assertEqual(budget.admit(["shorts"]), [])
+                with self.assertRaises(budget.BudgetHold):
+                    free_tier.reserve(budget.VOICE, 20)
+            budget.finish("youtube", "INTERRUPTED")
+            with patch.dict(os.environ, DELIVERY_ARTIFACT="later"):
+                self.assertEqual(budget.admit(["shorts"]), ["shorts"])
+            with budget.ledger() as state:
+                self.assertEqual(state["used"], {budget.VOICE: 1})
+
+    def test_staging_single_attempt_and_production_revision_gate(self):
+        self.obs["models"][budget.STRUCTURED].update(rpd=200, remaining=200)
+        with patch.dict(os.environ, GITHUB_SHA="fixture", ZERO_BUDGET_SNAPSHOT=json.dumps(self.obs)):
+            self.assertEqual(set(budget.action_plan("new", list(budget.COSTS))), set(budget.COSTS))
+            with self.assertRaisesRegex(budget.BudgetHold, "already attempted"):
+                budget.action_plan("new", list(budget.COSTS))
+            with patch.dict(os.environ, DRY_RUN="false"), self.assertRaisesRegex(budget.BudgetHold, "Production blocked"):
+                budget.action_plan("new", list(budget.COSTS))
+
+    def test_front_door_quota_response_waits_instead_of_switching_models(self):
+        err = RuntimeError("daily quota exceeded")
+        err.code = 429
+        operation = Mock(side_effect=err)
+        with patch.dict(os.environ, COST_MODE="ZERO_BUDGET"), self.assertRaisesRegex(budget.BudgetHold, "WAITING_FOR_QUOTA"):
+            Manager().run("story_script", ["creative", "lite"], "creative", operation)
+        operation.assert_called_once_with("creative")
+
+    def test_held_creative_review_blocks_admission_and_file_upload(self):
+        manager = Manager()
+        with manager.transaction() as state:
+            manager.entry(state, "av_review/"+budget.CREATIVE)["circuit"] = "BLOCKED"
+        self.assertEqual(budget.admit(["youtube"]), [])
+        with self.assertRaises(budget.BudgetHold):
+            budget.before_upload(budget.CREATIVE)
 
     def test_reference_selection_has_no_billable_search_tool(self):
+        budget.admit(["youtube"])
         engine = GeminiEngine.__new__(GeminiEngine)
         engine.model_name = "gemini-3.5-flash-lite"
         engine.fallback_models, engine.client = [], Mock()

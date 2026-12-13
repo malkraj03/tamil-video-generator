@@ -227,9 +227,9 @@ def make_package(path, role, production, report, captions, *, engine=None, previ
             raise ValueError("Could not sample final picture")
         frames.append(types.Part.from_bytes(data=image, mime_type="image/jpeg"))
     engine = engine or GeminiEngine()
-    def ask(prompt):
+    def ask(prompt, task="seo"):
         raw = _generate_with_retry(engine.client, engine.model_name, [prompt, *frames],
-                                   fallback_models=engine.fallback_models, route_kind="seo")
+                                   fallback_models=engine.fallback_models, route_kind=task)
         return json.loads(_clean_json(raw))
     instructions = (
         "Write original Tamil-English search copy using ONLY this finished video's spoken content, observed frames "
@@ -267,7 +267,8 @@ def make_package(path, role, production, report, captions, *, engine=None, previ
                      "descriptions, mismatched visuals, unjustified geography, spoiler, unverified trends or dates, "
                      "and engagement bait even with high scores. Score each criterion 0-10; do not inflate. For IG "
                      "assess caption's opening as title. Return JSON {scores:{criterion:number}, issues:[strings]}. "
-                     "Criteria: " + ", ".join(CRITERIA) + "\nDATA:" + json.dumps([facts, draft], ensure_ascii=False))
+                     "Criteria: " + ", ".join(CRITERIA) + "\nDATA:" + json.dumps([facts, draft], ensure_ascii=False),
+                     "seo_review")
         scores, issues = result["scores"], result["issues"]
         if (not isinstance(issues, list) or set(scores) != set(CRITERIA)
                 or not all(type(x) in (float, int) and 0 <= x <= 10 for x in scores.values())):

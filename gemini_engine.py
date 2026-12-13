@@ -64,18 +64,19 @@ def _generate_with_retry(client, model_name: str, prompt: str,
     Try the preferred model first. A 429 may be a rate or quota limit; switch
     routes without waiting. Bound retries on transient server errors.
     """
-    window = RouteWindow(route_kind, [model_name, *(fallback_models or [])])
+    eligible = free_tier.routes(route_kind, model_name, fallback_models)
+    window = RouteWindow(route_kind, eligible)
     def generate(model):
         options = {"config": {"response_mime_type": "application/json", "response_schema": response_schema}} if response_schema else {}
-        free_tier.reserve(model)
+        free_tier.reserve(model, len(prompt.encode()) + 32 if isinstance(prompt, str) else None)
         text = client.models.generate_content(model=model, contents=prompt, **options).text
         if not isinstance(text, str) or not text.strip():
             raise ValueError("Empty provider output")
         if validate_response:
             validate_response(text)
         return text
-    return Manager().run(route_kind, window.routes, model_name, generate, max_attempts,
-                         base_delay, window.success, health=lambda m: client.models.get(model=m))
+    return Manager().run(route_kind, window.routes, eligible[0], generate, max_attempts,
+                         base_delay, window.success, health=None if free_tier.enabled() else lambda m: client.models.get(model=m))
 
 
 class GeminiEngine:
@@ -440,7 +441,7 @@ Return ONLY valid JSON — no markdown fences:
                     or not meta["voiceover_direction"] or not meta["description"] or not meta["tags"]):
                 raise ValueError("Incomplete documentary metadata")
         text = _generate_with_retry(self.client, self.model_name, prompt, fallback_models=self.fallback_models,
-                                    validate_response=check)
+                                    validate_response=check, route_kind="metadata")
         metadata = json.loads(_clean_json(text))
         logger.info(f"Metadata — title: {metadata.get('title', '?')}")
         return metadata
@@ -477,7 +478,7 @@ on_screen_graphic (caption, map, or explanatory annotation), music and sound_eff
                     ("visual_query", "visual_prompt", "camera", "on_screen_graphic", "music", "sound_effect")) for s in shots):
                 raise ValueError("Incomplete documentary shot list")
         text = _generate_with_retry(self.client, self.model_name, prompt, fallback_models=self.fallback_models,
-                                    validate_response=check)
+                                    validate_response=check, route_kind="shot_list")
         shots = json.loads(_clean_json(text))
         for scene, shot in zip(scenes, shots):
             scene["direction"] = shot

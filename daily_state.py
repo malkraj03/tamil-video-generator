@@ -16,10 +16,11 @@ def _cipher():
     return Fernet(base64.urlsafe_b64encode(hashlib.sha256(key.encode()).digest()))
 
 
-def checkpoint(path):
-    if not os.getenv("AUTOMATION_STATE_GIT"):
+def checkpoint(path, repo=None):
+    repo = repo or os.getenv("AUTOMATION_STATE_GIT")
+    if not repo:
         return
-    repo = Path(os.environ["AUTOMATION_STATE_GIT"])
+    repo = Path(repo)
     snapshot = repo / (path.name + ".enc")
     snapshot.write_bytes(_cipher().encrypt(path.read_bytes()))
     git = ["git", "-C", str(repo)]

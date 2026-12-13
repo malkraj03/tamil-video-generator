@@ -1,0 +1,295 @@
+"""Admission and accounting for a dedicated unbilled project on the serial Actions worker."""
+import fcntl
+import hashlib
+import json
+import os
+import sys
+import time
+from contextlib import contextmanager
+from datetime import datetime, timedelta
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+import model_routing
+from daily_state import checkpoint
+from resilience import Manager, WaitingForProvider
+
+
+PACIFIC = ZoneInfo("America/Los_Angeles")
+CREATIVE = "gemini-3.8-flash"
+STRUCTURED = "gemini-3.5-flash-lite"
+VOICE = "gemini-3.8-flash-tts"
+STRUCTURED_TASKS = {"captions", "spoken_captions", "seo", "reference_selection", "metadata", "shot_list"}
+# Planning envelopes, not provider limits. Includes one revision and review of the actual MP4.
+COSTS = {
+    "instagram": {CREATIVE: 7, STRUCTURED: 10, VOICE: 3},
+    "shorts": {CREATIVE: 9, STRUCTURED: 12, VOICE: 3},
+    "youtube": {CREATIVE: 10, STRUCTURED: 18, VOICE: 10},
+}
+PAID_SWITCHES = ("ALLOW_PAID_PROVIDERS", "ALLOW_PAID_FALLBACK", "ALLOW_BILLABLE_TTS",
+                 "ALLOW_GOOGLE_SEARCH_GROUNDING", "ALLOW_PAID_CLOUD_STORAGE",
+                 "ALLOW_PAID_CLOUD_RENDERING", "ALLOW_PAID_GPU")
+
+
+class BudgetHold(WaitingForProvider):
+    pass
+
+
+def zero_mode():
+    return os.getenv("COST_MODE") == "ZERO_BUDGET" or os.getenv("FREE_TIER_ONLY") == "true"
+
+
+def day_bounds(now):
+    stamp = datetime.fromtimestamp(now, PACIFIC)
+    next_day = (stamp + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
+    return stamp.date().isoformat(), next_day.timestamp()
+
+
+def snapshot(now):
+    """An operator observation, never a claim that a peak graph reports live balance."""
+    try:
+        d = json.loads(os.environ["ZERO_BUDGET_SNAPSHOT"])
+        key = os.environ["GEMINI_API_KEY"]
+        verified = datetime.fromisoformat(d["verified_at"])
+        assert_free = (key and d["key_sha256"] == hashlib.sha256(key.encode()).hexdigest()
+                       and d["billing"] == "unbilled" and d["dedicated_project"] is True
+                       and d["no_paid_overages"] is True and d["source"] == "Google AI Studio"
+                       and verified.tzinfo is not None and verified.timestamp() <= now
+                       and day_bounds(verified.timestamp())[0] == day_bounds(now)[0]
+                       and d["environment"] == ("staging" if os.getenv("DRY_RUN") == "true" else "production")
+                       and all(os.getenv(k, "false") == "false" for k in PAID_SWITCHES))
+        if not assert_free:
+            raise ValueError
+        for model in (CREATIVE, STRUCTURED, VOICE):
+            m = d["models"][model]
+            if (m["free"] is not True or not all(type(m[k]) is int and m[k] > 0 for k in
+                    ("rpm", "rpd", "tpm", "max_input_tokens")) or m["max_input_tokens"] > m["tpm"]
+                    or type(m["remaining"]) is not int or not 0 <= m["remaining"] <= m["rpd"]):
+                raise ValueError
+        return d
+    except (KeyError, ValueError, TypeError, OverflowError, AttributeError):
+        raise BudgetHold("WAITING_FOR_QUOTA: missing, stale or incompatible unbilled project observation") from None
+
+
+def worker():
+    return os.environ.get("DELIVERY_ARTIFACT", "local")
+
+
+def _path():
+    env = "staging" if os.getenv("DRY_RUN") == "true" else "production"
+    return model_routing.STATE_DIR / f"budget-{env}.json"
+
+
+@contextmanager
+def ledger():
+    path = _path()
+    with path.with_suffix(".lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if path.with_suffix(".unconfirmed").exists():
+            raise BudgetHold("Quota checkpoint unconfirmed; restore a confirmed ledger")
+        data = json.loads(path.read_text()) if path.exists() else {"version": 1, "jobs": {}, "minute": {}}
+        if data.get("version") != 1:
+            raise BudgetHold("Unknown budget ledger; no admission")
+        before = json.dumps(data, sort_keys=True)
+        yield data
+        if before != json.dumps(data, sort_keys=True):
+            tmp = path.with_suffix(".tmp")
+            tmp.write_text(json.dumps(data))
+            tmp.replace(path)
+            repo = os.getenv("QUOTA_STATE_GIT") or os.getenv("AUTOMATION_STATE_GIT")
+            try:
+                if os.getenv("GITHUB_ACTIONS") == "true" and zero_mode() and not repo:
+                    raise BudgetHold("No durable quota checkpoint configured")
+                if repo:
+                    checkpoint(path, repo=repo)
+            except Exception:
+                path.with_suffix(".unconfirmed").touch()
+                raise
+
+
+def admit(destinations, *, require_all=False, now=None):
+    now = time.time() if now is None else now
+    d = snapshot(now)
+    day, reset = day_bounds(now)
+    held = set()
+    manager = Manager()
+    manager.guard()
+    with manager.transaction() as controls:
+        for route, provider in controls["providers"].items():
+            if (not provider["enabled"] or provider["circuit"] == "BLOCKED" or
+                    (provider["circuit"] != "CLOSED" and
+                     (not controls["flags"]["automatic_recovery"] or provider["next_attempt"] > now))):
+                held.add(route)
+    with ledger() as state:
+        if state.get("day") != day:
+            state.update(day=day, used={}, reset=reset, minute={})
+        # Each namespace belongs to one dedicated project. Never silently reuse another balance.
+        if state.setdefault("key_sha256", d["key_sha256"]) != d["key_sha256"]:
+            raise BudgetHold("Project key changed; reconcile the quota ledger")
+        jobs = state["jobs"]
+        for j in jobs.values():
+            if j.get("reserved") and j["lease_until"] <= now:
+                j.update(reserved={}, status="WAITING_FOR_QUOTA")
+        free = {m: max(0, d["models"][m]["remaining"] - state["used"].get(m, 0)
+                       - sum(j.get("reserved", {}).get(m, 0) for j in jobs.values())) for m in COSTS["youtube"]}
+        chosen = []
+        prior = {dest: max((j.get("approved_at", 0) for j in jobs.values() if j["format"] == dest), default=0)
+                 for dest in destinations}
+        for dest in sorted(destinations, key=lambda dest: (prior[dest], list(COSTS).index(dest))):
+            essential = {f"text/{CREATIVE}", f"av_review/{CREATIVE}", f"seo_review/{CREATIVE}",
+                         f"seo/{STRUCTURED}", f"spoken_captions/{STRUCTURED}", f"speech/{VOICE}"}
+            if dest != "instagram":
+                essential.add(f"reference_selection/{STRUCTURED}")
+            if essential & held:
+                continue
+            if all(free[m] >= n for m, n in COSTS[dest].items()):
+                chosen.append(dest)
+                for m, n in COSTS[dest].items():
+                    free[m] -= n
+                if not require_all:
+                    break
+        if require_all and len(chosen) != len(destinations):
+            chosen = []
+        for dest in destinations:
+            ident = f"{worker()}:{dest}"
+            if ident in jobs:
+                raise BudgetHold("Duplicate worker admission")
+            jobs[ident] = dict(format=dest, planned_day=day, started=now, required=COSTS[dest],
+                               status="RESERVED" if dest in chosen else "WAITING_FOR_QUOTA",
+                               reserved=COSTS[dest].copy() if dest in chosen else {}, used={},
+                               lease_until=min(reset, now+4*3600), verified_at=d["verified_at"])
+        state.update(forecast=chosen, verified_at=d["verified_at"])
+    return chosen
+
+
+def charge(model, tokens=None):
+    """Debit before network I/O; failed or ambiguous calls are never refunded."""
+    ident = f"{worker()}:{os.getenv('PRODUCTION_FORMAT', '')}"
+    while True:
+        now = time.time()
+        d = snapshot(now)
+        if model not in COSTS["youtube"]:
+            raise BudgetHold("Model has no quality-approved free route")
+        m = d["models"][model]
+        estimate = m["max_input_tokens"] if tokens is None else tokens
+        if not 0 < estimate <= m["max_input_tokens"]:
+            raise BudgetHold("Input exceeds verified minute capacity")
+        with ledger() as state:
+            job = state["jobs"].get(ident, {})
+            if (state.get("key_sha256") != d["key_sha256"] or job.get("lease_until", 0) <= now
+                    or job.get("reserved", {}).get(model, 0) <= 0):
+                raise BudgetHold("WAITING_FOR_QUOTA: reservation absent, exhausted or expired")
+            recent = [[t,n] for t,n in state["minute"].get(model, []) if t > now-60]
+            if len(recent) < m["rpm"] and sum(n for _,n in recent)+estimate <= m["tpm"]:
+                job["reserved"][model] -= 1
+                job["used"][model] = job["used"].get(model, 0)+1
+                state["used"][model] = state["used"].get(model, 0)+1
+                state["minute"][model] = recent + [[now, estimate]]
+                return
+            wait = recent[0][0]+60.1-now
+        time.sleep(max(.1, wait))
+
+
+def finish(dest, status):
+    with ledger() as state:
+        job = state["jobs"].get(f"{worker()}:{dest}")
+        if job and job["status"] == "RESERVED":
+            job.update(status=status, reserved={}, finished=time.time())
+            if status == "APPROVED":
+                job["approved_at"] = job["finished"]
+
+
+def before_upload(model):
+    """Do not upload a private video just to discover that review is ineligible."""
+    if not zero_mode():
+        return
+    observation = snapshot(time.time())
+    with ledger() as state:
+        job = state["jobs"].get(f"{worker()}:{os.getenv('PRODUCTION_FORMAT', '')}", {})
+        if (state.get("key_sha256") != observation["key_sha256"] or job.get("lease_until", 0) <= time.time()
+                or job.get("reserved", {}).get(model, 0) <= 0):
+            raise BudgetHold("Final review has no active creative reservation")
+
+
+def action_plan(mode, needed):
+    dry = os.getenv("DRY_RUN") == "true"
+    with ledger() as state:
+        if not dry:
+            # Staging validation markers are separate from production receipts.
+            proof = model_routing.STATE_DIR / "staging-validation.json"
+            if not os.getenv("GITHUB_SHA") or not proof.exists() or json.loads(proof.read_text()).get("sha") != os.getenv("GITHUB_SHA"):
+                raise BudgetHold("Production blocked until this revision passes controlled staging")
+        if dry and os.getenv("GITHUB_SHA") in state.get("attempted", []):
+            raise BudgetHold("Controlled dry run already attempted for this revision")
+    if mode == "done":
+        return []
+    snapshot(time.time())
+    if not needed:
+        return []  # Already frozen and reviewed: upload requires no generation reservation.
+    selected = admit(needed, require_all=dry or mode == "resume")
+    if selected and dry:
+        with ledger() as state:
+            state.setdefault("attempted", []).append(os.environ["GITHUB_SHA"])
+    return selected
+
+
+def cli():
+    action = sys.argv[1]
+    if action == "validated":
+        if os.environ.get("DRY_RUN") != "true":
+            raise RuntimeError("Only controlled staging can record validation")
+        from daily_delivery import BUNDLE, approved_hash, read
+        plan = read(BUNDLE / "plan.json")
+        if plan["errors"] or not plan.get("render_review_version") or not plan.get("seo_version"):
+            raise RuntimeError("Incomplete staging review")
+        hashes = {r: approved_hash(plan, r) for r in ("long", "short", "vertical")}
+        path = model_routing.STATE_DIR / "staging-validation.json"
+        path.write_text(json.dumps(dict(sha=os.environ["GITHUB_SHA"], run=worker(), hashes=hashes)))
+        checkpoint(path, repo=os.environ["QUOTA_STATE_GIT"])
+        return
+    if action == "report":
+        if _path().exists():
+            state = json.loads(_path().read_text())
+            jobs = [j for k,j in state["jobs"].items() if k.startswith(worker()+":")]
+            print(json.dumps(dict(worker=worker(), reset=state.get("reset"), jobs=jobs), indent=2))
+        return
+    if action == "release":
+        for dest in COSTS:
+            finish(dest, "INTERRUPTED")
+        return
+    mode = sys.argv[2]
+    needed = list(COSTS)
+    if mode == "new" and os.getenv("DRY_RUN") != "true":
+        journal = model_routing.STATE_DIR / "delivery.json"
+        if journal.exists():
+            needed = json.loads(journal.read_text()).get("preparing", {}).get("destinations", needed)
+    if mode == "resume":
+        from daily_delivery import BUNDLE, JOURNAL, _role, read
+        plan = read(BUNDLE / "plan.json")
+        pending = read(JOURNAL)["pending"]
+        if not plan.get("render_review_version") or not plan.get("seo_version") or plan.get("brand_version") != 2:
+            raise BudgetHold("Legacy pending release requires reconciliation; retaining original receipts")
+        needed = [dest for dest in pending["destinations"] if _role(plan, dest) not in plan]
+    try:
+        selected = action_plan(mode, needed)
+        ready = mode != "done" and (bool(selected) or not needed)
+        reason = "reserved" if ready else "WAITING_FOR_QUOTA"
+    except BudgetHold as exc:
+        ready, selected, reason = False, [], str(exc)
+    notice = ""
+    if not ready and mode != "done":
+        with ledger() as state:
+            incident = [day_bounds(time.time())[0], sorted(needed), reason]
+            if incident != state.get("delay"):
+                state["delay"] = incident
+                notice = f"{reason}; formats={','.join(needed)}; recheck on next eligible run"
+    elif ready:
+        with ledger() as state:
+            state.pop("delay", None)
+    print(reason)
+    with Path(os.environ["GITHUB_OUTPUT"]).open("a") as out:
+        print(f"ready={str(ready).lower()}\nformats={','.join(selected)}\nreason={reason}\nnotice={notice}", file=out)
+
+
+if __name__ == "__main__":
+    cli()

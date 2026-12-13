@@ -9,6 +9,7 @@ from pathlib import Path
 
 from gemini_engine import GeminiEngine, _clean_json, _generate_with_retry
 from resilience import RejectedOutput
+from production_budget import CREATIVE, before_upload
 
 DIMENSIONS = ("visual_quality", "scene_consistency", "character_consistency", "voice_naturalness",
               "pronunciation", "dialogue_clarity", "music_relevance", "sound_balance", "subtitles",
@@ -109,6 +110,7 @@ def review_export(path, role, production, captions):
     if not captions.is_file():
         raise ValueError("Missing speech-derived bilingual captions; regenerate this export")
     engine = GeminiEngine()
+    before_upload(CREATIVE)
     asset = engine.client.files.upload(file=str(path))
     try:
         deadline = time.monotonic() + 600
