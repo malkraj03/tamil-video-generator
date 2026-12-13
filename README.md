@@ -124,6 +124,14 @@ motion footage, a scored mix and editor-composited captions. Search-grounded
 fact production requires a Gemini model with Google Search grounding/quota;
 missing evidence blocks that factual output, not the fictional production.
 
+**YouTube Shorts:** The release date selects one of 12 rotating knowledge
+categories. A failed editorial lead can move once to the next category.
+Shorts must have 5–8 planned shots, a 1–2 second opening beat and a measured
+35–60 second narration. `short-production.json` records the alternatives,
+selected voiceover, scene plan, evidence and rendered shot timings. Generated
+camera moves and sound cues are production directions; licensed stock footage
+is not a custom animation. See [a worked 44-second pilot](SHORTS_PILOT.md).
+
 **Instagram:** on Actions, Meta fetches the verified Reel over HTTPS. Without a
 staging bucket, the workflow stages the raw MP4 as a one-day Actions artifact,
 resolves a fresh signed download URL, and checks it serves MP4 bytes rather

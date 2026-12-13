@@ -79,9 +79,15 @@ def render_instagram_reel(episode: Dict, run_id: str, *, purpose="story") -> Opt
 
     # Preserve the twist and ending. Never truncate a story to fit the limit.
     total = sum(sa.clip_duration_s for sa in sentence_audios)
-    min_secs, max_secs = (INSTAGRAM_REEL_MIN_SECS, INSTAGRAM_REEL_MAX_SECS) if purpose == "story" else (15, 60)
+    min_secs, max_secs = (INSTAGRAM_REEL_MIN_SECS, INSTAGRAM_REEL_MAX_SECS) if purpose == "story" else (35, 60)
     if not min_secs <= total <= max_secs:
         raise ReelDurationError(total)
+    if purpose == "facts":
+        elapsed = 0.0
+        for audio in sentence_audios:
+            for idx, duration in audio.visual_shots:
+                episode["scenes"][idx].update(start_seconds=round(elapsed, 3), rendered_duration_seconds=round(duration, 3))
+                elapsed += duration
     translate_captions(sentence_audios, cache_dir=TEMP_DIR / "caption_cache")
     combined_audio = tts.combine_audio(sentence_audios, run_id)
     write_srt(sentence_audios, VIDEO_DIR / f"instagram_reel_{run_id}.en.srt")

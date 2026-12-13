@@ -95,9 +95,9 @@ def story():
                 series_id=episode["series_id"], part_number=episode["part_number"])
 
 
-def facts_short():
+def facts_short(day):
     from fact_short import produce
-    path, script = produce()
+    path, script = produce(day)
     (BUNDLE / "short-production.json").write_text(json.dumps(script, ensure_ascii=False), encoding="utf-8")
     return pack(path, "short", script["part_title"], script["caption"], keywords=script["hashtags"])
 
@@ -109,7 +109,7 @@ def _brand_assets(plan, needed):
             continue
         issue = f"Missing {dest} production"
         try:
-            plan[role] = render()
+            plan[role] = render(plan["day"]) if dest == "shorts" else render()
         except Exception as exc:
             LOG.warning("%s production unavailable (%s)", dest, type(exc).__name__)
             if issue not in plan["errors"]:

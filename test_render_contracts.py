@@ -20,6 +20,28 @@ from natural_speech import GeminiNarrator, delivery_style, select_narration_prof
 
 
 class RenderContracts(unittest.TestCase):
+    def test_short_requires_supported_recent_event_not_just_recent_article(self):
+        from datetime import date
+        from fact_short import BEATS, validate_sheet
+        today = date(2026, 12, 13)
+        topic = {"category": "Trending Topics", "evidence": [{"note": "Event 2026-12-10, published 2026-12-11."}]}
+        scenes = [dict.fromkeys(("visual_prompt", "camera", "visual_style", "visual_query",
+                                 "overlay_text", "music", "sound_effect", "transition"), "direction")
+                  for _ in BEATS]
+        for i, (sc, beat) in enumerate(zip(scenes, BEATS)):
+            sc.update(beat=beat, duration_seconds=2 if not i else 10, narration=f"எப்படி {i}?", evidence_ids=[0])
+        sheet = dict(topic="Example", why_interesting="Puzzle", hooks=["எப்படி 0?", "Why?", "Which?"],
+                     titles=["A", "B", "C"], part_title="B", thumbnail_text="A clue", caption="Example",
+                     hashtags=["Science"], scenes=scenes, event_date="2026-12-10", publication_date="2026-12-11",
+                     event_date_evidence_id=0, publication_date_evidence_id=0)
+        validate_sheet(sheet, topic, today)
+        topic["evidence"][0]["note"] += " Earlier event 2025-12-10."
+        with self.assertRaisesRegex(ValueError, "Recent date"):
+            validate_sheet({**sheet, "event_date":"2025-12-10"}, topic, today)
+        scenes[2]["evidence_ids"] = []
+        with self.assertRaisesRegex(ValueError, "Unsupported"):
+            validate_sheet(sheet, topic, today)
+
     def test_research_uses_grounding_links_not_the_generated_bibliography(self):
         from unittest.mock import Mock
         from gemini_engine import GeminiEngine
