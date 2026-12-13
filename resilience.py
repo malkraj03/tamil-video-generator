@@ -53,9 +53,11 @@ def classify(exc, now):
         except (ValueError, TypeError, OverflowError, AttributeError):
             delay = 0
     msg = str(exc).casefold()
-    if code == 402 or (code in (403, 429) and any(w in msg for w in ("billing", "insufficient credits"))):
+    if code == 402 or (code in (403, 429) and any(w in msg for w in (
+            "billing disabled", "billing is disabled", "billing_disabled", "billing_not_active",
+            "billing must be enabled", "enable billing", "insufficient credits", "payment required"))):
         kind = "billing"
-    elif code in (403, 429) and any(w in msg for w in ("daily", "monthly", "quotaexceeded", "quota exhausted")):
+    elif code in (403, 429) and any(w in msg for w in ("daily", "perday", "per_day", "monthly", "quotaexceeded", "quota exhausted")):
         kind = "quota"
     elif code == 429:
         kind = "rate_limit"

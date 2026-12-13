@@ -1,6 +1,7 @@
 """Offline regression checks for the bilingual motion-video contract."""
 
 import json
+import os
 import base64
 import subprocess
 from io import BytesIO
@@ -99,6 +100,30 @@ class RenderContracts(unittest.TestCase):
         topic = engine.research_topic({"topic":"Museum object", "sources":["invented"]})
         self.assertEqual(topic["sources"], ["https://museum.example/item"])
         self.assertEqual([n["note"] for n in topic["evidence"]], ["Material", "Dating"])
+
+    def test_research_outage_uses_retrieved_notes_only_for_evergreen_topics(self):
+        from unittest.mock import Mock
+        from gemini_engine import GeminiEngine
+        from resilience import Manager, WaitingForProvider
+        from reference_research import select_notes
+        engine = GeminiEngine.__new__(GeminiEngine)
+        engine.model_name, engine.fallback_models, engine.client = "primary", [], Mock()
+        pages = [dict(title=f"Reference {i}", url=f"https://en.wikipedia.org/?curid={i}",
+                      sentences=[f"Evidence {i}a.", f"Evidence {i}b."]) for i in (1, 2)]
+        pairs = json.dumps([[0,0],[0,1],[1,0],[1,1]])
+        engine.client.models.generate_content.return_value.text = pairs
+        with tempfile.TemporaryDirectory() as tmp, patch("model_routing.STATE_DIR", Path(tmp)), \
+                patch.dict(os.environ, AUTOMATION_STATE_GIT=""), patch("gemini_engine.fetch_pages", return_value=pages) as lookup:
+            with Manager().transaction() as state:
+                Manager.entry(state, "research/primary").update(circuit="BLOCKED", reason="billing")
+            out = engine.research_topic({"topic":"Steam engines"})
+            self.assertEqual(out["sources"], [p["url"] for p in pages])
+            self.assertEqual(out["evidence"][2]["note"], "Evidence 2a.")
+            with self.assertRaises(WaitingForProvider):
+                engine.research_topic({"topic":"Recent event", "category":"Trending Topics"})
+            lookup.assert_called_once_with("Steam engines")
+        with self.assertRaises(ValueError):
+            select_notes(pairs.replace("[0, 0]", "[-1, 0]"), pages)
 
     def test_pilot_restarts_without_advancing_and_passes_confirmed_handoff(self):
         from instagram_story_engine import InstagramStoryEngine, _check_directed_episode

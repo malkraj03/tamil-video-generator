@@ -121,6 +121,8 @@ def pack(path, role, title, description, keywords=(), production=None, **extras)
 def story():
     result = run_instagram_pipeline(skip_upload=True)
     if not result.get("success"):
+        if os.getenv("GITHUB_ACTIONS") == "true":
+            print(f"::error title=Reel not generated::Failed at {result.get('failure_stage', 'preparation')}")
         raise RuntimeError("Story could not be rendered")
     episode = read(Path(result["manifest_path"]))["episode"]
     (BUNDLE / "story-production.json").write_text(json.dumps(episode, ensure_ascii=False), encoding="utf-8")
@@ -147,6 +149,8 @@ def _brand_assets(plan, needed):
             plan[role] = render(plan["day"]) if dest == "shorts" else render()
         except Exception as exc:
             LOG.warning("%s production unavailable (%s)", dest, type(exc).__name__)
+            if os.getenv("GITHUB_ACTIONS") == "true":
+                print(f"::error title={dest} not prepared::Generation or review stopped ({type(exc).__name__})")
             if issue not in plan["errors"]:
                 plan["errors"].append(issue)
         else:

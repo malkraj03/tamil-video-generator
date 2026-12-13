@@ -101,6 +101,11 @@ class CircuitTests(unittest.TestCase):
         self.assertEqual(classify(http(429, {"Retry-After": "Thu, 01 Jan 1970 01:00:00 GMT"}), 1000),
                          ("rate_limit", 429, 2600))
         self.assertEqual(classify(http(402), 0)[0], "billing")
+        exc = http(429, {"Retry-After": "45"})
+        exc.args = ("Check your plan and billing details. Requests per minute exceeded.",)
+        self.assertEqual(classify(exc, 0), ("rate_limit", 429, 45))
+        exc.args = ("Billing is disabled for this project.",)
+        self.assertEqual(classify(exc, 0)[0], "billing")
 
     def test_disabled_fallback_and_recovery_survive_restart(self):
         with self.manager.transaction() as state:

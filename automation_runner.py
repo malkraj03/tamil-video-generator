@@ -39,6 +39,7 @@ def run_instagram_pipeline(skip_upload: bool = False) -> dict:
         "state_advanced": False,
         "error": None,
     }
+    stage = "episode preparation"
     try:
         from visual_engine import require_motion_source
         require_motion_source()
@@ -54,15 +55,18 @@ def run_instagram_pipeline(skip_upload: bool = False) -> dict:
             state["pending_episode"] = approved
             engine.save_state(state)
             return approved
+        stage = "episode editorial review"
         episode = review(episode)
         run_id = datetime.now().strftime("ig_%Y%m%d_%H%M%S")
         try:
+            stage = "narration, captions or rendering"
             reel_path = render_instagram_reel(episode, run_id)
         except ReelDurationError as exc:
             logger.info("Revising episode once using measured narration duration")
             episode = review(engine.revise_episode_duration(episode, exc.duration))
             reel_path = render_instagram_reel(episode, run_id + "_revised")
         if not reel_path:
+            result["failure_stage"] = stage
             result["error"] = "Instagram reel render failed"
             return result
 
@@ -80,6 +84,7 @@ def run_instagram_pipeline(skip_upload: bool = False) -> dict:
         media_id = None
         state_advanced = False
         if not skip_upload:
+            stage = "publication"
             uploader = InstagramUploader()
             if uploader.enabled:
                 from seo_package import local_package
@@ -99,6 +104,7 @@ def run_instagram_pipeline(skip_upload: bool = False) -> dict:
         result["success"] = True
         return result
     except Exception as e:
+        result["failure_stage"] = stage
         logger.error(f"Instagram pipeline failed: {e}", exc_info=True)
         result["error"] = str(e)
         return result

@@ -1,0 +1,45 @@
+"""Read-only evergreen reference route. Evidence text and URLs come from MediaWiki, not a model."""
+import json
+import re
+
+import requests
+
+
+def fetch_pages(query):
+    response = requests.get("https://en.wikipedia.org/w/api.php", params={
+        "action": "query", "format": "json", "generator": "search", "gsrsearch": query,
+        "gsrnamespace": 0, "gsrlimit": 6, "prop": "extracts|pageprops", "exintro": 1,
+        "explaintext": 1, "exlimit": 6, "ppprop": "disambiguation",
+    }, headers={"User-Agent": "TamilVideoGenerator/1.0 (https://github.com/malkraj03/tamil-video-generator)"}, timeout=12)
+    response.raise_for_status()
+    pages = []
+    for page in response.json().get("query", {}).get("pages", {}).values():
+        if page.get("ns") != 0 or type(page.get("pageid")) is not int or "disambiguation" in page.get("pageprops", {}):
+            continue
+        sentences = [s.strip() for s in re.split(r"(?<=[.!?])\s+", page.get("extract", ""))
+                     if 40 <= len(s.strip()) <= 900 and s.strip()[-1:] in ".!?"][:8]
+        if sentences:
+            pages.append(dict(title=page["title"], url=f"https://en.wikipedia.org/?curid={page['pageid']}", sentences=sentences))
+    return pages
+
+
+def select_notes(raw, pages):
+    pairs = json.loads(raw)
+    if not isinstance(pairs, list) or not 4 <= len(pairs) <= 8:
+        raise ValueError("Not enough retrieved evidence for an evergreen script")
+    notes, urls = [], []
+    for pair in pairs:
+        if not isinstance(pair, list) or len(pair) != 2 or not all(type(i) is int and i >= 0 for i in pair):
+            raise ValueError("Invalid evidence coordinates")
+        p, s = pair
+        if p >= len(pages) or s >= len(pages[p]["sentences"]):
+            raise ValueError("Evidence does not exist in retrieved source")
+        page = pages[p]
+        text = page["sentences"][s]
+        if text in [n["note"] for n in notes]:
+            raise ValueError("Repeated evidence")
+        notes.append({"note": text, "sources": [page["url"]]})
+        urls.append(page["url"])
+    if len(set(urls)) < 2:
+        raise ValueError("Insufficient reference coverage")
+    return {"evidence": notes, "sources": list(dict.fromkeys(urls)), "research_method": "encyclopedia extracts"}
