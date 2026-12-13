@@ -13,6 +13,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import config
+import free_tier
 from automation_runner import run_instagram_pipeline
 from daily_state import save
 from discovery import discovery_copy, search_ranked_keywords
@@ -312,8 +313,9 @@ def send_reel(path, caption, remember, cover_offset_ms=None):
     if not client.enabled:
         raise ValueError("Instagram credentials missing")
     url = os.getenv("IG_ARTIFACT_VIDEO_URL") or None
-    window = RouteWindow("staging", ["bucket", "artifact"]) if os.getenv("REEL_STAGING_BUCKET") and url else None
-    if os.getenv("REEL_STAGING_BUCKET") and (not window or window.routes[0] == "bucket"):
+    bucket_name = None if free_tier.enabled() else os.getenv("REEL_STAGING_BUCKET")
+    window = RouteWindow("staging", ["bucket", "artifact"]) if bucket_name and url else None
+    if bucket_name and (not window or window.routes[0] == "bucket"):
         endpoint = os.getenv("REEL_STAGING_ENDPOINT") or None
         try:
             if endpoint and not endpoint.startswith("https://"):

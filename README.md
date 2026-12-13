@@ -40,21 +40,25 @@ from receipts. Failed media validation, missing state or an ambiguous
 publication must not be bypassed. Mail transport uncertainty must not cause a
 second email. These guardrails are independent of both fallback-day settings.
 
-**Optional second speech backup (billable):** The default companion model and
-the primary both use the Gemini API. To add a distinct quota path, enable the
-Cloud Text-to-Speech API and billing on a Google Cloud project with access to
-[Gemini-TTS](https://docs.cloud.google.com/text-to-speech/docs/gemini-tts).
-Configure [GitHub OIDC federation](https://github.com/google-github-actions/auth#workload-identity-federation-through-a-service-account)
-restricted to this repository and its main branch, with a service account
-authorized for Gemini-TTS synthesis and quota-project usage. Set Actions
-**variables** `CLOUD_TTS_PROJECT`, `CLOUD_TTS_WIF_PROVIDER` (full provider
-resource name), `CLOUD_TTS_SERVICE_ACCOUNT` (email), and
-`ENABLE_CLOUD_TTS_BACKUP=true`. `CLOUD_TTS_MODEL` defaults to
-`gemini-2.5-flash-tts`. This route uses `ta-IN` and the original speaker name,
-including on partially narrated releases. It is **off by default**; the flag
-also permits its use during manual render dry runs. No laptop, service-account
-key file, or second Gemini API key is required. If all routes are unavailable,
-leave the release pending; never substitute silence or report it published.
+**No-billing schedule:** Both dry runs and production use `FREE_TIER_ONLY=true`.
+Keep the Gemini key on an **unbilled Free tier project**; code cannot verify
+your billing agreement or prevent charges if you switch to a paid project.
+Text and review start with `gemini-3.5-flash-lite` (15 RPM, 500 requests in
+one worker); Flash backups are limited to 5 RPM and 20 requests each.
+The two expressive TTS models each have 3 RPM and 10 requests per worker,
+and validated cached speech does not consume an allowance. Model allowances
+are based on this project's AI Studio dashboard, not a promise by Google.
+Google's project-wide daily limits still apply across workers and dry runs.
+Use one project; don't rotate keys to circumvent quotas.
+
+The scheduled workflow does not authenticate to Cloud TTS, use an S3 bucket,
+or call Gemini's Search grounding tool. Evergreen claims require retrieved
+evidence; a time-sensitive lead without current verification is skipped in
+favour of a different subject. No voice or release quality gate is disabled.
+Free capacity may not support all three formats every day. Keep GitHub Actions
+and artifact storage within your included allowance and **block paid overages**
+in the account's billing settings. Use Gmail or an unbilled plan for alerts.
+This policy does not apply to separately deployed legacy Cloud Run services.
 
 At **03:15 IST** a second schedule checks for an interrupted release. It does
 not start a new episode when no work is outstanding. A generation checkpoint
@@ -80,7 +84,9 @@ This monitors runs that start; it cannot alert from an Actions-wide outage.
 If Gmail disconnects during authentication on both ports, you can avoid SMTP.
 In Resend authorize a sender and create a sending-only API key. Add the key
 as the repository **secret** `ALERT_RESEND_API_KEY` and the authorized sender
-address as the Actions **variable** `ALERT_RESEND_FROM`. Keep
+address as the Actions **variable** `ALERT_RESEND_FROM`. On the free-only
+schedule, set `RESEND_FREE_PLAN_CONFIRMED=true` only after confirming the
+Resend account is on a free plan. Otherwise Gmail is used. Keep
 `ALERT_GMAIL_ADDRESS` as the recipient. When the API key is present, the job
 uses HTTPS instead of Gmail login and never falls back to a second send. This
 route does not require a Gmail App Password.
@@ -200,7 +206,7 @@ staging bucket, the workflow stages the raw MP4 as a one-day Actions artifact,
 resolves a fresh signed download URL, and checks it serves MP4 bytes rather
 than a ZIP before delivery. The GitHub token is not sent to Meta. If staging
 fails, the Reel stays pending instead of repeating a rejected binary upload.
-For an alternative private hosting backend, set `REEL_STAGING_BUCKET`,
+For a separate deployment outside free-only mode, set `REEL_STAGING_BUCKET`,
 optionally `REEL_STAGING_ENDPOINT` (HTTPS), and `REEL_STAGING_REGION` as
 Actions variables; set `REEL_STAGING_ACCESS_KEY` and `REEL_STAGING_SECRET_KEY`
 as secrets. Use a private S3-compatible bucket with read/write access to

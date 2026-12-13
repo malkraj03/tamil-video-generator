@@ -53,16 +53,16 @@ jobs:
     permissions:
       contents: write # Encrypted recoverable journal on automation-state
       actions: read
-      id-token: write # Optional Cloud TTS authentication; no static service-account key.
     env:
       DRY_RUN: ${{ inputs.dry_run || false }}
       RECOVERY_ONLY: ${{ github.event_name == 'schedule' && github.event.schedule == '45 21 * * *' }}
       DELIVERY_ARTIFACT: delivery-${{ github.run_id }}-${{ github.run_attempt }}
       TTS_PROVIDER: gemini
+      FREE_TIER_ONLY: 'true'
       MODEL_FALLBACK_DAYS: ${{ vars.MODEL_FALLBACK_DAYS || '2' }}
       PIPELINE_FALLBACK_DAYS: ${{ vars.PIPELINE_FALLBACK_DAYS || '2' }}
-      GEMINI_TTS_MODEL: ${{ vars.GEMINI_TTS_MODEL || 'gemini-3.8-flash-tts' }}
-      GEMINI_TTS_FALLBACK_MODEL: ${{ vars.GEMINI_TTS_FALLBACK_MODEL || 'gemini-3.8-flash-lite-tts' }}
+      GEMINI_TTS_MODEL: gemini-3.8-flash-tts
+      GEMINI_TTS_FALLBACK_MODEL: gemini-3.8-flash-lite-tts
       GEMINI_TTS_VOICE: ${{ vars.GEMINI_TTS_VOICE || 'auto' }}
       INSTAGRAM_GEMINI_TTS_VOICE: ${{ vars.INSTAGRAM_GEMINI_TTS_VOICE || 'auto' }}
       CHANNEL_NAME: ${{ vars.CHANNEL_NAME || 'Tamil Facts & History' }}
@@ -93,9 +93,10 @@ jobs:
 
       - name: Offline release checks
         env:
+          FREE_TIER_ONLY: 'false' # Test both policies with mocked providers.
           MODEL_FALLBACK_DAYS: '0'
           PIPELINE_FALLBACK_DAYS: '0'
-        run: python -m unittest test_seo test_audit test_resilience test_render_contracts test_daily_delivery -q
+        run: python -m unittest test_free_tier test_seo test_audit test_resilience test_render_contracts test_daily_delivery -q
 
       - name: Look for the previous scheduler's series cursor (migration only)
         uses: actions/cache/restore@v4
@@ -177,26 +178,12 @@ jobs:
             used_topics.json
           key: generation-v2-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: generation-v2-
-      - name: Authorize optional Cloud speech route
-        id: cloud_speech
-        if: steps.plan.outputs.mode != 'done' && vars.ENABLE_CLOUD_TTS_BACKUP == 'true'
-        continue-on-error: true
-        uses: google-github-actions/auth@v3
-        with:
-          workload_identity_provider: ${{ vars.CLOUD_TTS_WIF_PROVIDER }}
-          service_account: ${{ vars.CLOUD_TTS_SERVICE_ACCOUNT }}
-          project_id: ${{ vars.CLOUD_TTS_PROJECT }}
-          export_environment_variables: false
       - name: Generate and validate narrated releases
         id: prepare
         if: steps.plan.outputs.mode == 'new'
         env:
           YOUTUBE_DATA_API_KEY: ${{ secrets.YOUTUBE_DATA_API_KEY }}
           DISABLE_3D_PREMIERE: ${{ steps.animation.outcome != 'success' }}
-          ENABLE_CLOUD_TTS_BACKUP: ${{ steps.cloud_speech.outcome == 'success' }}
-          CLOUD_TTS_PROJECT: ${{ vars.CLOUD_TTS_PROJECT }}
-          CLOUD_TTS_MODEL: ${{ vars.CLOUD_TTS_MODEL || 'gemini-2.5-flash-tts' }}
-          GOOGLE_APPLICATION_CREDENTIALS: ${{ steps.cloud_speech.outputs.credentials_file_path }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           PEXELS_API_KEY: ${{ secrets.PEXELS_API_KEY }}
           PIXABAY_API_KEY: ${{ secrets.PIXABAY_API_KEY }}
@@ -208,10 +195,6 @@ jobs:
         if: steps.plan.outputs.mode == 'resume'
         env:
           YOUTUBE_DATA_API_KEY: ${{ secrets.YOUTUBE_DATA_API_KEY }}
-          ENABLE_CLOUD_TTS_BACKUP: ${{ steps.cloud_speech.outcome == 'success' }}
-          CLOUD_TTS_PROJECT: ${{ vars.CLOUD_TTS_PROJECT }}
-          CLOUD_TTS_MODEL: ${{ vars.CLOUD_TTS_MODEL || 'gemini-2.5-flash-tts' }}
-          GOOGLE_APPLICATION_CREDENTIALS: ${{ steps.cloud_speech.outputs.credentials_file_path }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           PEXELS_API_KEY: ${{ secrets.PEXELS_API_KEY }}
           PIXABAY_API_KEY: ${{ secrets.PIXABAY_API_KEY }}
@@ -298,11 +281,6 @@ jobs:
           INSTAGRAM_IG_USER_ID: ${{ secrets.INSTAGRAM_IG_USER_ID }}
           INSTAGRAM_ACCESS_TOKEN: ${{ secrets.INSTAGRAM_ACCESS_TOKEN }}
           STATE_ENCRYPTION_KEY: ${{ secrets.STATE_ENCRYPTION_KEY }}
-          REEL_STAGING_BUCKET: ${{ vars.REEL_STAGING_BUCKET }}
-          REEL_STAGING_ENDPOINT: ${{ vars.REEL_STAGING_ENDPOINT }}
-          AWS_DEFAULT_REGION: ${{ vars.REEL_STAGING_REGION || 'us-east-1' }}
-          AWS_ACCESS_KEY_ID: ${{ secrets.REEL_STAGING_ACCESS_KEY }}
-          AWS_SECRET_ACCESS_KEY: ${{ secrets.REEL_STAGING_SECRET_KEY }}
         run: python daily_delivery.py publish
       - name: Collect redacted checkpoint context for the alert
         id: diagnose
@@ -328,7 +306,7 @@ jobs:
         env:
           ALERT_GMAIL_ADDRESS: ${{ secrets.ALERT_GMAIL_ADDRESS }}
           ALERT_GMAIL_APP_PASSWORD: ${{ secrets.ALERT_GMAIL_APP_PASSWORD }}
-          ALERT_RESEND_API_KEY: ${{ secrets.ALERT_RESEND_API_KEY }}
+          ALERT_RESEND_API_KEY: ${{ vars.RESEND_FREE_PLAN_CONFIRMED == 'true' && secrets.ALERT_RESEND_API_KEY || '' }}
           ALERT_RESEND_FROM: ${{ vars.ALERT_RESEND_FROM }}
           FAILED_STAGE: ${{ needs.deliver.result == 'success' && 'Provider fallback or recovery' || needs.deliver.outputs.failed_stage }}
           ALERT_SEVERITY: ${{ needs.deliver.result == 'success' && 'WARNING' || (needs.deliver.outputs.diagnostic == '' && 'CRITICAL' || 'ERROR') }}

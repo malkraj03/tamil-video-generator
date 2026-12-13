@@ -12,6 +12,7 @@ from io import BytesIO
 from pathlib import Path
 
 from google import genai
+import free_tier
 from pydub import AudioSegment
 
 from config import GEMINI_API_KEY
@@ -129,7 +130,7 @@ class GeminiNarrator:
     def synthesize(self, text: str, output: Path, section: str):
         fallback = os.getenv("GEMINI_TTS_FALLBACK_MODEL", "").strip()
         cloud = ("cloud:" + os.getenv("CLOUD_TTS_MODEL", "gemini-2.5-flash-tts")
-                 if os.getenv("ENABLE_CLOUD_TTS_BACKUP") == "true" else "")
+                 if not free_tier.enabled() and os.getenv("ENABLE_CLOUD_TTS_BACKUP") == "true" else "")
         window = RouteWindow("speech", [self.primary_model, fallback, cloud])
         if not window.days and self.model in window.routes:
             window.routes.remove(self.model)
@@ -164,6 +165,7 @@ class GeminiNarrator:
     def _synthesize(self, text: str, output: Path, section: str):
         style = delivery_style(section, self.purpose, text)
         cached = self._cache_path(self.model, style, text)
+        free_tier.reserve(self.model)
         if self.model.startswith("cloud:"):
             from cloud_speech import synthesize_wav, CloudRouteUnavailable
             try:
@@ -176,7 +178,7 @@ class GeminiNarrator:
             temporary.replace(cached)
             output.write_bytes(raw)
             return
-        remaining = 12.0 - (time.monotonic() - GeminiNarrator._last_request_started)
+        remaining = 0 if free_tier.enabled() else 12.0 - (time.monotonic() - GeminiNarrator._last_request_started)
         if remaining > 0:
             time.sleep(remaining)
         GeminiNarrator._last_request_started = time.monotonic()

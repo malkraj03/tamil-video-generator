@@ -12,6 +12,7 @@ from datetime import datetime
 from typing import Dict, List
 
 from google import genai
+import free_tier
 from model_routing import RouteWindow
 from reference_research import check_selection, fetch_pages, numbered_pages, select_notes
 from resilience import Manager, RejectedOutput
@@ -66,6 +67,7 @@ def _generate_with_retry(client, model_name: str, prompt: str,
     window = RouteWindow(route_kind, [model_name, *(fallback_models or [])])
     def generate(model):
         options = {"config": {"response_mime_type": "application/json", "response_schema": response_schema}} if response_schema else {}
+        free_tier.reserve(model)
         text = client.models.generate_content(model=model, contents=prompt, **options).text
         if not isinstance(text, str) or not text.strip():
             raise ValueError("Empty provider output")
@@ -207,7 +209,7 @@ Return ONLY valid JSON — no markdown fences, no extra text:
             if len(notes) < 2:
                 raise ValueError("No grounded research packet")
             return {**topic, "evidence": notes, "sources": list(dict.fromkeys(urls))}
-        routes = list(dict.fromkeys([self.model_name, *self.fallback_models]))
+        routes = [] if free_tier.enabled() else list(dict.fromkeys([self.model_name, *self.fallback_models]))
         if not as_of and topic.get("category") != "Trending Topics":
             routes.append("wikipedia-evergreen")
         def route(name):
@@ -234,8 +236,10 @@ Return ONLY valid JSON — no markdown fences, no extra text:
                                        response_schema={"type":"ARRAY", "items":{"type":"ARRAY", "items":{"type":"INTEGER"}}},
                                        validate_response=lambda text: check_selection(_clean_json(text), pages))
             return {**topic, **select_notes(_clean_json(raw), pages)}
+        if not routes:
+            raise RejectedOutput("Current-event verification unavailable in free-only mode; select an evergreen lead")
         return Manager().run("research", routes,
-                             self.model_name, route, health=lambda m: self.client.models.get(model=m)
+                             routes[0], route, health=lambda m: self.client.models.get(model=m)
                              if m != "wikipedia-evergreen" else None)
 
     def generate_script(self, topic_data: Dict) -> str:
