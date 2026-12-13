@@ -51,8 +51,11 @@ def translate_captions(audios, engine=None, cache_dir=None):
             except (ValueError, OSError):
                 logging.getLogger(__name__).warning("Ignoring invalid translation cache")
         if texts is None:
+            def validate_response(raw):
+                _checked_texts(json.loads(_clean_json(raw)), source)
             output = json.loads(_clean_json(_generate_with_retry(
-                engine.client, engine.model_name, prompt, fallback_models=engine.fallback_models)))
+                engine.client, engine.model_name, prompt, fallback_models=engine.fallback_models,
+                route_kind="captions", validate_response=validate_response)))
             texts = _checked_texts(output, source)
             if cache_path is not None:
                 try:

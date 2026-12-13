@@ -59,6 +59,7 @@ jobs:
       DELIVERY_ARTIFACT: delivery-${{ github.run_id }}-${{ github.run_attempt }}
       TTS_PROVIDER: gemini
       MODEL_FALLBACK_DAYS: ${{ vars.MODEL_FALLBACK_DAYS || '2' }}
+      PIPELINE_FALLBACK_DAYS: ${{ vars.PIPELINE_FALLBACK_DAYS || '2' }}
       GEMINI_TTS_MODEL: ${{ vars.GEMINI_TTS_MODEL || 'gemini-3.8-flash-tts' }}
       GEMINI_TTS_FALLBACK_MODEL: ${{ vars.GEMINI_TTS_FALLBACK_MODEL || 'gemini-3.8-flash-lite-tts' }}
       GEMINI_TTS_VOICE: ${{ vars.GEMINI_TTS_VOICE || 'auto' }}
@@ -90,6 +91,7 @@ jobs:
       - name: Offline release checks
         env:
           MODEL_FALLBACK_DAYS: '0'
+          PIPELINE_FALLBACK_DAYS: '0'
         run: python -m unittest test_render_contracts test_daily_delivery -q
 
       - name: Look for the previous scheduler's series cursor (migration only)

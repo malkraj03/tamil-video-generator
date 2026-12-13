@@ -18,6 +18,7 @@ from discovery import discovery_copy, search_ranked_keywords
 from generate_once import run_pipeline
 from instagram_story_engine import InstagramStoryEngine
 from instagram_uploader import InstagramUploader
+from model_routing import RouteWindow
 from publish_prepared import _check_vertical, _fingerprint, _publish_once
 from youtube_uploader import YouTubeUploader
 from thumbnail_engine import attach_cover, video_covers
@@ -59,17 +60,19 @@ def pack(path, role, title, description, keywords=(), **extras):
         headline = "இது யார் குரல்?" if extras.get("premiere") else title.split("|")[0].strip()
         cover = BUNDLE / "vertical-cover.jpg"
         candidate = BUNDLE / "vertical-poster.mp4"
+        window = RouteWindow("cover", ["designed", "motion_frame"])
         try:
-            video_covers(path, headline, cover, label, 13 if extras.get("premiere") else 2)
-            offset = attach_cover(path, cover, candidate)
-            # Re-check the finished export before replacing the already validated master.
-            validate(candidate, True, captions=BUNDLE / "vertical.en.srt")
-            candidate.replace(BUNDLE / "vertical.mp4")
-            extras["cover_offset_ms"] = offset
+            extras["cover_offset_ms"] = 2000
+            if window.routes[0] == "designed":
+                video_covers(path, headline, cover, label, 13 if extras.get("premiere") else 2)
+                offset = attach_cover(path, cover, candidate)
+                validate(candidate, True, captions=BUNDLE / "vertical.en.srt")
+                candidate.replace(BUNDLE / "vertical.mp4")
+                extras["cover_offset_ms"] = offset
         except Exception as exc:
             LOG.warning("Cover unavailable (%s); keeping validated master and choosing a real frame",
                         type(exc).__name__)
-            extras["cover_offset_ms"] = 2000
+            window.success("motion_frame")
         finally:
             candidate.unlink(missing_ok=True)
     copy = discovery_copy(description, search_ranked_keywords(keywords),
@@ -154,17 +157,20 @@ def add_vertical(plan, journal, manifest):
         return pack(manifest["short_path"], "vertical", manifest["title"], manifest["description"],
                     keywords=manifest.get("tags", []))
 
-    choices = [story]
+    choices = {"story": story}
     if manifest.get("short_path"):
-        choices.insert(0 if journal.get("last_vertical") == "story" else 1, facts)
+        choices = {"facts": facts, **choices} if journal.get("last_vertical") == "story" else {**choices, "facts": facts}
     if not journal.get("premiere_sent") and os.getenv("DISABLE_3D_PREMIERE") != "true":
-        choices.insert(0, premiere)
-    for render in choices:
+        choices = {"premiere": premiere, **choices}
+    window = RouteWindow("vertical", choices)
+    for name in window.routes:
         try:
-            plan["vertical"] = render()
-            return True
+            plan["vertical"] = choices[name]()
         except Exception as exc:
-            LOG.warning("%s unavailable (%s); trying next narrated format", render.__name__, type(exc).__name__)
+            LOG.warning("%s unavailable (%s); trying next narrated format", name, type(exc).__name__)
+            continue
+        window.success(name)
+        return True
     if "No vertical format passed validation" not in plan["errors"]:
         plan["errors"].append("No vertical format passed validation")
     return False
@@ -216,7 +222,8 @@ def send_reel(path, caption, remember, cover_offset_ms=None):
     if not client.enabled:
         raise ValueError("Instagram credentials missing")
     url = os.getenv("IG_ARTIFACT_VIDEO_URL") or None
-    if os.getenv("REEL_STAGING_BUCKET"):
+    window = RouteWindow("staging", ["bucket", "artifact"]) if os.getenv("REEL_STAGING_BUCKET") and url else None
+    if os.getenv("REEL_STAGING_BUCKET") and (not window or window.routes[0] == "bucket"):
         endpoint = os.getenv("REEL_STAGING_ENDPOINT") or None
         try:
             if endpoint and not endpoint.startswith("https://"):
@@ -230,6 +237,8 @@ def send_reel(path, caption, remember, cover_offset_ms=None):
         except Exception as exc:
             # No Meta container exists yet, so switching transport cannot double-post.
             LOG.warning("Private Reel staging failed (%s)", type(exc).__name__)
+            if window:
+                window.success("artifact")
     if url is None and os.getenv("GITHUB_ACTIONS") == "true":
         LOG.error("Instagram not attempted: no hosted Reel URL; inspect staging steps or bucket configuration")
         raise RuntimeError("Reel HTTPS staging unavailable; retaining artifact, no binary upload attempted")

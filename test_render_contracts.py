@@ -20,6 +20,68 @@ from natural_speech import GeminiNarrator, delivery_style, select_narration_prof
 
 
 class RenderContracts(unittest.TestCase):
+    def test_quiet_mix_preserves_stereo_voice_and_music_tail_after_ducking_failure(self):
+        import video_engine
+        run = subprocess.run
+        def fail_ducking(args, **kwargs):
+            if any("sidechaincompress" in arg for arg in args):
+                raise subprocess.CalledProcessError(1, args)
+            return run(args, **kwargs)
+        with tempfile.TemporaryDirectory() as directory, patch("video_engine.TEMP_DIR", Path(directory)), \
+                patch("model_routing.STATE_DIR", Path(directory)), \
+                patch.dict("os.environ", {"PIPELINE_FALLBACK_DAYS": "2", "AUTOMATION_STATE_GIT": ""}):
+            voice = Path(directory) / "voice.wav"
+            Sine(220).to_audio_segment(duration=1000).export(voice, format="wav").close()
+            with patch("video_engine.subprocess.run", side_effect=fail_ducking):
+                mix = video_engine.dialogue_mix(voice, 2, "cinematic", "quality")
+            audio = AudioSegment.from_file(mix)
+            self.assertEqual((audio.channels, audio.frame_rate), (2, 48000))
+            self.assertGreater(audio[1400:1550].rms, 0)
+            self.assertGreater(audio[250:500].dBFS - audio[1400:1550].dBFS, 18)
+
+    def test_story_rejects_repeated_scene_or_wrong_episode(self):
+        from instagram_story_engine import _check_episode
+        scenes = [{"narration": f"இது கதை {i}", "visual_query": "ringing bell", "overlay_text": "Bell"}
+                  for i in range(6)]
+        episode = {"part_number": 2, "scenes": scenes}
+        _check_episode(json.dumps(episode), 2)
+        with self.assertRaisesRegex(ValueError, "number"):
+            _check_episode(json.dumps(episode), 1)
+        scenes[-1] = scenes[0]
+        with self.assertRaisesRegex(ValueError, "repeats"):
+            _check_episode(json.dumps(episode), 2)
+
+    def test_footage_outage_promotes_backup_but_empty_search_does_not(self):
+        from unittest.mock import Mock
+        import visual_engine as visuals
+        with tempfile.TemporaryDirectory() as directory, patch.dict("os.environ", {
+                "PIPELINE_FALLBACK_DAYS": "2", "AUTOMATION_STATE_GIT": ""}), \
+                patch("model_routing.STATE_DIR", Path(directory)), \
+                patch.object(visuals, "STOCK_VIDEO_DIR", Path(directory)), \
+                patch.object(visuals, "PEXELS_API_KEY", "test"), patch.object(visuals, "PIXABAY_API_KEY", "test"):
+            clip = Path(directory) / "source.mp4"
+            clip.write_bytes(b"fixture")
+            primary = Mock(side_effect=[None, visuals.FootageUnavailable()])
+            with patch.object(visuals, "_fetch_pexels_video", primary), \
+                    patch.object(visuals, "_fetch_pixabay_video", return_value=str(clip)):
+                for i in range(3):
+                    self.assertTrue(visuals.fetch_scene_videos([f"query {i}"])[0].is_file())
+                    self.assertEqual((Path(directory) / "footage_route.json").exists(), i > 0)
+            self.assertEqual(primary.call_count, 2)
+
+    def test_caption_route_remembers_only_valid_translation(self):
+        from unittest.mock import Mock
+        client = Mock()
+        client.models.generate_content.side_effect = [SimpleNamespace(text='[]'),
+            SimpleNamespace(text='[{"id":0,"text":"A bell."}]'), SimpleNamespace(text='[{"id":0,"text":"A key."}]')]
+        with tempfile.TemporaryDirectory() as directory, patch("model_routing.STATE_DIR", Path(directory)), \
+                patch.dict("os.environ", {"PIPELINE_FALLBACK_DAYS": "1", "AUTOMATION_STATE_GIT": ""}):
+            for sentence in ("Bell", "Key"):
+                audios = [SentenceAudio(sentence, Path("unused"), 2, 0, "Hook")]
+                translate_captions(audios, SimpleNamespace(client=client, model_name="primary", fallback_models=["backup"]))
+            self.assertEqual([c.kwargs["model"] for c in client.models.generate_content.call_args_list],
+                             ["primary", "backup", "backup"])
+
     def test_fallback_window_survives_restart_without_sliding_or_crossing_routes(self):
         from model_routing import RouteWindow
         models = ["primary", "companion", "cloud:backup"]

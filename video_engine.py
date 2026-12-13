@@ -25,6 +25,7 @@ from moviepy.video.fx import all as vfx
 from PIL import Image, ImageDraw, ImageEnhance, ImageFont
 
 from caption_engine import caption_pages
+from model_routing import RouteWindow
 from config import (
     AUDIO_DIR, FONT_PATHS, TEMP_DIR, VIDEO_DIR,
     CHANNEL_NAME, CHANNEL_HANDLE, LONG_OUTRO_SECONDS, DELIVERY_VIDEO_PARAMS,
@@ -127,24 +128,32 @@ def _generate_ambient_music(duration_s: float, out_path: Path, mood: str = "cine
 # ── color themes ─────────────────────────────────────────────
 
 def dialogue_mix(narration, duration, mood, run_id):
-    """Return a dialogue-led stereo mix, or the original voice if scoring fails."""
+    """Mix the same recorded voice and mood score on either route."""
+    window = RouteWindow("score", ["ducked_music", "quiet_music"])
     bed = TEMP_DIR / f"{run_id}_bed.mp3"
     mix = TEMP_DIR / f"{run_id}_dialogue.m4a"
     try:
         _generate_ambient_music(duration, bed, mood=mood)
-        subprocess.run([
-            "ffmpeg", "-nostdin", "-y", "-v", "error", "-i", str(narration), "-i", str(bed),
-            "-filter_complex",
-            "[0:a]asplit[voice][key];[key]apad[keypad];[1:a]volume=0.09[bed];"
-            "[bed][keypad]sidechaincompress=threshold=0.035:ratio=4:attack=18:release=300[duck];"
-            "[voice][duck]amix=inputs=2:duration=longest:normalize=0[mix]",
-            "-map", "[mix]", "-t", str(duration), "-ar", "48000", "-ac", "2",
-            "-c:a", "aac", "-b:a", "192k", str(mix),
-        ], check=True, timeout=300)
-        return mix
-    except Exception as exc:
-        logger.warning("Score unavailable (%s); preserving original narration", type(exc).__name__)
-        return narration
+        filters = {
+            "ducked_music": "[0:a]asplit[voice][key];[key]apad[keypad];[1:a]volume=0.09[bed];"
+                            "[bed][keypad]sidechaincompress=threshold=0.035:ratio=4:attack=18:release=300[duck];"
+                            "[voice][duck]amix=inputs=2:duration=longest:normalize=0[mix]",
+            "quiet_music": "[1:a]volume=0.035[bed];[0:a][bed]amix=inputs=2:duration=longest:normalize=0[mix]",
+        }
+        for route in window.routes:
+            try:
+                subprocess.run([
+                    "ffmpeg", "-nostdin", "-y", "-v", "error", "-i", str(narration), "-i", str(bed),
+                    "-filter_complex", filters[route], "-map", "[mix]", "-t", str(duration),
+                    "-ar", "48000", "-ac", "2", "-c:a", "aac", "-b:a", "192k", str(mix),
+                ], check=True, timeout=300)
+            except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+                if route == window.routes[-1]:
+                    raise
+                logger.warning("Audio mix failed; retrying with the same narration and score")
+                continue
+            window.success(route)
+            return mix
     finally:
         bed.unlink(missing_ok=True)
 
@@ -240,10 +249,21 @@ class VideoEngine:
                     logger.info("Rendering %s: %d frames", target, last - first)
                     filters = (f"[0:v]fps={self.fps},scale={self.w}:{self.h}:force_original_aspect_ratio=increase,"
                                f"crop={self.w}:{self.h},setsar=1,eq=brightness=-0.04[bg];[bg][1:v]overlay")
-                    encode(["-stream_loop", "-1", "-threads", "2", "-i", str(Path(scene_videos[idx]).resolve()),
-                            "-f", "concat", "-safe", "0", "-i", "captions.txt", "-filter_complex", filters,
-                            "-an", "-frames:v", str(last - first), "-c:v", "libx264", "-threads", "2",
-                            *DELIVERY_VIDEO_PARAMS, target])
+                    window = RouteWindow("encoder", ["normal", "low_resource"])
+                    for profile in window.routes:
+                        threads = "2" if profile == "normal" else "1"
+                        try:
+                            encode(["-stream_loop", "-1", "-threads", threads, "-i", str(Path(scene_videos[idx]).resolve()),
+                                    "-f", "concat", "-safe", "0", "-i", "captions.txt", "-filter_complex", filters,
+                                    "-an", "-frames:v", str(last - first), "-c:v", "libx264", "-threads", threads,
+                                    "-preset", "medium", *DELIVERY_VIDEO_PARAMS, target])
+                        except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+                            if profile == window.routes[-1]:
+                                raise
+                            logger.warning("Shot encode interrupted; retrying this shot with alternate encoder settings")
+                            continue
+                        window.success(profile)
+                        break
                     segments.append(target)
             self._make_outro(theme).save(root / "outro.png")
             encode(["-loop", "1", "-framerate", str(self.fps), "-i", "outro.png", "-t", str(LONG_OUTRO_SECONDS),

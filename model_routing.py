@@ -14,11 +14,12 @@ class RouteWindow:
         self.primary = self.routes[0]
         self.path = STATE_DIR / f"{kind}_route.json"
         try:
-            self.days = int(os.getenv("MODEL_FALLBACK_DAYS", "0"))
+            flag = "MODEL_FALLBACK_DAYS" if kind in ("text", "speech") else "PIPELINE_FALLBACK_DAYS"
+            self.days = int(os.getenv(flag, "0"))
             if not 0 <= self.days <= 7:
                 raise ValueError
         except ValueError:
-            logging.warning("MODEL_FALLBACK_DAYS must be 0-7; using ordinary failover")
+            logging.warning("%s must be 0-7; using ordinary failover", flag)
             self.days = 0
         if self.days and self.path.is_file():
             try:
@@ -41,5 +42,5 @@ class RouteWindow:
             save(self.path, {"route": route, "primary": self.primary, "until": until})
         except Exception as exc:
             logging.warning("Could not persist optional model preference (%s)", type(exc).__name__)
-        logging.info("Model preference: %s until %s UTC", route,
+        logging.info("%s preference: %s until %s UTC", self.path.stem, route,
                      time.strftime("%Y-%m-%d %H:%M", time.gmtime(until)) if until else "primary restored")

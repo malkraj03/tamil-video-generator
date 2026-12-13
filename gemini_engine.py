@@ -80,19 +80,21 @@ def _is_retryable(exc: Exception) -> bool:
 
 def _generate_with_retry(client, model_name: str, prompt: str,
                          max_attempts: int = 3, base_delay: float = 15.0,
-                         fallback_models=None) -> str:
+                         fallback_models=None, *, route_kind="text", validate_response=None) -> str:
     """Call generate_content with exponential backoff for transient errors.
 
     Try the preferred model first. A 429 may be a rate or quota limit; switch
     routes without waiting. Bound retries on transient server errors.
     """
-    window = RouteWindow("text", [model_name, *(fallback_models or [])])
+    window = RouteWindow(route_kind, [model_name, *(fallback_models or [])])
     models_to_try = window.routes
     last_exc = None
     for model_idx, mname in enumerate(models_to_try):
         for attempt in range(1, max_attempts + 1):
             try:
                 resp = client.models.generate_content(model=mname, contents=prompt)
+                if validate_response:
+                    validate_response(resp.text)
                 window.success(mname)
                 if model_idx > 0:
                     logger.info(f"Success using fallback model: {mname}")

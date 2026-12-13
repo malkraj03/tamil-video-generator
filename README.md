@@ -20,6 +20,26 @@ cache hits never renew the window. After expiry the primary is first again.
 If the preferred route fails earlier, the remaining routes can still run.
 The text response still has to pass the existing editorial checks.
 
+**Other pipeline switches:** `PIPELINE_FALLBACK_DAYS` defaults to `2` in
+Actions. Set it to `1`-`7` to change the hold time, or `0` for immediate
+failover without retaining preferences. Each stage has its own encrypted
+preference and returns to its normal order at expiry:
+
+| Stage | Alternative when the normal path fails |
+| --- | --- |
+| Stock footage | Other configured footage API. An empty search alone does not mark a provider unhealthy. Without a second key there is no second network provider. |
+| English subtitles | Next configured translation model; only remember it after validating every translated entry in order. |
+| Long-form motion shots | Retry the shot with a single decoder/encoder thread, retaining dimensions, frame count, captions, encoder preset and CRF. A killed runner cannot retry in-process. |
+| Background score / Reel cover | Mix the same voice and mood score with a quieter fixed music level if ducking fails; hold the render if neither mix succeeds. For a cover, select a real frame from the validated vertical master. These are independent switches. |
+| Vertical content | Another eligible narrated format; confirmed publications and episode cursors are not reset. |
+| Instagram staging | Use the verified HTTPS artifact when configured bucket staging fails, before calling Meta. |
+
+Not every error should switch routes. Discovery already tolerates missing trend
+signals, metadata can use episode details, and a frozen delivery can resume
+from receipts. Failed media validation, missing state or an ambiguous
+publication must not be bypassed. Mail transport uncertainty must not cause a
+second email. These guardrails are independent of both fallback-day settings.
+
 **Optional second speech backup (billable):** The default companion model and
 the primary both use the Gemini API. To add a distinct quota path, enable the
 Cloud Text-to-Speech API and billing on a Google Cloud project with access to

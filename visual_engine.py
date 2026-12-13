@@ -21,6 +21,7 @@ from typing import List, Optional, Tuple
 import certifi
 import requests
 from PIL import Image, ImageDraw
+from model_routing import RouteWindow
 
 from config import (
     PEXELS_API_KEY, PIXABAY_API_KEY, IMAGE_DIR, STOCK_VIDEO_DIR, REQUIRE_MOTION_FOOTAGE,
@@ -226,6 +227,16 @@ def _pick_best_video_file(video: dict, target_w: int, target_h: int) -> Optional
     return candidates[0][1].get("link")
 
 
+def _provider_unavailable(exc):
+    status = getattr(getattr(exc, "response", None), "status_code", 0)
+    return (isinstance(exc, (requests.ConnectionError, requests.Timeout))
+            or status in (401, 403, 429) or status >= 500)
+
+
+class FootageUnavailable(RuntimeError):
+    pass
+
+
 def _fetch_pexels_video(query: str, width: int, height: int,
                        per_page: int = 10) -> Optional[str]:
     """Search Pexels videos and download the best landscape clip.
@@ -266,7 +277,9 @@ def _fetch_pexels_video(query: str, width: int, height: int,
             return str(out_path)
         return None
     except Exception as e:
-        logger.warning(f"Pexels video fetch failed for '{query}': {e}")
+        if _provider_unavailable(e):
+            raise FootageUnavailable("Pexels unavailable") from None
+        logger.warning("Pexels video fetch failed (%s)", type(e).__name__)
         return None
 
 
@@ -339,9 +352,23 @@ def fetch_scene_videos(
             paths.append(cached[0])
             logger.debug(f"Scene {i}: cached video {cached[0].name}")
             continue
-        video_path = _local_video(query) or _fetch_pexels_video(query, width, height)
-        if not video_path:
-            video_path = _fetch_pixabay_video(query, width, height)
+        video_path = _local_video(query)
+        providers = {name: fetch for name, key, fetch in
+                     (("pexels", PEXELS_API_KEY, _fetch_pexels_video),
+                      ("pixabay", PIXABAY_API_KEY, _fetch_pixabay_video)) if key}
+        if not video_path and providers:
+            window = RouteWindow("footage", providers)
+            outage = False
+            for name in window.routes:
+                try:
+                    video_path = providers[name](query, width, height)
+                except FootageUnavailable:
+                    outage = True
+                    continue
+                if video_path:
+                    if outage:
+                        window.success(name)
+                    break
         if video_path:
             # Rename to a scene-indexed cache name for reuse
             named = STOCK_VIDEO_DIR / f"scene_{i:03d}_{q_hash}.mp4"
@@ -428,6 +455,8 @@ def _fetch_pixabay_video(query: str, width: int, height: int) -> Optional[str]:
                 return str(path)
     except Exception as exc:
         # Request exceptions can contain the API key in the URL.
+        if _provider_unavailable(exc):
+            raise FootageUnavailable("Pixabay unavailable") from None
         logger.warning("Pixabay video lookup failed (%s)", type(exc).__name__)
     return None
 

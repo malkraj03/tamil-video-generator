@@ -12,6 +12,7 @@ Design goals:
 import json
 import logging
 import random
+import re
 from datetime import datetime
 from typing import Dict, List, Optional
 
@@ -25,6 +26,22 @@ from config import (
 from gemini_engine import _clean_json, _generate_with_retry
 
 logger = logging.getLogger(__name__)
+
+def _check_episode(raw, number):
+    episode = json.loads(_clean_json(raw))
+    if not isinstance(episode, dict) or episode.get("part_number") != number:
+        raise ValueError("Story response changed the episode number")
+    scenes = episode.get("scenes")
+    if not isinstance(scenes, list) or not 6 <= len(scenes) <= 9:
+        raise ValueError("Story requires six to nine narrated scenes")
+    lines = []
+    for scene in scenes:
+        if not isinstance(scene, dict) or not all(isinstance(scene.get(k), str) and scene[k].strip()
+                for k in ("narration", "visual_query", "overlay_text")):
+            raise ValueError("Story scene lacks narration, caption label or footage direction")
+        lines.append(" ".join(scene["narration"].split()))
+    if len(set(lines)) != len(lines) or not re.search(r"[\u0b80-\u0bff]", " ".join(lines)):
+        raise ValueError("Story lacks Tamil narration or repeats a scene")
 
 
 class InstagramStoryEngine:
@@ -236,7 +253,8 @@ Return ONLY valid JSON:
   ]
 }}"""
         text = _generate_with_retry(
-            self.client, self.model_name, prompt, fallback_models=self.fallback_models
+            self.client, self.model_name, prompt, fallback_models=self.fallback_models,
+            route_kind="story_script", validate_response=lambda raw: _check_episode(raw, part["part_number"]),
         )
         episode = json.loads(_clean_json(text))
         episode["series_id"] = state["series_id"]
@@ -266,7 +284,8 @@ dialogue or character action if short; remove repetition if long. No filler or s
 Return the same JSON object with revised narration and caption only.
 {json.dumps(episode, ensure_ascii=False)}"""
         text = _generate_with_retry(self.client, self.model_name, prompt,
-                                    fallback_models=self.fallback_models)
+                                    fallback_models=self.fallback_models, route_kind="story_script",
+                                    validate_response=lambda raw: _check_episode(raw, episode["part_number"]))
         revised = json.loads(_clean_json(text))
         scenes = revised.get("scenes", [])
         if len(scenes) != len(episode["scenes"]) or any(
