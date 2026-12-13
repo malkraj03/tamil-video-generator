@@ -30,6 +30,10 @@ class ContentMiss(ValueError):
     """Healthy endpoint, but no result suitable for this request."""
 
 
+class RejectedOutput(ValueError):
+    """A response arrived but failed an application check. Use fixed, non-sensitive reasons."""
+
+
 DEFAULTS = dict(threshold=3, cooldown=300, maximum=86400, lease=900, probes=2, attempts=3)
 SWITCHES = dict(emergency_shutdown=False, automatic_fallback=True, automatic_recovery=True,
                 automatic_publishing=True, youtube_publishing=True, instagram_publishing=True)
@@ -209,6 +213,8 @@ class Manager:
                     retry = self.finish(key, ticket, failure)
                     logging.warning("provider_failure job=%s stage=%s route=%s attempt=%d kind=%s code=%s elapsed=%.2f",
                                     os.getenv("GITHUB_RUN_ID", "local"), stage, route, attempt, *failure[:2], time.monotonic()-started)
+                    if isinstance(exc, RejectedOutput):
+                        logging.warning("Rejected %s response: %s", stage, exc)
                     if not retry or attempt >= min(ticket[2], attempts):
                         break
                     self.sleep(random.uniform(0, min(60, base_delay * 2**(attempt-1))))
@@ -217,6 +223,9 @@ class Manager:
                     if prefer:
                         prefer(route)
                     return result
+        for failure in reversed(failures):
+            if isinstance(failure, RejectedOutput):
+                raise failure from None
         if failures and all(isinstance(e, (KeyError, ValueError, TypeError)) for e in failures):
             raise ValueError(f"{stage}: no provider produced valid output") from None
         raise WaitingForProvider(f"{stage}: no eligible successful route; last={last or 'held'}")

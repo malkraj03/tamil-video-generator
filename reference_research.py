@@ -4,6 +4,13 @@ import re
 
 import requests
 
+from resilience import RejectedOutput
+
+
+def numbered_pages(pages):
+    return [{"title": page["title"], "sentences": [
+        {"id": [i, j], "text": text} for j, text in enumerate(page["sentences"])]}
+        for i, page in enumerate(pages)]
 
 def fetch_pages(query):
     response = requests.get("https://en.wikipedia.org/w/api.php", params={
@@ -24,22 +31,31 @@ def fetch_pages(query):
 
 
 def select_notes(raw, pages):
-    pairs = json.loads(raw)
+    try:
+        pairs = json.loads(raw)
+    except ValueError:
+        raise RejectedOutput("Evidence selection was not JSON") from None
     if not isinstance(pairs, list) or not 4 <= len(pairs) <= 8:
-        raise ValueError("Not enough retrieved evidence for an evergreen script")
+        raise RejectedOutput("Insufficient relevant evidence or invalid selection count")
     notes, urls = [], []
     for pair in pairs:
         if not isinstance(pair, list) or len(pair) != 2 or not all(type(i) is int and i >= 0 for i in pair):
-            raise ValueError("Invalid evidence coordinates")
+            raise RejectedOutput("Invalid evidence coordinates")
         p, s = pair
         if p >= len(pages) or s >= len(pages[p]["sentences"]):
-            raise ValueError("Evidence does not exist in retrieved source")
+            raise RejectedOutput("Evidence does not exist in retrieved source")
         page = pages[p]
         text = page["sentences"][s]
         if text in [n["note"] for n in notes]:
-            raise ValueError("Repeated evidence")
+            raise RejectedOutput("Repeated evidence")
         notes.append({"note": text, "sources": [page["url"]]})
         urls.append(page["url"])
     if len(set(urls)) < 2:
-        raise ValueError("Insufficient reference coverage")
+        raise RejectedOutput("All selected evidence came from one page")
     return {"evidence": notes, "sources": list(dict.fromkeys(urls)), "research_method": "encyclopedia extracts"}
+
+
+def check_selection(raw, pages):
+    # An explicit abstention is valid model output, not a reason to shop for a more permissive answer.
+    if not re.fullmatch(r"\[\s*\]", raw.strip()):
+        select_notes(raw, pages)

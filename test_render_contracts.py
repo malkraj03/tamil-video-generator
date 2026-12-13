@@ -38,6 +38,31 @@ class RenderContracts(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "timing"):
             _aligned_cues(json.dumps([cue, cue]), sa)
 
+    def test_caption_recovery_after_quota_invalid_cues_and_missing_model(self):
+        from unittest.mock import Mock
+        from caption_engine import transcribe_voice
+        def http(code):
+            err = RuntimeError("fixture")
+            err.code = code
+            return err
+        cue = dict(start=1, end=2, text="ஒரு", en="One")
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "speech.wav"
+            tone = Sine(330).to_audio_segment(duration=15500)
+            with path.open("wb") as f:
+                (tone + AudioSegment.silent(duration=1000) + tone).export(f, format="wav")
+            sa = SentenceAudio("ஒரு test", path, 32, 0, "Hook")
+            engine = Mock(model_name="primary", fallback_models=["backup","missing"])
+            engine.client.models.generate_content.side_effect = [
+                http(429), SimpleNamespace(text=json.dumps([{**cue, "end":40}])), http(404),
+                SimpleNamespace(text=json.dumps([cue])),
+                SimpleNamespace(text=json.dumps([{**cue, "text":"test", "en":"Test"}]))]
+            repair = Mock()
+            transcribe_voice([sa], engine=engine, repair=repair)
+            self.assertEqual([c["text"] for c in sa.spoken_cues], ["ஒரு", "test"])
+            self.assertAlmostEqual(sa.spoken_cues[1]["start"], 17, delta=.1)
+            repair.assert_not_called()
+
     def test_finished_video_review_rejects_one_low_score_or_defect(self):
         from render_review import verdict, DIMENSIONS
         scores = {k: {"score": 9, "observation": "0:03 clear transition"} for k in DIMENSIONS}
@@ -107,15 +132,17 @@ class RenderContracts(unittest.TestCase):
         from resilience import Manager, WaitingForProvider
         from reference_research import select_notes
         engine = GeminiEngine.__new__(GeminiEngine)
-        engine.model_name, engine.fallback_models, engine.client = "primary", [], Mock()
+        engine.model_name, engine.fallback_models, engine.client = "primary", ["alternate"], Mock()
         pages = [dict(title=f"Reference {i}", url=f"https://en.wikipedia.org/?curid={i}",
                       sentences=[f"Evidence {i}a.", f"Evidence {i}b."]) for i in (1, 2)]
         pairs = json.dumps([[0,0],[0,1],[1,0],[1,1]])
-        engine.client.models.generate_content.return_value.text = pairs
+        engine.client.models.generate_content.side_effect = [SimpleNamespace(text="[[0,0],[0,1],[0,2],[0,3]]"),
+                                                            SimpleNamespace(text=pairs)]
         with tempfile.TemporaryDirectory() as tmp, patch("model_routing.STATE_DIR", Path(tmp)), \
                 patch.dict(os.environ, AUTOMATION_STATE_GIT=""), patch("gemini_engine.fetch_pages", return_value=pages) as lookup:
             with Manager().transaction() as state:
                 Manager.entry(state, "research/primary").update(circuit="BLOCKED", reason="billing")
+                Manager.entry(state, "research/alternate").update(circuit="BLOCKED", reason="configuration")
             out = engine.research_topic({"topic":"Steam engines"})
             self.assertEqual(out["sources"], [p["url"] for p in pages])
             self.assertEqual(out["evidence"][2]["note"], "Evidence 2a.")
@@ -124,6 +151,18 @@ class RenderContracts(unittest.TestCase):
             lookup.assert_called_once_with("Steam engines")
         with self.assertRaises(ValueError):
             select_notes(pairs.replace("[0, 0]", "[-1, 0]"), pages)
+
+    def test_documentary_does_not_script_either_rejected_lead(self):
+        from unittest.mock import Mock
+        from generate_once import _editorial_plan
+        from resilience import RejectedOutput
+        engine = Mock()
+        engine.generate_topic.side_effect = [{"topic": "initial"}, {"topic": "alternate"}]
+        engine.research_topic.side_effect = RejectedOutput("Insufficient relevant evidence or invalid selection count")
+        with self.assertRaises(RejectedOutput):
+            _editorial_plan(engine)
+        self.assertEqual(engine.research_topic.call_count, 2)
+        engine.generate_script.assert_not_called()
 
     def test_pilot_restarts_without_advancing_and_passes_confirmed_handoff(self):
         from instagram_story_engine import InstagramStoryEngine, _check_directed_episode

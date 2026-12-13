@@ -13,8 +13,11 @@ from google.genai import types
 
 from moviepy.editor import concatenate_videoclips, ImageClip
 import numpy as np
+from pydub import AudioSegment
+from pydub.silence import detect_silence
 
 from gemini_engine import GeminiEngine, _clean_json, _generate_with_retry
+from resilience import RejectedOutput
 
 
 def _checked_texts(output, source):
@@ -73,18 +76,33 @@ def translate_captions(audios, engine=None, cache_dir=None):
             sa.subtitle = text
 
 
-def _aligned_cues(raw, sa):
-    cues = json.loads(_clean_json(raw))
+class TranscriptMismatch(RejectedOutput):
+    pass
+
+
+def _timed_cues(raw, duration):
+    try:
+        cues = json.loads(_clean_json(raw))
+    except ValueError:
+        raise RejectedOutput("Recorded caption response is not valid JSON") from None
     end = 0
     if not isinstance(cues, list) or not cues:
-        raise ValueError("Missing recorded speech transcript")
+        raise RejectedOutput("Missing recorded speech transcript")
     for cue in cues:
-        a, b = cue["start"], cue["end"]
-        if not (type(a) in (float, int) and type(b) in (float, int) and end <= a < b <= sa.duration_s + .03 and a < sa.duration_s
-                and all(isinstance(cue[k], str) and cue[k].strip() for k in ("text", "en"))
+        if not isinstance(cue, dict):
+            raise RejectedOutput("Malformed caption cue")
+        a, b = cue.get("start"), cue.get("end")
+        if not (type(a) in (float, int) and type(b) in (float, int) and end <= a < b <= duration + .03 and a < duration):
+            raise RejectedOutput("Unusable recognition timing")
+        if not (all(isinstance(cue.get(k), str) and cue[k].strip() for k in ("text", "en"))
                 and len(cue["text"].split()) <= 8 and not re.search(r"[\u0b80-\u0bff]", cue["en"])):
-            raise ValueError("Unusable recognition timing or caption")
-        cue["end"] = end = min(b, sa.duration_s)
+            raise RejectedOutput("Invalid phrase length or caption translation")
+        cue["end"] = end = min(b, duration)
+    return cues
+
+
+def _aligned_cues(raw, sa):
+    cues = _timed_cues(raw, sa.duration_s)
     def words(s):
         return "".join(c for c in unicodedata.normalize("NFC", s.casefold())
                        if unicodedata.category(c)[0] in "LMN")
@@ -92,7 +110,7 @@ def _aligned_cues(raw, sa):
     if (not re.search(r"[\u0b80-\u0bff]", heard) and re.search(r"[\u0b80-\u0bff]", sa.sentence)
             or re.findall(r"\d+", sa.sentence) != re.findall(r"\d+", heard)
             or SequenceMatcher(None, words(sa.sentence), words(heard), autojunk=False).ratio() < .92):
-        raise ValueError("Recorded speech disagrees with approved narration")
+        raise TranscriptMismatch("Recorded speech disagrees with approved narration")
     return cues
 
 
@@ -101,7 +119,7 @@ def transcribe_voice(audios, engine=None, cache_dir=None, repair=None):
     for sa in audios:
         try:
             _transcribe_one(sa, engine, cache_dir)
-        except ValueError:
+        except TranscriptMismatch:
             if not repair:
                 raise
             repair(sa)
@@ -123,11 +141,38 @@ def _transcribe_one(sa, engine, cache_dir):
               "script, English terms in Latin. Keep names together. Return JSON array of short phrases "
               "(1-6 words each), each with start and end in decimal seconds relative to this clip, text "
               "verbatim, and en (English translation). Exclude silence; do not paraphrase the transcript.")
-    raw = _generate_with_retry(engine.client, engine.model_name,
-        [prompt, types.Part.from_bytes(data=audio, mime_type="audio/mpeg")],
-        fallback_models=engine.fallback_models, route_kind="spoken_captions",
-        validate_response=lambda raw: _aligned_cues(raw, sa))
-    sa.spoken_cues = _aligned_cues(raw, sa)
+    schema = {"type": "ARRAY", "items": {"type": "OBJECT", "required": ["start", "end", "text", "en"],
+              "properties": {k: {"type": "NUMBER" if k in ("start", "end") else "STRING"}
+                             for k in ("start", "end", "text", "en")}}}
+    def recognize(data, mime, duration, validate):
+        return _generate_with_retry(engine.client, engine.model_name,
+            [f"{prompt} The clip lasts {duration:.3f} seconds. Timestamps must not overlap or extend past its end.",
+             types.Part.from_bytes(data=data, mime_type=mime)],
+            fallback_models=engine.fallback_models, route_kind="spoken_captions",
+            validate_response=validate, response_schema=schema)
+    try:
+        raw = recognize(audio, "audio/mpeg", sa.duration_s, lambda raw: _aligned_cues(raw, sa))
+        sa.spoken_cues = _aligned_cues(raw, sa)
+    except RejectedOutput:
+        with open(sa.audio_path, "rb") as recording:
+            clip = AudioSegment.from_file(recording).set_channels(1).set_frame_rate(24000)
+        # Cut only at real pauses. Offsets are measured milliseconds, not estimated word timings.
+        pauses = [(a+b)//2 for a, b in detect_silence(clip, min_silence_len=220, silence_thresh=-38, seek_step=10)]
+        cuts = [0]
+        for target in range(16000, len(clip)-4000, 16000):
+            candidates = [p for p in pauses if abs(p-target) <= 5000 and cuts[-1]+4000 <= p <= len(clip)-4000]
+            if candidates:
+                cuts.append(min(candidates, key=lambda p: abs(p-target)))
+        if len(cuts) < 2 or len(cuts) > 8:
+            raise
+        merged = []
+        for a, b in zip(cuts, [*cuts[1:], len(clip)]):
+            duration = (b-a)/1000
+            with clip[a:b].export(format="wav") as wav:
+                raw = recognize(wav.read(), "audio/wav", duration, lambda text: _timed_cues(text, duration))
+            merged.extend({**cue, "start": round(a/1000 + cue["start"], 6),
+                           "end": round(a/1000 + cue["end"], 6)} for cue in _timed_cues(raw, duration))
+        sa.spoken_cues = _aligned_cues(json.dumps(merged), sa)
     if cached:
         cache_dir.mkdir(parents=True, exist_ok=True)
         cached.write_text(json.dumps(sa.spoken_cues, ensure_ascii=False), encoding="utf-8")
