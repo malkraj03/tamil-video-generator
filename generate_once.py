@@ -29,7 +29,7 @@ def _editorial_plan(gemini, checkpoint=None):
     from screenplay_engine import build_screenplay
     from editorial_review import approve, fingerprint, request
     from gemini_engine import _script_issues
-    from resilience import RejectedOutput
+    from resilience import Manager, RejectedOutput, RoutesExhausted
 
     if checkpoint and checkpoint.is_file():
         saved = json.loads(checkpoint.read_text(encoding="utf-8"))
@@ -41,9 +41,13 @@ def _editorial_plan(gemini, checkpoint=None):
         if not topic.get("evidence"):
             topic = gemini.research_topic(topic)
     else:
+        lead = gemini.generate_topic()
         try:
-            topic = gemini.research_topic(gemini.generate_topic())
-        except RejectedOutput:
+            topic = gemini.research_topic(lead)
+        except (RejectedOutput, RoutesExhausted) as exc:
+            if isinstance(exc, RoutesExhausted) and (exc.stage != "research" or lead.get("category") != "Trending Topics"):
+                raise
+            Manager().guard("automatic_fallback")
             logger.warning("Research could not support the first documentary lead; trying one different evergreen topic")
             topic = gemini.research_topic(gemini.generate_topic(category="Engineering Marvels"))
         script = gemini.generate_script(topic)

@@ -7,6 +7,7 @@ import os
 import shutil
 import subprocess
 import sys
+import traceback
 from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -23,7 +24,7 @@ from publish_prepared import _check_vertical, _fingerprint, _publish_once
 from youtube_uploader import YouTubeUploader
 from thumbnail_engine import attach_cover, video_covers
 from render_review import review_export, verdict
-from resilience import Manager
+from resilience import Manager, RejectedOutput
 from seo_package import make_package, upload_fields
 
 LOG = logging.getLogger("delivery")
@@ -148,9 +149,13 @@ def _brand_assets(plan, needed):
         try:
             plan[role] = render(plan["day"]) if dest == "shorts" else render()
         except Exception as exc:
-            LOG.warning("%s production unavailable (%s)", dest, type(exc).__name__)
+            # For unclassified failures show the code location, not arbitrary provider text.
+            frames = [f for f in traceback.extract_tb(exc.__traceback__) if Path(f.filename).parent == ROOT]
+            where = f"{Path(frames[-1].filename).name}:{frames[-1].lineno}" if frames else "provider"
+            reason = str(exc) if isinstance(exc, RejectedOutput) else type(exc).__name__
+            LOG.warning("%s production unavailable at %s: %s", dest, where, reason)
             if os.getenv("GITHUB_ACTIONS") == "true":
-                print(f"::error title={dest} not prepared::Generation or review stopped ({type(exc).__name__})")
+                print(f"::error title={dest} not prepared::Generation or review stopped at {where}: {reason}")
             if issue not in plan["errors"]:
                 plan["errors"].append(issue)
         else:

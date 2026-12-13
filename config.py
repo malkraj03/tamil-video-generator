@@ -3,11 +3,16 @@ Central configuration for the Tamil Video Generator pipeline.
 All settings, paths, and environment variable handling.
 """
 
+import logging
 import os
 from pathlib import Path
 
 # ── Directories ──────────────────────────────────────────────
 PROJECT_ROOT = Path(__file__).parent
+
+# HTTP request lines can contain resumable-upload session URLs. Keep provider status in resilience logs.
+for _transport in ("httpx", "httpx2", "httpcore"):
+    logging.getLogger(_transport).setLevel(logging.WARNING)
 
 # ── Pillow/moviepy compatibility shim ─────────────────────────
 # moviepy 1.0.3 references Image.ANTIALIAS, which was removed in Pillow 10+

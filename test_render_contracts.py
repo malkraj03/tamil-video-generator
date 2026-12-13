@@ -73,6 +73,27 @@ class RenderContracts(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "pronunciation"):
             verdict(json.dumps(dict(scores=scores, defects=[])))
 
+    def test_malformed_av_scorecard_can_fail_over_but_valid_veto_is_final(self):
+        from unittest.mock import Mock
+        from render_review import DIMENSIONS, review_export
+        score = {k: dict(score=9, observation="fixture") for k in DIMENSIONS}
+        score["editing"]["score"] = 8
+        with tempfile.TemporaryDirectory() as tmp:
+            path, captions = Path(tmp)/"vertical.mp4", Path(tmp)/"vertical.ta.srt"
+            path.write_bytes(b"review fixture")
+            captions.write_text("captions")
+            engine = Mock(model_name="p", fallback_models=["b", "another"])
+            engine.client.files.upload.return_value.state.name = "ACTIVE"
+            engine.client.models.generate_content.side_effect = [SimpleNamespace(text='{}'),
+                SimpleNamespace(text=json.dumps({"scores":score, "defects":["private example"]}))]
+            with patch("render_review.check_encoding", return_value=46), patch("render_review.playback_proxies", return_value={}), \
+                    patch("render_review.GeminiEngine", return_value=engine), self.assertRaisesRegex(ValueError, "editing"):
+                review_export(path, "vertical", {}, captions)
+            self.assertEqual(engine.client.models.generate_content.call_count, 2)
+            rejected = path.with_suffix(".rejected.json").read_text()
+            self.assertNotIn("private example", rejected)
+            self.assertEqual(json.loads(rejected)["failed_scores"], {"editing":8})
+
     def test_editorial_gate_rechecks_real_revision_and_vetoes_unsupported_claim(self):
         from editorial_review import approve, CRITERIA
         scores = dict.fromkeys(CRITERIA, 9)
@@ -151,6 +172,24 @@ class RenderContracts(unittest.TestCase):
             lookup.assert_called_once_with("Steam engines")
         with self.assertRaises(ValueError):
             select_notes(pairs.replace("[0, 0]", "[-1, 0]"), pages)
+
+    def test_held_trend_replaces_lead_once_but_operator_shutdown_does_not(self):
+        from unittest.mock import Mock
+        from generate_once import _editorial_plan
+        from resilience import RoutesExhausted, WaitingForProvider
+        engine = Mock()
+        engine.generate_topic.return_value = {"category":"Trending Topics"}
+        engine.research_topic.side_effect = [RoutesExhausted("research", None), {"topic":"different evergreen"}]
+        engine.generate_script.side_effect = RuntimeError("stop at scripting")
+        with self.assertRaisesRegex(RuntimeError, "stop at scripting"):
+            _editorial_plan(engine)
+        engine.generate_script.assert_called_once_with({"topic":"different evergreen"})
+        engine.generate_topic.assert_called_with(category="Engineering Marvels")
+        engine.reset_mock()
+        engine.research_topic.side_effect = WaitingForProvider("Emergency shutdown")
+        with self.assertRaisesRegex(WaitingForProvider, "Emergency shutdown"):
+            _editorial_plan(engine)
+        engine.generate_topic.assert_called_once_with()
 
     def test_documentary_does_not_script_either_rejected_lead(self):
         from unittest.mock import Mock

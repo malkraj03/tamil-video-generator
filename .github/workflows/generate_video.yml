@@ -233,6 +233,13 @@ jobs:
             temp/caption_cache
             used_topics.json
           key: generation-v2-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Retain redacted dry-run review diagnostics (not a release)
+        if: ${{ !cancelled() && env.DRY_RUN == 'true' && hashFiles('temp/delivery/*.rejected.json') != '' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: review-diagnostics-${{ github.run_id }}-${{ github.run_attempt }}
+          path: temp/delivery/*.rejected.json
+          retention-days: 3
       - name: Freeze validated files before any upload
         if: steps.plan.outputs.mode == 'new' || steps.repair.outputs.repaired == 'true'
         uses: actions/upload-artifact@v4

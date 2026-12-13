@@ -22,6 +22,12 @@ class WaitingForProvider(RuntimeError):
     pass
 
 
+class RoutesExhausted(WaitingForProvider):
+    def __init__(self, stage, last):
+        self.stage = stage
+        super().__init__(f"{stage}: no eligible successful route; last={last or 'held'}")
+
+
 class StoreUnavailable(RuntimeError):
     pass
 
@@ -228,7 +234,7 @@ class Manager:
                 raise failure from None
         if failures and all(isinstance(e, (KeyError, ValueError, TypeError)) for e in failures):
             raise ValueError(f"{stage}: no provider produced valid output") from None
-        raise WaitingForProvider(f"{stage}: no eligible successful route; last={last or 'held'}")
+        raise RoutesExhausted(stage, last)
 
 
 def main():

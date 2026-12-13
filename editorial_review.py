@@ -3,6 +3,7 @@ import hashlib
 import json
 
 from gemini_engine import _clean_json, _generate_with_retry
+from resilience import RejectedOutput
 
 CRITERIA = ("hook_strength", "originality", "retention", "spoken_tamil_english",
             "emotional_or_entertainment_value", "factual_accuracy", "scene_continuity",
@@ -13,8 +14,24 @@ def fingerprint(data):
     return hashlib.sha256(json.dumps(data, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
 
 
-def request(engine, prompt):
-    return _generate_with_retry(engine.client, engine.model_name, prompt, fallback_models=engine.fallback_models)
+def request(engine, prompt, **options):
+    return _generate_with_retry(engine.client, engine.model_name, prompt, fallback_models=engine.fallback_models, **options)
+
+
+def _scorecard(raw):
+    try:
+        card = json.loads(_clean_json(raw))
+    except ValueError:
+        raise RejectedOutput("Editorial scorecard is not JSON") from None
+    if not isinstance(card, dict) or not isinstance(card.get("scores"), dict):
+        raise RejectedOutput("Missing editorial scores")
+    scores = card["scores"]
+    if set(scores) != set(CRITERIA) or not all(type(v) in (float, int) and 0 <= v <= 10 for v in scores.values()):
+        raise RejectedOutput("Invalid editorial scorecard")
+    for field in ("unsupported_claims", "fixes", "warnings"):
+        if not isinstance(card.get(field), list) or not all(isinstance(v, str) and v.strip() for v in card[field]):
+            raise RejectedOutput("Incomplete editorial verdict")
+    return card
 
 
 def approve(engine, brand, draft, context, revise, *, factual):
@@ -30,24 +47,21 @@ def approve(engine, brand, draft, context, revise, *, factual):
                       "Give actionable, scene-specific fixes for every failed criterion; no hidden reasoning. "
                       "Return JSON with scores (object with exactly these keys), unsupported_claims (array), "
                       "fixes (array), warnings (nonblocking array). Criteria: " + ", ".join(CRITERIA)
-                      + "\nDATA:" + json.dumps([brand, context, draft], ensure_ascii=False))
-        verdict = json.loads(_clean_json(raw))
+                      + "\nDATA:" + json.dumps([brand, context, draft], ensure_ascii=False),
+                      validate_response=_scorecard)
+        verdict = _scorecard(raw)
         scores = verdict["scores"]
-        if set(scores) != set(CRITERIA) or not all(type(v) in (float, int) and 0 <= v <= 10 for v in scores.values()):
-            raise ValueError("Invalid editorial scorecard")
-        for field in ("unsupported_claims", "fixes", "warnings"):
-            if not isinstance(verdict[field], list) or not all(isinstance(v, str) and v.strip() for v in verdict[field]):
-                raise ValueError("Incomplete editorial verdict")
         failed = [k for k in CRITERIA if scores[k] < 8.5]
         if not failed and not verdict["unsupported_claims"] and not verdict["fixes"]:
             return draft, {"status": "APPROVED", "digest": fingerprint([context, draft]),
                            "QUALITY_SCORECARD": scores, "REMAINING_WARNINGS": verdict["warnings"]}
         if attempt:
-            raise ValueError("Production withheld after editorial revision: " + ", ".join(failed or ["mandatory fixes"]))
+            raise RejectedOutput("Production withheld after editorial revision: " + ", ".join(failed or ["mandatory fixes"])
+                                 + f"; unsupported claims={len(verdict['unsupported_claims'])}, fixes={len(verdict['fixes'])}")
         before = fingerprint(draft)
         draft = revise(draft, json.dumps([failed, verdict["fixes"], verdict["unsupported_claims"]], ensure_ascii=False))
         if fingerprint(draft) == before:
-            raise ValueError("Editorial revision did not change the production")
+            raise RejectedOutput("Editorial revision did not change the production")
 
 
 def review_vertical(engine, sheet, context, validate, *, factual):

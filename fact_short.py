@@ -8,6 +8,7 @@ from zoneinfo import ZoneInfo
 from gemini_engine import GeminiEngine, _clean_json, _generate_with_retry
 from instagram_reel_engine import ReelDurationError, render_instagram_reel
 from editorial_review import review_vertical
+from resilience import Manager, RoutesExhausted
 
 CATEGORIES = (
     "Funny and unbelievable facts", "Surprising historical incidents", "Inventions and their origins",
@@ -82,9 +83,10 @@ def produce(release_day=None):
         try:
             topic = engine.research_topic(engine.generate_topic(category=category, short=True),
                                           as_of=today.isoformat() if category == "Trending Topics" else None)
-        except ValueError:
-            if offset:
+        except (ValueError, RoutesExhausted) as exc:
+            if offset or (isinstance(exc, RoutesExhausted) and (exc.stage != "research" or category != "Trending Topics")):
                 raise
+            Manager().guard("automatic_fallback")
             continue
         try:
             return _produce_topic(engine, topic, today)
