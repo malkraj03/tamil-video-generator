@@ -15,6 +15,7 @@ from google import genai
 from pydub import AudioSegment
 
 from config import GEMINI_API_KEY
+from model_routing import RouteWindow
 
 
 @dataclass(frozen=True)
@@ -118,10 +119,14 @@ class GeminiNarrator:
 
     def synthesize(self, text: str, output: Path, section: str):
         fallback = os.getenv("GEMINI_TTS_FALLBACK_MODEL", "").strip()
+        cloud = ("cloud:" + os.getenv("CLOUD_TTS_MODEL", "gemini-2.5-flash-tts")
+                 if os.getenv("ENABLE_CLOUD_TTS_BACKUP") == "true" else "")
+        window = RouteWindow("speech", [self.primary_model, fallback, cloud])
+        if not window.days and self.model in window.routes:
+            window.routes.remove(self.model)
+            window.routes.insert(0, self.model)
         style = delivery_style(section, self.purpose)
-        for model in dict.fromkeys((self.primary_model, fallback)):
-            if not model:
-                continue
+        for model in window.routes:
             cached = self._cache_path(model, style, text)
             if cached.is_file():
                 try:
@@ -132,14 +137,18 @@ class GeminiNarrator:
                     continue
                 output.write_bytes(raw)
                 return
-        try:
-            self._synthesize(text, output, section)
-        except SpeechUnavailable:
-            if not fallback or fallback == self.model:
-                raise
-            logging.getLogger(__name__).warning("Switching speech model; retaining %s voice", self.voice)
-            self.model = fallback
-            self._synthesize(text, output, section)
+        for index, model in enumerate(window.routes):
+            self.model = model
+            try:
+                self._synthesize(text, output, section)
+            except SpeechUnavailable:
+                if index + 1 == len(window.routes):
+                    raise
+                logging.getLogger(__name__).warning("%s unavailable; trying %s with %s voice",
+                                                     model, window.routes[index + 1], self.voice)
+                continue
+            window.success(model)
+            return
 
     def _cache_path(self, model, style, text):
         key = hashlib.sha256(json.dumps(
@@ -150,6 +159,18 @@ class GeminiNarrator:
     def _synthesize(self, text: str, output: Path, section: str):
         style = delivery_style(section, self.purpose)
         cached = self._cache_path(self.model, style, text)
+        if self.model.startswith("cloud:"):
+            from cloud_speech import synthesize_wav, CloudRouteUnavailable
+            try:
+                raw = synthesize_wav(text, style, self.voice, self.model.removeprefix("cloud:"))
+                self._validate(raw, text)
+            except (CloudRouteUnavailable, ValueError) as exc:
+                raise SpeechUnavailable(f"Cloud speech route unavailable: {type(exc).__name__}") from None
+            temporary = cached.with_suffix(".part")
+            temporary.write_bytes(raw)
+            temporary.replace(cached)
+            output.write_bytes(raw)
+            return
         for attempt in range(3):
             try:
                 # Pace requests rather than bursting into the provider's minute quota.

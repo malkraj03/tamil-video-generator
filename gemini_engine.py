@@ -14,6 +14,7 @@ from typing import Dict, List
 
 from google import genai
 from google.genai import errors as genai_errors
+from model_routing import RouteWindow
 from trend_research import fresh_india_searches, get_trending_topics
 
 from config import (
@@ -82,23 +83,17 @@ def _generate_with_retry(client, model_name: str, prompt: str,
                          fallback_models=None) -> str:
     """Call generate_content with exponential backoff for transient errors.
 
-    IMPORTANT: Free tier quota is 20 requests/day per model. Each retry counts
-    as a request, so max_attempts is kept low (3) to conserve quota. With 5
-    fallback models × 3 attempts = 15 requests max per call — under the 20/day
-    limit, leaving room for the 4-5 calls needed per video.
-
-    If `fallback_models` is provided, each model is tried in order with its own
-    retry loop. A model that returns 404 (permanently unavailable) is skipped
-    without retries; transient errors (429/5xx) are retried with backoff before
-    moving to the next fallback. A 429 RESOURCE_EXHAUSTED (daily quota hit)
-    skips immediately to the next fallback since retrying won't help.
+    Try the preferred model first. A 429 may be a rate or quota limit; switch
+    routes without waiting. Bound retries on transient server errors.
     """
-    models_to_try = [model_name] + (fallback_models or [])
+    window = RouteWindow("text", [model_name, *(fallback_models or [])])
+    models_to_try = window.routes
     last_exc = None
     for model_idx, mname in enumerate(models_to_try):
         for attempt in range(1, max_attempts + 1):
             try:
                 resp = client.models.generate_content(model=mname, contents=prompt)
+                window.success(mname)
                 if model_idx > 0:
                     logger.info(f"Success using fallback model: {mname}")
                 return resp.text

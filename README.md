@@ -12,6 +12,30 @@ project. The scheduled path uses GitHub-hosted runners, repository secrets,
 encrypted state, Actions artifacts and provider APIs. Browser OAuth and `.env`
 are local development conveniences, not production fallbacks.
 
+**Model fallback window:** The Actions variable `MODEL_FALLBACK_DAYS` defaults
+to `2` (allowed `0`-`7`; `0` disables persistence). Text and narration keep
+separate preferences on the encrypted state branch. After a fallback returns
+usable speech or a text response, the next request tries that route first;
+cache hits never renew the window. After expiry the primary is first again.
+If the preferred route fails earlier, the remaining routes can still run.
+The text response still has to pass the existing editorial checks.
+
+**Optional second speech backup (billable):** The default companion model and
+the primary both use the Gemini API. To add a distinct quota path, enable the
+Cloud Text-to-Speech API and billing on a Google Cloud project with access to
+[Gemini-TTS](https://docs.cloud.google.com/text-to-speech/docs/gemini-tts).
+Configure [GitHub OIDC federation](https://github.com/google-github-actions/auth#workload-identity-federation-through-a-service-account)
+restricted to this repository and its main branch, with a service account
+authorized for Gemini-TTS synthesis and quota-project usage. Set Actions
+**variables** `CLOUD_TTS_PROJECT`, `CLOUD_TTS_WIF_PROVIDER` (full provider
+resource name), `CLOUD_TTS_SERVICE_ACCOUNT` (email), and
+`ENABLE_CLOUD_TTS_BACKUP=true`. `CLOUD_TTS_MODEL` defaults to
+`gemini-2.5-flash-tts`. This route uses `ta-IN` and the original speaker name,
+including on partially narrated releases. It is **off by default**; the flag
+also permits its use during manual render dry runs. No laptop, service-account
+key file, or second Gemini API key is required. If all routes are unavailable,
+leave the release pending; never substitute silence or report it published.
+
 At **03:15 IST** a second schedule checks for an interrupted release. It does
 not start a new episode when no work is outstanding. A generation checkpoint
 lets it retry even when neither render finished; after upload has started it

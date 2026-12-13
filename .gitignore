@@ -58,6 +58,7 @@ thumbnails/
 .env
 .env.local
 .env.*.local
+gha-creds-*.json
 
 # OS
 .DS_Store

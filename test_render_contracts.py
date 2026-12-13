@@ -20,6 +20,54 @@ from natural_speech import GeminiNarrator, delivery_style, select_narration_prof
 
 
 class RenderContracts(unittest.TestCase):
+    def test_fallback_window_survives_restart_without_sliding_or_crossing_routes(self):
+        from model_routing import RouteWindow
+        models = ["primary", "companion", "cloud:backup"]
+        with tempfile.TemporaryDirectory() as tmp, patch("model_routing.STATE_DIR", Path(tmp)), \
+                patch.dict("os.environ", {"MODEL_FALLBACK_DAYS": "2", "AUTOMATION_STATE_GIT": ""}), \
+                patch("model_routing.time.time", return_value=1000) as clock:
+            RouteWindow("speech", models).success("companion")
+            clock.return_value += 86400
+            restarted = RouteWindow("speech", models)
+            self.assertEqual(restarted.routes, ["companion", "primary", "cloud:backup"])
+            restarted.success("companion")
+            self.assertEqual(RouteWindow("text", models).routes, models)
+            clock.return_value += 86400
+            self.assertEqual(RouteWindow("speech", models).routes, models)
+
+    def test_cloud_backup_after_two_throttles_then_reuse_on_fresh_runner(self):
+        from unittest.mock import MagicMock
+        audio = BytesIO()
+        Sine(220).to_audio_segment(duration=1000).export(audio, format="wav")
+        response = MagicMock(ok=True)
+        response.json.return_value = {"audioContent": base64.b64encode(audio.getvalue()).decode()}
+        error = RuntimeError("busy")
+        error.status_code = 429
+        with tempfile.TemporaryDirectory() as directory, patch("model_routing.STATE_DIR", Path(directory)), \
+                patch.dict("os.environ", {"MODEL_FALLBACK_DAYS": "2", "AUTOMATION_STATE_GIT": "",
+                    "GEMINI_TTS_FALLBACK_MODEL": "companion", "ENABLE_CLOUD_TTS_BACKUP": "true"}), \
+                patch("natural_speech.GEMINI_API_KEY", "fixture"), patch("natural_speech.time.sleep"), \
+                patch("natural_speech.genai.Client") as client, \
+                patch("cloud_speech.google.auth.default", return_value=(object(), "fixture")), \
+                patch("cloud_speech.AuthorizedSession") as session:
+            root = Path(directory)
+            gemini = client.return_value.interactions.create
+            gemini.side_effect = error
+            post = session.return_value.__enter__.return_value.post
+            post.return_value = response
+            first = GeminiNarrator("primary", "Charon", root / "cache")
+            first.synthesize("First chapter", root / "one.wav", "Hook")
+            self.assertEqual(first.model, "cloud:gemini-2.5-flash-tts")
+            count = gemini.call_count
+            second = GeminiNarrator("primary", "Charon", root / "cache")
+            second.synthesize("First chapter", root / "again.wav", "Hook")
+            self.assertEqual(post.call_count, 1)
+            second.synthesize("Second chapter", root / "two.wav", "Introduction")
+            self.assertEqual(gemini.call_count, count)
+            self.assertEqual(post.call_count, 2)
+            self.assertEqual(post.call_args.kwargs["json"]["voice"],
+                             {"languageCode": "ta-IN", "modelName": "gemini-2.5-flash-tts", "name": "Charon"})
+
     def test_facts_reel_keeps_the_answer_or_skips_the_cut(self):
         from shorts_engine import _complete_opening
         def line(section, seconds):

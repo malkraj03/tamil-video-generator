@@ -52,11 +52,13 @@ jobs:
     permissions:
       contents: write # Encrypted recoverable journal on automation-state
       actions: read
+      id-token: write # Optional Cloud TTS authentication; no static service-account key.
     env:
       DRY_RUN: ${{ inputs.dry_run || false }}
       RECOVERY_ONLY: ${{ github.event_name == 'schedule' && github.event.schedule == '45 21 * * *' }}
       DELIVERY_ARTIFACT: delivery-${{ github.run_id }}-${{ github.run_attempt }}
       TTS_PROVIDER: gemini
+      MODEL_FALLBACK_DAYS: ${{ vars.MODEL_FALLBACK_DAYS || '2' }}
       GEMINI_TTS_MODEL: ${{ vars.GEMINI_TTS_MODEL || 'gemini-3.8-flash-tts' }}
       GEMINI_TTS_FALLBACK_MODEL: ${{ vars.GEMINI_TTS_FALLBACK_MODEL || 'gemini-3.8-flash-lite-tts' }}
       GEMINI_TTS_VOICE: ${{ vars.GEMINI_TTS_VOICE || 'auto' }}
@@ -86,6 +88,8 @@ jobs:
           animation/node_modules/.bin/playwright install --with-deps chromium
 
       - name: Offline release checks
+        env:
+          MODEL_FALLBACK_DAYS: '0'
         run: python -m unittest test_render_contracts test_daily_delivery -q
 
       - name: Look for the previous scheduler's series cursor (migration only)
@@ -168,11 +172,25 @@ jobs:
             used_topics.json
           key: generation-v2-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: generation-v2-
+      - name: Authorize optional Cloud speech route
+        id: cloud_speech
+        if: steps.plan.outputs.mode != 'done' && vars.ENABLE_CLOUD_TTS_BACKUP == 'true'
+        continue-on-error: true
+        uses: google-github-actions/auth@v3
+        with:
+          workload_identity_provider: ${{ vars.CLOUD_TTS_WIF_PROVIDER }}
+          service_account: ${{ vars.CLOUD_TTS_SERVICE_ACCOUNT }}
+          project_id: ${{ vars.CLOUD_TTS_PROJECT }}
+          export_environment_variables: false
       - name: Generate and validate narrated releases
         id: prepare
         if: steps.plan.outputs.mode == 'new'
         env:
           DISABLE_3D_PREMIERE: ${{ steps.animation.outcome != 'success' }}
+          ENABLE_CLOUD_TTS_BACKUP: ${{ steps.cloud_speech.outcome == 'success' }}
+          CLOUD_TTS_PROJECT: ${{ vars.CLOUD_TTS_PROJECT }}
+          CLOUD_TTS_MODEL: ${{ vars.CLOUD_TTS_MODEL || 'gemini-2.5-flash-tts' }}
+          GOOGLE_APPLICATION_CREDENTIALS: ${{ steps.cloud_speech.outputs.credentials_file_path }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           PEXELS_API_KEY: ${{ secrets.PEXELS_API_KEY }}
           PIXABAY_API_KEY: ${{ secrets.PIXABAY_API_KEY }}
@@ -183,6 +201,10 @@ jobs:
         id: repair
         if: steps.plan.outputs.mode == 'resume'
         env:
+          ENABLE_CLOUD_TTS_BACKUP: ${{ steps.cloud_speech.outcome == 'success' }}
+          CLOUD_TTS_PROJECT: ${{ vars.CLOUD_TTS_PROJECT }}
+          CLOUD_TTS_MODEL: ${{ vars.CLOUD_TTS_MODEL || 'gemini-2.5-flash-tts' }}
+          GOOGLE_APPLICATION_CREDENTIALS: ${{ steps.cloud_speech.outputs.credentials_file_path }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           PEXELS_API_KEY: ${{ secrets.PEXELS_API_KEY }}
           PIXABAY_API_KEY: ${{ secrets.PIXABAY_API_KEY }}
