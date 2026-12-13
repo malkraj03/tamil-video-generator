@@ -416,16 +416,28 @@ def require_motion_source():
         )
 
 
+def _rank_footage_hits(query, hits):
+    # A provider can return popular but unrelated clips. Prefer overlap with
+    # specific subject words, not camera directions or generic reaction words.
+    stop = {"close", "shot", "view", "motion", "hand", "person", "people", "footage",
+            "background", "looking", "showing", "the", "and", "with"}
+    def terms(value):
+        return {word.removesuffix("s") for word in re.findall(r"[a-z]{3,}", value.lower())} - stop
+    wanted = terms(query)
+    ranked = [(len(wanted & terms(hit.get("tags") or "")), hit) for hit in hits]
+    return [hit for score, hit in sorted(ranked, key=lambda pair: -pair[0]) if score]
+
+
 def _fetch_pixabay_video(query: str, width: int, height: int) -> Optional[str]:
     if not PIXABAY_API_KEY:
         return None
     try:
         response = requests.get("https://pixabay.com/api/videos/", params={
-            "key": PIXABAY_API_KEY, "q": query[:100], "per_page": 5,
+            "key": PIXABAY_API_KEY, "q": query[:100], "per_page": 20,
             "safesearch": "true", "video_type": "film",
         }, timeout=20)
         response.raise_for_status()
-        for hit in response.json().get("hits", []):
+        for hit in _rank_footage_hits(query, response.json().get("hits", [])):
             variants = [v for v in hit.get("videos", {}).values()
                         if v.get("url") and v.get("width", 0) >= 640
                         and v.get("height", 0) >= 360 and 0 < v.get("size", 0) <= 100_000_000]

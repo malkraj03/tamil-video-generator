@@ -20,6 +20,25 @@ from natural_speech import GeminiNarrator, delivery_style, select_narration_prof
 
 
 class RenderContracts(unittest.TestCase):
+    def test_production_font_draws_distinct_latin_and_tamil_glyphs(self):
+        from video_engine import _find_font
+        font = _find_font(40)
+        def glyph(c):
+            mask = font.getmask(c)
+            return mask.size, bytes(mask)
+        missing = glyph("\U0010ffff")
+        for c in "PepperTRADE@!?0123நமக":
+            self.assertNotEqual(glyph(c), missing, c)
+        self.assertNotEqual(glyph("கி"), glyph("கு"))
+        self.assertNotEqual(glyph("ABC"), glyph("XYZ"))
+
+    def test_stock_search_prefers_episode_subject_over_unrelated_first_hit(self):
+        from visual_engine import _rank_footage_hits
+        hits = [{"tags": "woman, looking, people"}, {"tags": "market, city"},
+                {"tags": "market, black pepper, spices"}]
+        self.assertEqual(_rank_footage_hits("pepper market", hits), [hits[2], hits[1]])
+        self.assertFalse(_rank_footage_hits("pepper sacks", hits[:2]))
+
     def test_series_cannot_checkpoint_duplicate_part_numbers(self):
         from instagram_story_engine import _check_outline
         part = {"part_number": 1, "title": "A bell", "summary": "A bell rings.", "hook": "Who?", "cliffhanger": "Why?"}

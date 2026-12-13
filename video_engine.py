@@ -17,17 +17,18 @@ import random
 import subprocess
 import tempfile
 from dataclasses import replace
+from functools import lru_cache
 from pathlib import Path
 from typing import List, Optional
 
 from moviepy.editor import CompositeVideoClip, ImageClip, VideoFileClip
 from moviepy.video.fx import all as vfx
-from PIL import Image, ImageDraw, ImageEnhance, ImageFont
+from PIL import Image, ImageDraw, ImageEnhance, ImageFont, features
 
 from caption_engine import caption_pages
 from model_routing import RouteWindow
 from config import (
-    AUDIO_DIR, FONT_PATHS, TEMP_DIR, VIDEO_DIR,
+    AUDIO_DIR, PROJECT_ROOT, TEMP_DIR, VIDEO_DIR,
     CHANNEL_NAME, CHANNEL_HANDLE, LONG_OUTRO_SECONDS, DELIVERY_VIDEO_PARAMS,
 )
 from tts_engine import SentenceAudio
@@ -36,22 +37,16 @@ logger = logging.getLogger(__name__)
 
 # ── font helper ──────────────────────────────────────────────
 
+@lru_cache(maxsize=64)
 def _find_font(size: int = 40) -> ImageFont.FreeTypeFont:
-    for p in FONT_PATHS:
-        if os.path.exists(p):
-            try:
-                return ImageFont.truetype(p, size)
-            except Exception:
-                continue
-    try:
-        import subprocess
-        r = subprocess.run(["fc-match", "--format=%{file}", "sans"],
-                           capture_output=True, text=True)
-        if r.returncode == 0 and r.stdout.strip():
-            return ImageFont.truetype(r.stdout.strip(), size)
-    except Exception:
-        pass
-    return ImageFont.load_default()
+    # Distro Tamil-only faces can load successfully but map all Latin letters
+    # to .notdef. Use a full bilingual face, not the first installed font.
+    if not features.check_feature("raqm"):
+        raise RuntimeError("Tamil typesetting requires Pillow with RAQM shaping")
+    font = ImageFont.truetype(str(PROJECT_ROOT / "assets/fonts/NotoSansTamil.ttf"), size,
+                              layout_engine=ImageFont.Layout.RAQM)
+    font.set_variation_by_axes([650, 100])
+    return font
 
 
 # ── text helpers ─────────────────────────────────────────────
