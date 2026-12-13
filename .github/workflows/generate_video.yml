@@ -197,11 +197,11 @@ jobs:
             generation-${{ env.DRY_RUN }}-
             ${{ env.DRY_RUN == 'false' && 'generation-v2-' || 'no-legacy-staging-cache-' }}
       - name: Restore exact unfinished documentary
-        if: steps.plan.outputs.work_name != '' && steps.admit.outputs.ready == 'true' && steps.plan.outputs.mode == 'new'
+        if: (steps.plan.outputs.work_name != '' || steps.admit.outputs.work_name != '') && steps.admit.outputs.ready == 'true' && steps.plan.outputs.mode == 'new'
         env:
           GH_TOKEN: ${{ github.token }}
-          WORK_RUN: ${{ steps.plan.outputs.work_run }}
-          WORK_NAME: ${{ steps.plan.outputs.work_name }}
+          WORK_RUN: ${{ steps.plan.outputs.work_run || steps.admit.outputs.work_run }}
+          WORK_NAME: ${{ steps.plan.outputs.work_name || steps.admit.outputs.work_name }}
         run: gh run download "$WORK_RUN" --name "$WORK_NAME" --dir temp/cycle-work
       - name: Generate and validate narrated releases
         id: prepare
@@ -215,10 +215,14 @@ jobs:
           PIXABAY_API_KEY: ${{ secrets.PIXABAY_API_KEY }}
           YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
           STATE_ENCRYPTION_KEY: ${{ secrets.STATE_ENCRYPTION_KEY }}
-        run: python daily_delivery.py prepare
+        run: |
+          if [[ "$DRY_RUN" == true && "$RESERVED_FORMATS" == youtube ]]; then
+            export DOCUMENTARY_TRANCHE=true PRODUCTION_CYCLE_ID="staging-$GITHUB_SHA"
+          fi
+          python daily_delivery.py prepare
       - name: Preserve unfinished documentary inputs and completed speech
         id: work
-        if: ${{ !cancelled() && steps.plan.outputs.slot == 'B' && (steps.prepare.outcome == 'failure' || steps.prepare.outputs.waiting == 'true') && hashFiles('temp/cycle-work/draft.json') != '' }}
+        if: ${{ !cancelled() && (steps.plan.outputs.slot == 'B' || (env.DRY_RUN == 'true' && steps.admit.outputs.formats == 'youtube')) && (steps.prepare.outcome == 'failure' || steps.prepare.outputs.waiting == 'true') && hashFiles('temp/cycle-work/draft.json') != '' }}
         uses: actions/upload-artifact@v4
         with:
           name: documentary-work-${{ github.run_id }}-${{ github.run_attempt }}
@@ -232,7 +236,8 @@ jobs:
           WORK_NAME: documentary-work-${{ github.run_id }}-${{ github.run_attempt }}
           YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
           STATE_ENCRYPTION_KEY: ${{ secrets.STATE_ENCRYPTION_KEY }}
-        run: python daily_cycle.py work
+        run: |
+          if [[ "$DRY_RUN" == true ]]; then python production_budget.py stage-work; else python daily_cycle.py work; fi
       - name: Restore missing media without replacing confirmed uploads
         id: repair
         if: steps.plan.outputs.mode == 'resume' && steps.admit.outputs.ready == 'true' && steps.admit.outputs.publish_only != 'true'
@@ -287,15 +292,7 @@ jobs:
         env:
           STATE_ENCRYPTION_KEY: ${{ secrets.STATE_ENCRYPTION_KEY }}
           YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
-        run: |
-          python - <<'PY'
-          import json
-          from pathlib import Path
-          plan = json.loads(Path("temp/delivery/plan.json").read_text())
-          if plan["errors"]:
-              raise SystemExit("; ".join(plan["errors"]))
-          PY
-          python production_budget.py validated
+        run: python production_budget.py validated
       - name: Prepare raw Reel for this attempt
         id: reel_file
         if: steps.admit.outputs.ready == 'true' && steps.prepare.outputs.waiting != 'true' && env.DRY_RUN != 'true' && hashFiles('temp/delivery/vertical.mp4') != ''

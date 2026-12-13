@@ -225,40 +225,82 @@ def before_upload(model):
 
 def action_plan(mode, needed):
     dry = os.getenv("DRY_RUN") == "true"
+    sha = os.getenv("GITHUB_SHA")
+    day = day_bounds(time.time())[0]
     with ledger() as state:
         if not dry:
             # Staging validation markers are separate from production receipts.
             proof = model_routing.STATE_DIR / "staging-validation.json"
             if not os.getenv("GITHUB_SHA") or not proof.exists() or json.loads(proof.read_text()).get("sha") != os.getenv("GITHUB_SHA"):
                 raise BudgetHold("Production blocked until this revision passes controlled staging")
-        if dry and os.getenv("GITHUB_SHA") in state.get("attempted", []):
-            raise BudgetHold("Controlled dry run already attempted for this revision")
+        if dry:
+            if not sha:
+                raise BudgetHold("Staging requires a revision")
+            campaign = state.get("campaigns", {}).get(sha, {})
+            if campaign.get("day") == day:
+                raise BudgetHold("Staging already attempted this Pacific quota day")
+            missing = [d for d in ("instagram", "shorts", "youtube") if d not in campaign.get("approved", {})]
+            if not missing:
+                raise BudgetHold("Staging already complete for this revision")
+            needed = [d for d in missing if d != "youtube"] or ["youtube"]
     if mode == "done":
         return []
     if not needed:
         return []  # Already frozen and reviewed: upload requires no generation reservation.
     snapshot(time.time())
     cycle = bool(os.getenv("PRODUCTION_CYCLE_ID")) and not dry
-    selected = admit(needed, require_all=dry or cycle or mode == "resume", cycle=cycle)
+    selected = admit(needed, require_all=dry or cycle or mode == "resume", cycle=cycle or dry)
     if selected and dry:
         with ledger() as state:
-            state.setdefault("attempted", []).append(os.environ["GITHUB_SHA"])
+            state.setdefault("campaigns", {}).setdefault(sha, {}).update(day=day, worker=worker(), selected=selected)
     return selected
+
+
+def staging_checkpoint(action):
+    if os.environ.get("DRY_RUN") != "true":
+        raise RuntimeError("Staging only")
+    from daily_delivery import BUNDLE, approved_hash, read
+    sha = os.environ["GITHUB_SHA"]
+    with ledger() as state:
+        campaign = state["campaigns"][sha]
+        if campaign["worker"] != worker():
+            raise BudgetHold("Stale staging worker")
+        if action == "stage-work":
+            if campaign["selected"] != ["youtube"]:
+                raise BudgetHold("Not a staging documentary")
+            campaign["work"] = {"run": os.environ["GITHUB_RUN_ID"], "name": os.environ["WORK_NAME"]}
+            return
+        plan = read(BUNDLE / "plan.json")
+        roles = {"instagram": "vertical", "shorts": "short", "youtube": "long"}
+        if (set(plan["destinations"]) != set(campaign["selected"]) or
+                (plan.get("brand_version"), plan.get("render_review_version"), plan.get("seo_version")) != (2, 1, 1)):
+            raise BudgetHold("Staging artifact does not match reserved formats or checks")
+        approved = campaign.setdefault("approved", {})
+        for dest in campaign["selected"]:
+            if roles[dest] in plan:
+                if state["jobs"].get(f"{worker()}:{dest}", {}).get("status") != "APPROVED":
+                    raise BudgetHold("Missing current worker quality approval")
+                approved[dest] = dict(hash=approved_hash(plan, roles[dest]), artifact=worker(),
+                                      run=os.environ["GITHUB_RUN_ID"])
+        hashes = {roles[d]: item["hash"] for d, item in approved.items()}
+        complete = set(approved) == set(roles) and not plan["errors"]
+    if complete:
+        path = model_routing.STATE_DIR / "staging-validation.json"
+        path.write_text(json.dumps(dict(sha=sha, run=worker(), hashes=hashes, artifacts=approved)))
+        checkpoint(path, repo=os.environ["QUOTA_STATE_GIT"])
+    message = ("STAGING COMPLETE" if complete else "STAGING INCOMPLETE") + ": approved " + ", ".join(sorted(approved))
+    print(message)
+    if os.getenv("GITHUB_STEP_SUMMARY"):
+        with Path(os.environ["GITHUB_STEP_SUMMARY"]).open("a") as stream:
+            print(message, file=stream)
+    if plan["errors"]:
+        raise RuntimeError("Partial staging: approved outputs preserved; investigate missing formats")
 
 
 def cli():
     action = sys.argv[1]
-    if action == "validated":
-        if os.environ.get("DRY_RUN") != "true":
-            raise RuntimeError("Only controlled staging can record validation")
-        from daily_delivery import BUNDLE, approved_hash, read
-        plan = read(BUNDLE / "plan.json")
-        if plan["errors"] or not plan.get("render_review_version") or not plan.get("seo_version"):
-            raise RuntimeError("Incomplete staging review")
-        hashes = {r: approved_hash(plan, r) for r in ("long", "short", "vertical")}
-        path = model_routing.STATE_DIR / "staging-validation.json"
-        path.write_text(json.dumps(dict(sha=os.environ["GITHUB_SHA"], run=worker(), hashes=hashes)))
-        checkpoint(path, repo=os.environ["QUOTA_STATE_GIT"])
+    if action in ("validated", "stage-work"):
+        staging_checkpoint(action)
         return
     if action == "report":
         if _path().exists():
@@ -318,6 +360,11 @@ def cli():
     print(reason)
     with Path(os.environ["GITHUB_OUTPUT"]).open("a") as out:
         print(f"ready={str(ready).lower()}\npublish_only={str(publish_only).lower()}\nformats={','.join(selected)}\nreason={reason}\nnotice={notice}", file=out)
+        if os.getenv("DRY_RUN") == "true" and selected == ["youtube"]:
+            with ledger() as state:
+                work = state["campaigns"][os.environ["GITHUB_SHA"]].get("work", {})
+                if work:
+                    print(f"work_run={work['run']}\nwork_name={work['name']}", file=out)
 
 
 if __name__ == "__main__":

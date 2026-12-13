@@ -77,14 +77,37 @@ class FreeTierTests(unittest.TestCase):
             with budget.ledger() as state:
                 self.assertEqual(state["used"], {budget.VOICE: 1})
 
-    def test_staging_single_attempt_and_production_revision_gate(self):
+    def test_staging_carries_approved_formats_across_windows_and_never_unlocks_partial(self):
         self.obs["models"][budget.STRUCTURED].update(rpd=200, remaining=200)
-        with patch.dict(os.environ, GITHUB_SHA="fixture", ZERO_BUDGET_SNAPSHOT=json.dumps(self.obs)):
-            self.assertEqual(set(budget.action_plan("new", list(budget.COSTS))), set(budget.COSTS))
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch("daily_delivery.BUNDLE", root))
+        self.enterContext(patch("daily_delivery.approved_hash", side_effect=lambda plan, role: role+"-digest"))
+        with patch.dict(os.environ, GITHUB_SHA="fixture", GITHUB_RUN_ID="1", ZERO_BUDGET_SNAPSHOT=json.dumps(self.obs)):
+            selected = budget.action_plan("new", list(budget.COSTS))
+            self.assertEqual(set(selected), {"instagram", "shorts"})
+            plan = dict(destinations=selected, errors=[], short={}, vertical={}, brand_version=2,
+                        render_review_version=1, seo_version=1)
+            for dest in selected:
+                budget.finish(dest, "APPROVED")
+            (root/"plan.json").write_text(json.dumps(plan))
+            budget.staging_checkpoint("validated")
             with self.assertRaisesRegex(budget.BudgetHold, "already attempted"):
                 budget.action_plan("new", list(budget.COSTS))
             with patch.dict(os.environ, DRY_RUN="false"), self.assertRaisesRegex(budget.BudgetHold, "Production blocked"):
                 budget.action_plan("new", list(budget.COSTS))
+            tomorrow = self.now + 86400
+            self.obs["verified_at"] = datetime.fromtimestamp(tomorrow, timezone.utc).isoformat()
+            with patch.dict(os.environ, DELIVERY_ARTIFACT="second", ZERO_BUDGET_SNAPSHOT=json.dumps(self.obs)), \
+                    patch("production_budget.time.time", return_value=tomorrow):
+                self.assertEqual(budget.action_plan("new", list(budget.COSTS)), ["youtube"])
+                (root/"plan.json").write_text(json.dumps(dict(plan, destinations=["youtube"], long={})))
+                with self.assertRaisesRegex(budget.BudgetHold, "quality approval"):
+                    budget.staging_checkpoint("validated")
+                budget.finish("youtube", "APPROVED")
+                with patch.dict(os.environ, QUOTA_STATE_GIT="fixture"), patch("production_budget.checkpoint") as persist:
+                    budget.staging_checkpoint("validated")
+                    marker = json.loads(persist.call_args.args[0].read_text())
+                    self.assertEqual(set(marker["hashes"]), {"vertical", "short", "long"})
 
     def test_front_door_quota_response_waits_instead_of_switching_models(self):
         err = RuntimeError("daily quota exceeded")
