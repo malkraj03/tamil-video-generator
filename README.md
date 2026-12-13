@@ -1,8 +1,8 @@
 # Tamil Video Generator
 
 The production GitHub Actions workflow is scheduled **daily at 15:30 Asia/Kolkata**,
-renders a 6–10 minute YouTube documentary, a standalone fact Short and a
-45–75 second serialized Instagram Reel, then uploads after QC. This is a generation start
+alternating a serialized Instagram Reel plus a standalone fact Short (A)
+with one 6–10 minute YouTube documentary (B). This is an orchestration target
 time, not a guaranteed public release time. Pushing code runs a names-only
 credential check, **not** a public upload. Manual dispatch defaults to dry-run.
 
@@ -61,11 +61,11 @@ and artifact storage within your included allowance and **block paid overages**
 in the account's billing settings. Use Gmail or an unbilled plan for alerts.
 This policy does not apply to separately deployed legacy Cloud Run services.
 
-At **03:15 IST** a second schedule checks for an interrupted release. It does
-not start a new episode when no work is outstanding. A generation checkpoint
+There is only **one daily production trigger**. It resumes the unfinished
+slot before creating another. A generation checkpoint
 lets it retry even when neither render finished; after upload has started it
-restores the frozen bundle and only repairs missing formats. Neither schedule
-can override an exhausted provider quota, revoked credential, unavailable
+restores the frozen bundle and only repairs missing formats. The schedule cannot
+override an exhausted provider quota, revoked credential, unavailable
 runner, expired required artifact or ambiguous upload receipt. Such cases
 remain visible rather than silently publishing incomplete or duplicate work.
 

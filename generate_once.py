@@ -11,9 +11,11 @@ Usage:
 """
 
 import argparse
+import hashlib
 import json
 import logging
 import os
+import shutil
 import sys
 from datetime import datetime
 from pathlib import Path
@@ -140,6 +142,17 @@ def run_pipeline(skip_upload: bool = False, resolution: str = "1920x1080",
         from gemini_engine import GeminiEngine
         gemini = GeminiEngine()
         stage = "topic, script or motion footage"
+        work = config.TEMP_DIR / "cycle-work" if os.getenv("DOCUMENTARY_TRANCHE") == "true" else None
+        if work and (work / "draft.json").exists():
+            resume_draft = work / "draft.json"
+            saved = json.loads(resume_draft.read_text())
+            for asset in set(saved["scene_images"] + saved["scene_videos"]):
+                path = Path(asset)
+                if path.parent != work:
+                    raise ValueError("Restored documentary asset outside slot checkpoint")
+                with path.open("rb") as stream:
+                    if hashlib.file_digest(stream, "sha256").hexdigest() != path.stem:
+                        raise ValueError("Restored documentary asset hash mismatch")
         if resume_draft:
             run_id, topic_data, script, scenes, scene_images, scene_videos = _load_draft(resume_draft)
             from editorial_review import fingerprint
@@ -156,8 +169,27 @@ def run_pipeline(skip_upload: bool = False, resolution: str = "1920x1080",
 
         from tts_engine import TTSEngine
         from dataclasses import asdict
-        tts = TTSEngine(category=topic_data.get("category", ""),
-                        topic=topic_data["topic"])
+        locked = json.loads((work/"identity.json").read_text()) if work and (work/"identity.json").is_file() else None
+        tts = TTSEngine(category=topic_data.get("category", ""), topic=topic_data["topic"],
+                        **({"expressive_voice": locked[2]} if locked else {}))
+        if work:
+            work.mkdir(exist_ok=True)
+            identity = [os.environ["PRODUCTION_CYCLE_ID"], tts._narrator.model, tts.narration_profile.voice]
+            identity_path = work / "identity.json"
+            if identity_path.exists() and json.loads(identity_path.read_text()) != identity:
+                raise ValueError("Documentary checkpoint cycle, voice or model mismatch")
+            identity_path.write_text(json.dumps(identity))
+            if not resume_draft:
+                def keep(source):
+                    source = Path(source)
+                    with source.open("rb") as stream:
+                        digest = hashlib.file_digest(stream, "sha256").hexdigest()
+                    target = work / (digest + source.suffix)
+                    if not target.exists():
+                        shutil.copyfile(source, target)
+                    return target
+                scene_images = [keep(p) for p in scene_images]
+                scene_videos = [keep(p) if p else p for p in scene_videos]
         # Keep an editorial checkpoint if a provider fails later in the run.
         (config.TEMP_DIR / f"{run_id}_draft.json").write_text(json.dumps({
             "run_id": run_id, "topic": topic_data, "script": script,
@@ -167,6 +199,8 @@ def run_pipeline(skip_upload: bool = False, resolution: str = "1920x1080",
                                   if tts.narration_profile else None),
             "speech_model": tts._narrator.model if tts._narrator else None,
         }, ensure_ascii=False, indent=2), encoding="utf-8")
+        if work and not resume_draft:
+            shutil.copyfile(config.TEMP_DIR / f"{run_id}_draft.json", work / "draft.json")
         # ── STEP 6: TTS ──────────────────────────────────────
         logger.info("=" * 60)
         logger.info("STEP 6: Generating Tamil narration audio...")

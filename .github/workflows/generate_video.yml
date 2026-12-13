@@ -4,8 +4,8 @@ on:
     branches: [main]
     paths: ['**.py', 'requirements.txt', 'animation/**', '.github/workflows/generate_video.yml']
   schedule:
-    - cron: '0 10 * * *' # Start at 15:30 IST; publishing follows rendering.
-    - cron: '45 21 * * *' # 03:15 IST: resume pending deliveries only.
+    - cron: '30 15 * * *'
+      timezone: Asia/Kolkata
   workflow_dispatch:
     inputs:
       dry_run:
@@ -49,6 +49,7 @@ jobs:
     timeout-minutes: 240
     outputs:
       diagnostic: ${{ steps.diagnose.outputs.summary }}
+      cycle_report: ${{ steps.cycle_report.outputs.summary }}
       budget_notice: ${{ steps.admit.outputs.notice || (steps.prepare.outputs.waiting == 'true' && 'WAITING_FOR_QUOTA during production; no media was published') }}
       failed_stage: ${{ steps.repair.outcome == 'failure' && 'Missing media repair' || steps.prepare.outcome == 'failure' && 'Generation or quality checks' || steps.publish.outcome == 'failure' && 'Platform delivery (check individual receipts)' || 'Runner setup, recovery, or artifact handling' }}
     permissions:
@@ -56,8 +57,9 @@ jobs:
       actions: read
     env:
       DRY_RUN: ${{ inputs.dry_run || false }}
-      RECOVERY_ONLY: ${{ github.event_name == 'schedule' && github.event.schedule == '45 21 * * *' }}
       DELIVERY_ARTIFACT: delivery-${{ github.run_id }}-${{ github.run_attempt }}
+      BUDGET_WORKER_ID: delivery-${{ github.run_id }}-${{ github.run_attempt }}
+      TTS_RECOVERY_HEADROOM: ${{ vars.TTS_RECOVERY_HEADROOM || '1' }}
       TTS_PROVIDER: gemini
       FREE_TIER_ONLY: 'true'
       COST_MODE: ZERO_BUDGET
@@ -105,9 +107,10 @@ jobs:
         env:
           FREE_TIER_ONLY: 'false' # Test both policies with mocked providers.
           COST_MODE: offline
+          BUDGET_WORKER_ID: ''
           MODEL_FALLBACK_DAYS: '0'
           PIPELINE_FALLBACK_DAYS: '0'
-        run: python -m unittest test_free_tier test_seo test_audit test_resilience test_render_contracts test_daily_delivery -q
+        run: python -m unittest test_daily_cycle test_free_tier test_seo test_audit test_resilience test_render_contracts test_daily_delivery -q
 
       - name: Look for the previous scheduler's series cursor (migration only)
         uses: actions/cache/restore@v4
@@ -147,29 +150,21 @@ jobs:
 
       - name: Select a fresh or interrupted delivery
         id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
+          STATE_ENCRYPTION_KEY: ${{ secrets.STATE_ENCRYPTION_KEY }}
         run: |
-          python - <<'PY'
-          import json, os
-          from datetime import datetime
-          from zoneinfo import ZoneInfo
-          from config import STATE_DIR
-          path = STATE_DIR / "delivery.json"
-          journal = json.loads(path.read_text()) if path.exists() else {}
-          pending = journal.get("pending")
-          today = datetime.now(ZoneInfo("Asia/Kolkata")).date().isoformat()
-          mode = "resume" if pending else "done" if journal.get("completed_day") == today else "new"
-          if os.environ["RECOVERY_ONLY"] == "true" and not (pending or journal.get("preparing")):
-              mode = "done"
-          if os.environ["DRY_RUN"] == "true":
-              mode = "new"
-              if path.exists():
-                  # Dry runs use a local-only journal, never the durable cursor.
-                  path.write_text(json.dumps({k:v for k,v in journal.items() if k not in ("pending","preparing","completed_day")}))
-          with open(os.environ["GITHUB_OUTPUT"], "a") as f:
-              print("mode="+mode, file=f)
-              if mode == "resume":
-                  print("run_id="+pending["run_id"], "artifact="+pending["artifact"], sep="\n", file=f)
-          PY
+          RUN_CREATED_AT=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" --jq .created_at)
+          export RUN_CREATED_AT
+          python daily_cycle.py plan
+      - name: Bind worker to claimed cycle
+        env:
+          CYCLE: ${{ steps.plan.outputs.cycle_id }}
+          SLOT: ${{ steps.plan.outputs.slot }}
+        run: |
+          echo "PRODUCTION_CYCLE_ID=$CYCLE" >> "$GITHUB_ENV"
+          if [[ "$SLOT" == B ]]; then echo "DOCUMENTARY_TRANCHE=true" >> "$GITHUB_ENV"; fi
       - name: Recover exact prepared files
         if: steps.plan.outputs.mode == 'resume'
         env:
@@ -201,6 +196,13 @@ jobs:
           restore-keys: |
             generation-${{ env.DRY_RUN }}-
             ${{ env.DRY_RUN == 'false' && 'generation-v2-' || 'no-legacy-staging-cache-' }}
+      - name: Restore exact unfinished documentary
+        if: steps.plan.outputs.work_name != '' && steps.admit.outputs.ready == 'true' && steps.plan.outputs.mode == 'new'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WORK_RUN: ${{ steps.plan.outputs.work_run }}
+          WORK_NAME: ${{ steps.plan.outputs.work_name }}
+        run: gh run download "$WORK_RUN" --name "$WORK_NAME" --dir temp/cycle-work
       - name: Generate and validate narrated releases
         id: prepare
         if: steps.plan.outputs.mode == 'new' && steps.admit.outputs.ready == 'true'
@@ -214,9 +216,26 @@ jobs:
           YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
           STATE_ENCRYPTION_KEY: ${{ secrets.STATE_ENCRYPTION_KEY }}
         run: python daily_delivery.py prepare
+      - name: Preserve unfinished documentary inputs and completed speech
+        id: work
+        if: ${{ !cancelled() && steps.plan.outputs.slot == 'B' && (steps.prepare.outcome == 'failure' || steps.prepare.outputs.waiting == 'true') && hashFiles('temp/cycle-work/draft.json') != '' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: documentary-work-${{ github.run_id }}-${{ github.run_attempt }}
+          path: temp/cycle-work/
+          retention-days: 14
+          compression-level: 0
+          if-no-files-found: error
+      - name: Checkpoint the confirmed intermediate artifact
+        if: ${{ !cancelled() && steps.work.outcome == 'success' }}
+        env:
+          WORK_NAME: documentary-work-${{ github.run_id }}-${{ github.run_attempt }}
+          YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
+          STATE_ENCRYPTION_KEY: ${{ secrets.STATE_ENCRYPTION_KEY }}
+        run: python daily_cycle.py work
       - name: Restore missing media without replacing confirmed uploads
         id: repair
-        if: steps.plan.outputs.mode == 'resume' && steps.admit.outputs.ready == 'true'
+        if: steps.plan.outputs.mode == 'resume' && steps.admit.outputs.ready == 'true' && steps.admit.outputs.publish_only != 'true'
         env:
           YOUTUBE_DATA_API_KEY: ${{ secrets.YOUTUBE_DATA_API_KEY }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
@@ -228,7 +247,7 @@ jobs:
         run: |
           python daily_delivery.py repair
       - name: Keep original artifact pointer when no replacement was prepared
-        if: steps.plan.outputs.mode == 'resume' && steps.repair.outputs.repaired == 'false'
+        if: steps.plan.outputs.mode == 'resume' && (steps.repair.outputs.repaired == 'false' || steps.admit.outputs.publish_only == 'true')
         run: echo "DELIVERY_ARTIFACT=$RECOVERED_ARTIFACT" >> "$GITHUB_ENV"
       - name: Keep expensive completed speech even on partial failure
         if: always() && steps.admit.outputs.ready == 'true' && (steps.plan.outputs.mode == 'new' || steps.repair.outputs.repaired == 'true' || steps.repair.outcome == 'failure')
@@ -248,6 +267,7 @@ jobs:
           path: temp/delivery/*.rejected.json
           retention-days: 3
       - name: Freeze validated files before any upload
+        id: frozen
         if: steps.admit.outputs.ready == 'true' && steps.prepare.outputs.waiting != 'true' && (steps.plan.outputs.mode == 'new' || steps.repair.outputs.repaired == 'true')
         uses: actions/upload-artifact@v4
         with:
@@ -256,6 +276,12 @@ jobs:
           retention-days: 14
           compression-level: 0
           if-no-files-found: error
+      - name: Record approved inventory before staging or publishing
+        if: steps.frozen.outcome == 'success' && env.DRY_RUN != 'true'
+        env:
+          YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
+          STATE_ENCRYPTION_KEY: ${{ secrets.STATE_ENCRYPTION_KEY }}
+        run: python daily_delivery.py freeze
       - name: Check all outputs in dry-run mode
         if: env.DRY_RUN == 'true' && steps.admit.outputs.ready == 'true' && steps.prepare.outputs.waiting != 'true'
         env:
@@ -325,10 +351,22 @@ jobs:
         env:
           JOB_STATUS: ${{ job.status }}
         run: echo "summary=$(python3 scripts/failure_context.py)" >> "$GITHUB_OUTPUT"
+      - name: Consolidate cycle results
+        id: cycle_report
+        if: ${{ !cancelled() && steps.plan.outputs.cycle_id != '' }}
+        env:
+          RESERVATION: ${{ env.BUDGET_WORKER_ID }}
+          PLAN_MODE: ${{ steps.plan.outputs.mode }}
+          JOB_RESULT: ${{ job.status }}
+          ADMITTED: ${{ steps.admit.outputs.ready }}
+          BUDGET_REASON: ${{ steps.admit.outputs.reason }}
+          YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
+          STATE_ENCRYPTION_KEY: ${{ secrets.STATE_ENCRYPTION_KEY }}
+        run: python daily_cycle.py report
 
   notify-failure:
     needs: deliver
-    if: ${{ always() && (needs.deliver.result == 'failure' || (needs.deliver.result == 'success' && (needs.deliver.outputs.diagnostic != '' || needs.deliver.outputs.budget_notice != ''))) && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && !inputs.dry_run)) }}
+    if: ${{ always() && ((github.event_name == 'schedule' && github.run_attempt == '1') || (github.event_name == 'workflow_dispatch' && !inputs.dry_run && (needs.deliver.result == 'failure' || needs.deliver.outputs.cycle_report != ''))) }}
     runs-on: ubuntu-latest
     timeout-minutes: 3
     permissions:
@@ -348,6 +386,8 @@ jobs:
           ALERT_SEVERITY: ${{ needs.deliver.result == 'success' && 'WARNING' || (needs.deliver.outputs.diagnostic == '' && 'CRITICAL' || 'ERROR') }}
           DELIVERY_DIAGNOSTIC: ${{ needs.deliver.outputs.budget_notice || needs.deliver.outputs.diagnostic }}
           BUDGET_NOTICE: ${{ needs.deliver.outputs.budget_notice }}
+          DAILY_REPORT: ${{ needs.deliver.outputs.cycle_report || (needs.deliver.result == 'skipped' && 'Production disabled; no job started.') || 'No cycle report; check setup, duplicate admission or legacy recovery.' }}
+          RUN_RESULT: ${{ needs.deliver.result }}
         run: python3 scripts/email_failure.py
       - name: Record notification outcome independently of production
         if: always()

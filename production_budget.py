@@ -72,7 +72,7 @@ def snapshot(now):
 
 
 def worker():
-    return os.environ.get("DELIVERY_ARTIFACT", "local")
+    return os.getenv("BUDGET_WORKER_ID") or os.environ.get("DELIVERY_ARTIFACT", "local")
 
 
 def _path():
@@ -107,7 +107,7 @@ def ledger():
                 raise
 
 
-def admit(destinations, *, require_all=False, now=None):
+def admit(destinations, *, require_all=False, now=None, cycle=False):
     now = time.time() if now is None else now
     d = snapshot(now)
     day, reset = day_bounds(now)
@@ -133,6 +133,12 @@ def admit(destinations, *, require_all=False, now=None):
         free = {m: max(0, d["models"][m]["remaining"] - state["used"].get(m, 0)
                        - sum(j.get("reserved", {}).get(m, 0) for j in jobs.values())) for m in COSTS["youtube"]}
         chosen = []
+        allocation = {}
+        if cycle:
+            headroom = int(os.getenv("TTS_RECOVERY_HEADROOM", "1"))
+            if headroom < 1:
+                raise BudgetHold("Invalid TTS recovery allowance")
+            free[VOICE] = max(0, free[VOICE] - headroom)
         prior = {dest: max((j.get("approved_at", 0) for j in jobs.values() if j["format"] == dest), default=0)
                  for dest in destinations}
         for dest in sorted(destinations, key=lambda dest: (prior[dest], list(COSTS).index(dest))):
@@ -142,9 +148,14 @@ def admit(destinations, *, require_all=False, now=None):
                 essential.add(f"reference_selection/{STRUCTURED}")
             if essential & held:
                 continue
-            if all(free[m] >= n for m, n in COSTS[dest].items()):
+            envelope = COSTS[dest].copy()
+            if cycle and dest == "youtube":
+                # A tranche is permission to produce chapters, never to publish a partial film.
+                envelope[VOICE] = min(envelope[VOICE], free[VOICE])
+            if envelope[VOICE] and all(free[m] >= n for m, n in envelope.items()):
                 chosen.append(dest)
-                for m, n in COSTS[dest].items():
+                allocation[dest] = envelope
+                for m, n in envelope.items():
                     free[m] -= n
                 if not require_all:
                     break
@@ -156,7 +167,8 @@ def admit(destinations, *, require_all=False, now=None):
                 raise BudgetHold("Duplicate worker admission")
             jobs[ident] = dict(format=dest, planned_day=day, started=now, required=COSTS[dest],
                                status="RESERVED" if dest in chosen else "WAITING_FOR_QUOTA",
-                               reserved=COSTS[dest].copy() if dest in chosen else {}, used={},
+                               allocated=allocation[dest] if dest in chosen else {},
+                               reserved=allocation[dest].copy() if dest in chosen else {}, used={},
                                lease_until=min(reset, now+4*3600), verified_at=d["verified_at"])
         state.update(forecast=chosen, verified_at=d["verified_at"])
     return chosen
@@ -223,10 +235,11 @@ def action_plan(mode, needed):
             raise BudgetHold("Controlled dry run already attempted for this revision")
     if mode == "done":
         return []
-    snapshot(time.time())
     if not needed:
         return []  # Already frozen and reviewed: upload requires no generation reservation.
-    selected = admit(needed, require_all=dry or mode == "resume")
+    snapshot(time.time())
+    cycle = bool(os.getenv("PRODUCTION_CYCLE_ID")) and not dry
+    selected = admit(needed, require_all=dry or cycle or mode == "resume", cycle=cycle)
     if selected and dry:
         with ledger() as state:
             state.setdefault("attempted", []).append(os.environ["GITHUB_SHA"])
@@ -262,7 +275,13 @@ def cli():
     if mode == "new" and os.getenv("DRY_RUN") != "true":
         journal = model_routing.STATE_DIR / "delivery.json"
         if journal.exists():
-            needed = json.loads(journal.read_text()).get("preparing", {}).get("destinations", needed)
+            saved = json.loads(journal.read_text())
+            if saved.get("cycle"):
+                from daily_cycle import BUNDLES
+                if saved["cycle"]["cycle_id"] != os.getenv("PRODUCTION_CYCLE_ID"):
+                    raise BudgetHold("Cannot admit a different production cycle")
+                needed = BUNDLES[saved["cycle"]["current_slot"]]
+            needed = saved.get("preparing", {}).get("destinations", needed)
     if mode == "resume":
         from daily_delivery import BUNDLE, JOURNAL, _role, read
         plan = read(BUNDLE / "plan.json")
@@ -276,6 +295,16 @@ def cli():
         reason = "reserved" if ready else "WAITING_FOR_QUOTA"
     except BudgetHold as exc:
         ready, selected, reason = False, [], str(exc)
+    publish_only = mode == "resume" and not selected and ready
+    if mode == "resume" and not ready and any(
+            _role(plan, dest) in plan and dest not in pending["receipts"] for dest in pending["destinations"]):
+        # Recheck staging authorization independently. A generation hold must not
+        # suppress a previously approved upload or invoke an unreserved repair.
+        try:
+            action_plan(mode, [])
+            publish_only = ready = True
+        except BudgetHold:
+            pass
     notice = ""
     if not ready and mode != "done":
         with ledger() as state:
@@ -288,7 +317,7 @@ def cli():
             state.pop("delay", None)
     print(reason)
     with Path(os.environ["GITHUB_OUTPUT"]).open("a") as out:
-        print(f"ready={str(ready).lower()}\nformats={','.join(selected)}\nreason={reason}\nnotice={notice}", file=out)
+        print(f"ready={str(ready).lower()}\npublish_only={str(publish_only).lower()}\nformats={','.join(selected)}\nreason={reason}\nnotice={notice}", file=out)
 
 
 if __name__ == "__main__":

@@ -26,7 +26,7 @@ import edge_tts
 from pydub import AudioSegment
 from pydub.effects import compress_dynamic_range, high_pass_filter, low_pass_filter, normalize
 
-from config import AUDIO_DIR, TTS_VOICE, TTS_DEFAULT_RATE, TTS_HOOK_RATE
+from config import AUDIO_DIR, TEMP_DIR, TTS_VOICE, TTS_DEFAULT_RATE, TTS_HOOK_RATE
 
 logger = logging.getLogger(__name__)
 
@@ -167,7 +167,8 @@ class TTSEngine:
             self._narrator = GeminiNarrator(
                 model=os.getenv("GEMINI_TTS_MODEL", "gemini-3.8-flash-tts"),
                 voice=self.narration_profile.voice,
-                cache_dir=self.output_dir / "speech_cache",
+                cache_dir=(TEMP_DIR / "cycle-work" / "speech" if os.getenv("DOCUMENTARY_TRANCHE") == "true"
+                           else self.output_dir / "speech_cache"),
                 purpose="short" if purpose == "short" else self.narration_profile.purpose,
             )
             logger.info("Narration profile: %s (%s, %s delivery)",

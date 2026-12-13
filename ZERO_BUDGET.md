@@ -47,8 +47,11 @@ Refresh after each midnight Pacific; no automatic assumption of a full refill.
 Updating remaining capacity within a day conservatively also subtracts the
 worker's recorded use. Shared use outside this worker invalidates the forecast.
 
-The production planner chooses one affordable format per new delivery, giving
-precedence to the least recently approved. Reservations estimate calls, not
+The production planner claims one daily IST invocation under Actions concurrency.
+It starts at A (Reel + separate Short, 16/22/6), then B (one documentary,
+10/18/10). A date change never advances the bundle. All its publication IDs
+must be confirmed. Pre-existing pending deliveries drain before cycle activation.
+Reservations estimate calls, not
 confirmed provider consumption. Model columns below: creative Flash,
 structured Lite, approved expressive TTS. Budgets are **planning estimates**.
 
@@ -58,6 +61,26 @@ structured Lite, approved expressive TTS. Budgets are **planning estimates**.
 | Short | 9 | 12 | 3 |
 | Documentary | 10 | 18 | 10 |
 | Controlled all-format dry run | 26 | 40 | 16 |
+
+`TTS_RECOVERY_HEADROOM` (default/minimum 1) is held out of the daily
+production balance, not treated as a provider limit. Day A is admitted together.
+Day B may reserve a smaller positive speech tranche; no partial film is
+published. On a normal quota stop, a separate 14-day artifact carries the
+approved draft, hash-named source media, pinned voice/model and synthesized
+chapters. The encrypted journal records the artifact only after successful
+upload. An unavailable required artifact stops recovery. A hard runner loss
+before artifact upload can lose work since the last checkpoint. Completed
+final exports and platform receipts remain separate from work artifacts.
+
+The job tracks approved inventory against targets of 5-7 Reels, 5 Shorts and 2
+documentaries. Within a slot the lowest relative inventory is served first.
+It does not pre-generate unpublished future episodes, advance the series
+cursor before a publishing receipt, or launch extra jobs to fill buffers.
+Three unsuccessful non-quota invocations hold the slot for operator review.
+Reconcile uncertain uploads with the platform before any manual recovery;
+do not reset receipts. Current-day observation and same-revision staging
+approval rules still apply. Independent frozen-asset publication does not
+require a fresh **generation** allowance.
 
 Do not start the controlled run if a project's daily maximum is below those
 estimates. A reset alone cannot fix a daily maximum below the requirement.

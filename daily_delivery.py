@@ -14,6 +14,7 @@ from zoneinfo import ZoneInfo
 
 import config
 import free_tier
+import daily_cycle
 import production_budget as budget
 from automation_runner import run_instagram_pipeline
 from daily_state import save
@@ -144,7 +145,11 @@ def facts_short(day):
 
 def _brand_assets(plan, needed):
     changed = False
-    for dest, role, render in (("shorts", "short", facts_short), ("instagram", "vertical", story)):
+    renderers = {"shorts": ("short", facts_short), "instagram": ("vertical", story)}
+    for dest in needed:
+        if dest not in renderers:
+            continue
+        role, render = renderers[dest]
         if dest not in needed or role in plan:
             continue
         issue = f"Missing {dest} production"
@@ -235,6 +240,11 @@ def prepare(day, journal, resolution):
                                                   "destinations": formats})
         save(JOURNAL, journal)
         plan.update(intent)
+        if journal.get("cycle"):
+            cycle = journal["cycle"]
+            if set(formats) != set(daily_cycle.BUNDLES[cycle["current_slot"]]) or cycle["cycle_id"] != os.getenv("PRODUCTION_CYCLE_ID"):
+                raise ValueError("Reservation does not identify the current production bundle")
+            plan["cycle_id"] = cycle["cycle_id"]
     try:
         if "youtube" in formats:
             add_long(plan, resolution)
@@ -245,7 +255,7 @@ def prepare(day, journal, resolution):
         plan.pop("long", None)
         plan["errors"].append("Long-form generation failed")
 
-    _brand_assets(plan, formats)
+    _brand_assets(plan, daily_cycle.production_order(journal, formats) if journal.get("cycle") else formats)
     if not any(plan.get(k) for k in ("long", "short", "vertical")):
         if free_tier.enabled():
             with budget.ledger() as state:
@@ -370,12 +380,18 @@ def send_reel(path, caption, remember, cover_offset_ms=None):
     return client.upload_reel(str(path), caption, video_url=url, before_publish=remember, **options)
 
 
-def deliver(plan, journal, artifact, run_id, destinations):
+def deliver(plan, journal, artifact, run_id, destinations, *, freeze_only=False):
     day = plan["day"]
     if journal.get("completed_day") == day:
         return
     pending = journal.setdefault("pending", dict(day=day, artifact=artifact, run_id=run_id,
                                                   destinations=destinations, receipts={}))
+    if journal.get("cycle"):
+        if plan.get("cycle_id") != journal["cycle"]["cycle_id"]:
+            raise ValueError("Frozen bundle does not identify the current cycle")
+        if (plan.get("brand_version"), plan.get("render_review_version"), plan.get("seo_version")) != (2, 1, 1):
+            raise ValueError("Cycle delivery requires independent editorial, audiovisual and SEO approval")
+        daily_cycle.progress(journal, pending)
     # Check every attempted destination before any new upload, even if the
     # artifact pointer hasn't changed. A plan and MP4 can agree with each
     # other without matching the media identified by the durable receipt.
@@ -394,7 +410,17 @@ def deliver(plan, journal, artifact, run_id, destinations):
         if journal["preparing"].get("generation_key") != plan.get("generation_key"):
             raise ValueError("Prepared bundle does not match the generation checkpoint")
         del journal["preparing"]
+    if journal.get("cycle") and freeze_only:
+        stock = journal.setdefault("approved_inventory", {})
+        for dest in pending["destinations"]:
+            role = _role(plan, dest)
+            if role in plan and not pending["receipts"].get(dest, {}).get("id"):
+                digest = approved_hash(plan, role)
+                stock[f"{plan['cycle_id']}:{dest}"] = dict(destination=dest, sha256=digest,
+                    artifact=artifact, run_id=run_id, cycle_id=plan["cycle_id"])
     save(JOURNAL, journal)
+    if freeze_only:
+        return
     receipts, failures = pending["receipts"], []
     yt = None
     for channel in pending["destinations"]:
@@ -448,6 +474,10 @@ def deliver(plan, journal, artifact, run_id, destinations):
             LOG.error("%s incomplete: %s", channel, type(exc).__name__)
             failures.append(channel)
     if failures:
+        daily_cycle.progress(journal, pending)
+        for dest in journal.get("cycle", {}).get("completed_platforms", []):
+            journal.get("approved_inventory", {}).pop(f"{plan['cycle_id']}:{dest}", None)
+        save(JOURNAL, journal)
         raise RuntimeError(f"Incomplete destinations: {', '.join(failures)}; retaining bundle")
     vertical = plan.get("vertical", {})
     if receipts.get("instagram") and vertical.get("series_id"):
@@ -465,6 +495,9 @@ def deliver(plan, journal, artifact, run_id, destinations):
         journal["last_vertical"] = "story" if vertical.get("series_id") else "facts"
         journal["premiere_sent"] = journal.get("premiere_sent", False) or vertical.get("premiere", False)
     journal.update(completed_day=day, last_receipts=receipts)
+    daily_cycle.complete(journal, pending)
+    for dest in receipts:
+        journal.get("approved_inventory", {}).pop(f"{plan.get('cycle_id')}:{dest}", None)
     for channel in receipts:
         role = _role(plan, channel)
         if plan[role].get("seo_opening"):
@@ -478,13 +511,13 @@ def deliver(plan, journal, artifact, run_id, destinations):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=["prepare", "repair-long", "repair", "publish"])
+    parser.add_argument("action", choices=["prepare", "repair-long", "repair", "freeze", "publish"])
     parser.add_argument("--resolution", choices=["1920x1080", "1280x720"], default="1920x1080")
     parser.add_argument("--skip-youtube", action="store_true")
     parser.add_argument("--skip-instagram", action="store_true")
     args = parser.parse_args()
     journal = read(JOURNAL) if JOURNAL.exists() else {}
-    day = datetime.now(ZoneInfo("Asia/Kolkata")).date().isoformat()
+    day = journal.get("cycle", {}).get("scheduled_date") or datetime.now(ZoneInfo("Asia/Kolkata")).date().isoformat()
     if journal.get("completed_day") == day and not journal.get("pending"):
         LOG.info("Today's bundle has already been delivered")
         return
@@ -501,7 +534,7 @@ def main():
         plan = read(BUNDLE / "plan.json")
         channels = [c for c in channels if c in plan.get("destinations", channels)]
         deliver(plan, journal, os.environ["DELIVERY_ARTIFACT"],
-                os.environ["GITHUB_RUN_ID"], channels)
+                os.environ["GITHUB_RUN_ID"], channels, freeze_only=args.action == "freeze")
 
 
 if __name__ == "__main__":
