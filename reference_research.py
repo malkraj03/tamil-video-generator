@@ -35,8 +35,12 @@ def select_notes(raw, pages):
         pairs = json.loads(raw)
     except ValueError:
         raise RejectedOutput("Evidence selection was not JSON") from None
-    if not isinstance(pairs, list) or not 4 <= len(pairs) <= 8:
-        raise RejectedOutput("Insufficient relevant evidence or invalid selection count")
+    if pairs == []:
+        raise RejectedOutput("Selector abstained: retrieved passages do not support the lead")
+    if not isinstance(pairs, list):
+        raise RejectedOutput("Evidence selection must be an array")
+    if not 4 <= len(pairs) <= 8:
+        raise RejectedOutput(f"Evidence selection needs 4-8 passages; received {len(pairs)}")
     notes, urls = [], []
     for pair in pairs:
         if not isinstance(pair, list) or len(pair) != 2 or not all(type(i) is int and i >= 0 for i in pair):

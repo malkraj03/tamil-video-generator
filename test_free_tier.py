@@ -20,7 +20,8 @@ class FreeTierTests(unittest.TestCase):
                                      MODEL_FALLBACK_DAYS="0", PIPELINE_FALLBACK_DAYS="0"))
         root = self.enterContext(tempfile.TemporaryDirectory())
         self.enterContext(patch("model_routing.STATE_DIR", Path(root)))
-        self.now = time.time()
+        # Serialize and replay the same instant without rounding a float into the future.
+        self.now = int(time.time())
         limits = {m: dict(free=True, rpm=3, rpd=35, remaining=35, tpm=100_000, max_input_tokens=10_000)
                   for m in budget.COSTS["youtube"]}
         self.obs = dict(models=limits, verified_at=datetime.fromtimestamp(self.now, timezone.utc).isoformat(),

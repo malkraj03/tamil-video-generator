@@ -5,6 +5,7 @@ import re
 from datetime import date, datetime
 from zoneinfo import ZoneInfo
 
+import free_tier
 from gemini_engine import GeminiEngine, _clean_json, _generate_with_retry
 from instagram_reel_engine import ReelDurationError, render_instagram_reel
 from editorial_review import review_vertical
@@ -81,8 +82,11 @@ def produce(release_day=None):
     for offset in range(2):
         category = CATEGORIES[(start + offset) % len(CATEGORIES)]
         try:
-            topic = engine.research_topic(engine.generate_topic(category=category, short=True),
-                                          as_of=today.isoformat() if category == "Trending Topics" else None)
+            if offset and free_tier.enabled() and category != "Trending Topics":
+                topic = engine.reference_first_short(category)
+            else:
+                topic = engine.research_topic(engine.generate_topic(category=category, short=True),
+                                              as_of=today.isoformat() if category == "Trending Topics" else None)
         except (ValueError, RoutesExhausted) as exc:
             if offset or (isinstance(exc, RoutesExhausted) and (exc.stage != "research" or category != "Trending Topics")):
                 raise

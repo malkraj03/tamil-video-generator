@@ -133,6 +133,50 @@ class RenderContracts(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Unsupported"):
             validate_sheet(sheet, topic, today)
 
+    def test_malformed_editorial_response_retried_once_without_erasing_valid_veto(self):
+        from unittest.mock import Mock
+        from editorial_review import approve, CRITERIA, MalformedScorecard
+        good = dict(scores=dict.fromkeys(CRITERIA, 9), fixes=[], warnings=[], unsupported_claims=[])
+        invalid = json.dumps({**good, "warnings": None})
+        def review(engine, prompt, **opts):
+            raw = next(responses)
+            self.assertEqual(set(opts["response_schema"]["required"]), set(good))
+            opts["validate_response"](raw)
+            return raw
+        revise = Mock(return_value={"script":"corrected"})
+        with patch("editorial_review.request", side_effect=review) as ask:
+            responses = iter([invalid, json.dumps({**good, "unsupported_claims":["unsupported cause"]}), json.dumps(good)])
+            draft, receipt = approve(None, "fiction", {"script":"old"}, {}, revise, factual=False)
+            self.assertEqual((draft, receipt["status"], ask.call_count), ({"script":"corrected"}, "APPROVED", 3))
+            revise.assert_called_once()
+            responses = iter([invalid, invalid])
+            with self.assertRaisesRegex(MalformedScorecard, "warnings"):
+                approve(None, "fiction", {}, {}, revise, factual=False)
+
+    def test_reference_first_question_requires_independent_selection_and_records_only_accepted_lead(self):
+        from unittest.mock import Mock
+        from gemini_engine import GeminiEngine
+        from resilience import RejectedOutput
+        engine = GeminiEngine.__new__(GeminiEngine)
+        engine.model_name, engine.fallback_models, engine.client = "primary", [], Mock()
+        engine.used_topics, engine._save_used_topics = ["old lead"], Mock()
+        pages = [dict(title=f"Page {i}", url=f"https://example.org/{i}",
+                      sentences=[f"Recorded example {i}a.", f"Recorded example {i}b."]) for i in (1, 2)]
+        question = "How does the recorded example work?"
+        with patch("gemini_engine.fetch_pages", return_value=pages) as fetch, \
+                patch("gemini_engine._generate_with_retry", side_effect=[
+                    "Example subject", question, "[]", "Example subject", question, "[[0,0],[0,1],[1,0],[1,1]]"]) as ask:
+            with self.assertRaisesRegex(RejectedOutput, "abstained"):
+                engine.reference_first_short("Everyday science")
+            engine._save_used_topics.assert_not_called()
+            out = engine.reference_first_short("Everyday science")
+            self.assertIn("Recorded example 1a.", ask.call_args_list[1].args[2])
+            self.assertIn(question, ask.call_args_list[2].args[2])
+            self.assertEqual((out["topic"], len(out["evidence"]), fetch.call_count), (question, 4, 2))
+            self.assertEqual(engine.used_topics, ["old lead", question])
+            with self.assertRaisesRegex(RejectedOutput, "Current-event"):
+                engine.reference_first_short("Trending Topics")
+
     def test_research_uses_grounding_links_not_the_generated_bibliography(self):
         from unittest.mock import Mock
         from gemini_engine import GeminiEngine
