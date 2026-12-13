@@ -51,7 +51,7 @@ def validate(path, vertical, captions=None):
 
 def pack(path, role, title, description, keywords=(), **extras):
     path = Path(path)
-    validate(path, role == "vertical")
+    validate(path, role != "long")
     shutil.copyfile(path, BUNDLE / (role + ".mp4"))
     shutil.copyfile(path.with_suffix(".en.srt"), BUNDLE / (role + ".en.srt"))
     if role == "vertical":
@@ -66,6 +66,8 @@ def pack(path, role, title, description, keywords=(), **extras):
             if window.routes[0] == "designed":
                 video_covers(path, headline, cover, label, 13 if extras.get("premiere") else 2)
                 offset = attach_cover(path, cover, candidate)
+                if extras.get("series_id"):
+                    _check_vertical(candidate, config.INSTAGRAM_REEL_MIN_SECS, config.INSTAGRAM_REEL_MAX_SECS)
                 validate(candidate, True, captions=BUNDLE / "vertical.en.srt")
                 candidate.replace(BUNDLE / "vertical.mp4")
                 extras["cover_offset_ms"] = offset
@@ -77,7 +79,7 @@ def pack(path, role, title, description, keywords=(), **extras):
             candidate.unlink(missing_ok=True)
     copy = discovery_copy(description, search_ranked_keywords(keywords),
                           fiction=bool(extras.get("series_id") or extras.get("premiere")),
-                          shorts=role == "vertical")
+                          shorts=role != "long")
     return dict(title=title[:100], **copy, sha256=_fingerprint(BUNDLE / f"{role}.mp4"), **extras)
 
 
@@ -86,10 +88,42 @@ def story():
     if not result.get("success"):
         raise RuntimeError("Story could not be rendered")
     episode = read(Path(result["manifest_path"]))["episode"]
+    (BUNDLE / "story-production.json").write_text(json.dumps(episode, ensure_ascii=False), encoding="utf-8")
     return pack(result["reel_path"], "vertical", episode["part_title"],
                 "Original fiction / தொடர் கதை\n" + episode["caption"],
                 keywords=episode.get("hashtags", []),
                 series_id=episode["series_id"], part_number=episode["part_number"])
+
+
+def facts_short():
+    from fact_short import produce
+    path, script = produce()
+    (BUNDLE / "short-production.json").write_text(json.dumps(script, ensure_ascii=False), encoding="utf-8")
+    return pack(path, "short", script["part_title"], script["caption"], keywords=script["hashtags"])
+
+
+def _brand_assets(plan, needed):
+    changed = False
+    for dest, role, render in (("shorts", "short", facts_short), ("instagram", "vertical", story)):
+        if dest not in needed or role in plan:
+            continue
+        issue = f"Missing {dest} production"
+        try:
+            plan[role] = render()
+        except Exception as exc:
+            LOG.warning("%s production unavailable (%s)", dest, type(exc).__name__)
+            if issue not in plan["errors"]:
+                plan["errors"].append(issue)
+        else:
+            plan["errors"] = [e for e in plan["errors"] if e != issue]
+            changed = True
+    return changed
+
+
+def _role(plan, dest):
+    if plan.get("brand_version") == 2 and dest == "shorts":
+        return "short"
+    return "long" if dest == "youtube" else "vertical"
 
 
 def premiere():
@@ -110,7 +144,8 @@ def add_long(plan, resolution):
         # Old and new runners share this cache, but unrelated deliveries never share scripts.
         key = hashlib.sha256(release.encode()).hexdigest()
         checkpoint = config.AUDIO_DIR / "speech_cache" / "editorial" / f"{key}.json"
-    yt = run_pipeline(skip_upload=True, resolution=resolution, editorial_checkpoint=checkpoint)
+    yt = run_pipeline(skip_upload=True, resolution=resolution, editorial_checkpoint=checkpoint,
+                      make_excerpt=plan.get("brand_version") != 2)
     if not yt.get("success"):
         stage = yt.get("failure_stage", "generation")
         if os.getenv("GITHUB_ACTIONS") == "true":
@@ -118,6 +153,8 @@ def add_long(plan, resolution):
             print(f"::error title=Long-form not generated::Failed at {stage}. See the pipeline error in this step.")
         raise ValueError(f"Long render failed at {stage}")
     manifest = read(Path(yt["manifest_path"]))
+    if manifest.get("production"):
+        (BUNDLE / "documentary-production.json").write_text(json.dumps(manifest["production"], ensure_ascii=False), encoding="utf-8")
     shutil.copyfile(manifest["thumbnail_path"], BUNDLE / "thumbnail.jpg")
     plan["long"] = pack(manifest["video_path"], "long", manifest["title"], manifest["description"],
                         keywords=manifest.get("tags", []))
@@ -128,22 +165,21 @@ def prepare(day, journal, resolution):
     if journal.get("pending"):
         raise RuntimeError("Restore the pending bundle before rendering another")
     BUNDLE.mkdir(exist_ok=True)
-    plan = {"day": day, "errors": []}
+    plan = {"day": day, "errors": [], "brand_version": 2}
     if os.getenv("AUTOMATION_STATE_GIT") and os.getenv("DRY_RUN") != "true":
         # Before any provider call, record enough to restart even if no MP4 is produced.
         intent = journal.setdefault("preparing", {"day": day, "generation_key": os.environ["DELIVERY_ARTIFACT"]})
         save(JOURNAL, journal)
         plan.update(intent)
-    manifest = {}
     try:
-        manifest = add_long(plan, resolution)
+        add_long(plan, resolution)
     except Exception as exc:
         LOG.warning("Long-form unavailable (%s)", type(exc).__name__)
         plan.pop("long", None)
         plan["errors"].append("Long-form generation failed")
 
-    add_vertical(plan, journal, manifest)
-    if not (plan.get("long") or plan.get("vertical")):
+    _brand_assets(plan, ["shorts", "instagram"])
+    if not any(plan.get(k) for k in ("long", "short", "vertical")):
         raise RuntimeError("; ".join(plan["errors"]))
     (BUNDLE / "plan.json").write_text(json.dumps(plan, ensure_ascii=False), encoding="utf-8")
     for issue in plan["errors"]:
@@ -204,6 +240,14 @@ def repair_bundle(journal, resolution):
     plan = read(BUNDLE / "plan.json")
     pending = journal["pending"]
     vertical = {"shorts", "instagram"}.intersection(pending["destinations"])
+    if plan.get("brand_version") == 2:
+        missing = {dest for dest in vertical if _role(plan, dest) not in plan}
+        if any(pending["receipts"].get(dest) for dest in missing):
+            raise ValueError("Cannot replace previously attempted platform media")
+        if _brand_assets(plan, missing):
+            (BUNDLE / "plan.json").write_text(json.dumps(plan, ensure_ascii=False), encoding="utf-8")
+            repaired = True
+        return repaired
     if not vertical or "vertical" in plan:
         return repaired
     if any(pending["receipts"].get(dest) for dest in vertical):
@@ -259,7 +303,7 @@ def deliver(plan, journal, artifact, run_id, destinations):
     # other without matching the media identified by the durable receipt.
     checked = {}
     for dest, receipt in pending["receipts"].items():
-        role = "long" if dest == "youtube" else "vertical"
+        role = _role(plan, dest)
         if role not in checked:
             checked[role] = _fingerprint(BUNDLE / f"{role}.mp4")
         if checked[role] != receipt["sha256"] or checked[role] != plan.get(role, {}).get("sha256"):
@@ -276,7 +320,7 @@ def deliver(plan, journal, artifact, run_id, destinations):
     receipts, failures = pending["receipts"], []
     yt = None
     for channel in pending["destinations"]:
-        role = "long" if channel == "youtube" else "vertical"
+        role = _role(plan, channel)
         item = plan.get(role)
         if not item:
             LOG.error("%s not attempted: no validated %s in prepared bundle", channel, role)

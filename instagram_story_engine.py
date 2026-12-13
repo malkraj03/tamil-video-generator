@@ -3,8 +3,8 @@ Instagram Story Engine - generates serialized Tamil emotional/revenge/success
 story arcs for daily Instagram Reel publishing.
 
 Design goals:
-- one long arc split into 10-20 parts
-- each part is 1-2 minutes when narrated
+- one connected arc split into 8-10 parts
+- each part is 45-75 seconds when narrated
 - each part ends with a cliffhanger to encourage return viewers
 - the active series persists in a state file so daily runs continue the same story
 """
@@ -17,6 +17,7 @@ from datetime import datetime
 from typing import Dict, List, Optional
 
 from google import genai
+import first_season
 
 from config import (
     GEMINI_API_KEY, GEMINI_MODEL, GEMINI_FALLBACK_MODELS,
@@ -50,8 +51,8 @@ def _check_episode(raw, number):
     if not all(isinstance(episode.get(k), str) and episode[k].strip() for k in ("part_title", "caption")):
         raise ValueError("Story lacks a publishable title or caption")
     scenes = episode.get("scenes")
-    if not isinstance(scenes, list) or not 6 <= len(scenes) <= 9:
-        raise ValueError("Story requires six to nine narrated scenes")
+    if not isinstance(scenes, list) or not 6 <= len(scenes) <= 10:
+        raise ValueError("Story requires six to ten narrated scenes")
     lines = []
     for scene in scenes:
         if not isinstance(scene, dict) or not all(isinstance(scene.get(k), str) and scene[k].strip()
@@ -60,6 +61,26 @@ def _check_episode(raw, number):
         lines.append(" ".join(scene["narration"].split()))
     if len(set(lines)) != len(lines) or not re.search(r"[\u0b80-\u0bff]", " ".join(lines)):
         raise ValueError("Story lacks Tamil narration or repeats a scene")
+
+
+def _check_directed_episode(raw, number):
+    _check_episode(raw, number)
+    episode = json.loads(_clean_json(raw))
+    handoff = episode.get("continuity_state")
+    if not isinstance(handoff, dict) or not all(k in handoff for k in
+            ("characters_introduced", "character_status", "events", "resolved", "pending", "clues", "next_start")):
+        raise ValueError("Episode lacks continuity handoff")
+    for i, scene in enumerate(episode["scenes"], 1):
+        if scene.get("scene_number") != i or not all(scene.get(k) for k in
+                ("duration_seconds", "visual_prompt", "camera", "lighting", "music", "sound_effect", "transition")):
+            raise ValueError("Incomplete production scene")
+
+
+def _check_directed_outline(raw, count):
+    _check_outline(raw, count)
+    bible = json.loads(_clean_json(raw)).get("series_bible")
+    if not isinstance(bible, dict) or not all(bible.get(k) for k in ("cast", "relationships", "locations", "secret", "arc")):
+        raise ValueError("Missing season reference bible")
 
 
 class InstagramStoryEngine:
@@ -93,12 +114,16 @@ class InstagramStoryEngine:
         state = self.load_state()
         if state and state.get("next_part_index", 0) < len(state.get("parts", [])):
             return state
-        state = self.generate_series_outline()
+        if not state or not state.get("director_version"):
+            state = dict(first_season.outline(), series_id="third-bell-s1", director_version=1,
+                         next_part_index=0, published=[])
+        else:
+            state = self.generate_series_outline()
         self.save_state(state)
         return state
 
     def generate_series_outline(self, theme: Optional[str] = None) -> Dict:
-        """Generate a new 10-20 part story outline with cliffhangers."""
+        """Generate the bible and episode arcs for the next season."""
         part_count = random.randint(INSTAGRAM_MIN_PARTS, INSTAGRAM_MAX_PARTS)
         theme = theme or random.choice(INSTAGRAM_STORY_THEMES)
         prompt = f"""You are a master viral short-video storyteller for Tamil Instagram audiences.
@@ -137,6 +162,9 @@ Return ONLY valid JSON:
   "one_line_hook": "1 sentence hook",
   "overall_summary": "3-5 sentence summary of the full arc",
   "main_characters": ["name - role", "name - role"],
+  "series_bible": {{"cast":"named reusable character reference prompts: face, age, wardrobe, voice, behaviour",
+  "relationships":"conflicting motivations", "locations":"layout and visual geography",
+  "secret":"truth and planted clues", "arc":"beginning, midpoint reversal and final resolution"}},
   "parts": [
     {{
       "part_number": 1,
@@ -149,7 +177,7 @@ Return ONLY valid JSON:
 }}"""
         text = _generate_with_retry(
             self.client, self.model_name, prompt, fallback_models=self.fallback_models,
-            route_kind="story_outline", validate_response=lambda raw: _check_outline(raw, part_count),
+            route_kind="story_outline", validate_response=lambda raw: _check_directed_outline(raw, part_count),
         )
         data = json.loads(_clean_json(text))
         parts = data.get("parts", [])
@@ -163,6 +191,7 @@ Return ONLY valid JSON:
             "one_line_hook": data.get("one_line_hook", ""),
             "overall_summary": data.get("overall_summary", ""),
             "main_characters": data.get("main_characters", []),
+            "series_bible": data["series_bible"], "director_version": 1,
             "parts": parts,
             "next_part_index": 0,
             "published": [],
@@ -197,7 +226,7 @@ Return ONLY valid JSON:
             "and let a character's choice explain why. Revisit the opening sound or image "
             "with a changed meaning. Keep the stakes warm, not frightening; no threats to children. "
             "Treat any invented custom as this family's habit, not an authentic Tamil tradition.",
-        )[idx % 4]
+        )[idx % 5]
         ending = ("Resolve the series promise. End on a visual callback, not a next-part teaser."
                   if idx == len(parts) - 1 else
                   "Pay off THIS episode first. Only then leave one specific question for the next part.")
@@ -207,6 +236,9 @@ Series title: {state.get('series_tamil_title')}
 Theme: {state.get('theme')}
 Overall summary: {state.get('overall_summary')}
 Main characters: {', '.join(state.get('main_characters', []))}
+Fixed character and location references: {json.dumps(state.get('series_bible', {}), ensure_ascii=False)}
+Last confirmed continuity: {json.dumps(state.get('continuity_state', {}), ensure_ascii=False)}
+Earlier confirmed handoffs: {json.dumps([p.get('continuity_state') for p in state.get('published', [])[:-1]], ensure_ascii=False)}
 Recent context:
 {previous_summary}
 
@@ -218,18 +250,18 @@ Summary: {part.get('summary')}
 Cliffhanger target ending: {part.get('cliffhanger')}
 
 STRICT REQUIREMENTS:
-1. Output should create a 60-120 second Tamil reel when narrated naturally.
-2. Total narration should be roughly 150-180 spoken words; keep the complete ending.
-3. Create 6 to 9 scenes.
-4. Write like a friend telling a story: about 75% colloquial Tamil in Tamil script
-   and 25% natural English phrases. Include short quoted dialogue, reactions and
+1. Output should create a 45-75 second Tamil reel when narrated naturally.
+2. Aim for 100-130 spoken words; keep the complete ending.
+3. Create 6 to 10 scenes.
+4. Write like a friend telling a story: about 70% colloquial Tamil in Tamil script
+   and 30% natural English phrases. Include short quoted dialogue, reactions and
    subtext. Do not narrate stage directions or speaker labels. No fake crying or
    arbitrary shouting. Each sentence should be at most 22 words.
 5. Each scene must have a SHORT English overlay (2-5 words) and a concrete
    English stock-video query (2-4 words, visible action, no cinematic adjectives).
 6. {ending}
 7. Do NOT use numbered lists or markdown in narration. JSON only.
-8. Open on a dilemma in the first 3 seconds. Establish emotional stakes, plant a
+8. Open on a dilemma in the first 2 seconds. Establish emotional stakes, plant a
    clue, show a difficult choice, then reveal an earned reversal near the end.
    Where the scene allows it, give a character a funny, revealing action: they
    rehearse a brave line, for example, and say something smaller when the door
@@ -265,20 +297,32 @@ Return ONLY valid JSON:
   "part_title": "Tamil title",
   "caption": "Tamil caption: mark fiction, pose the episode's specific question without spoiling it",
   "hashtags": ["episode-specific Tamil and English search terms"],
+  "hook":"first spoken line", "thumbnail_text":"short Tamil headline", "teaser":"no spoilers; empty for finale",
+  "continuity_state": {{"characters_introduced":[], "character_status":"where everyone stands",
+    "events":[], "resolved":[], "pending":[], "clues":[], "next_start":"exact handoff image"}},
   "scenes": [
     {{
       "overlay_text": "short English text",
       "narration": "conversational Tamil-English narration and dialogue",
       "shot_direction": "framing, a visible action, and what changes in this shot; never spoken",
+      "scene_number":1, "duration_seconds":8, "location":"specific environment", "characters":["name"],
+      "emotion":"subtext", "camera":"angle and movement", "lighting":"colour and motivated light",
+      "visual_prompt":"standalone 9:16 prompt repeating the cast reference and location; no generated text",
+      "music":"score cue or silence", "sound_effect":"one motivated sound", "transition":"edit to next scene",
       "visual_query": "english stock video query"
     }}
   ]
 }}"""
-        text = _generate_with_retry(
-            self.client, self.model_name, prompt, fallback_models=self.fallback_models,
-            route_kind="story_script", validate_response=lambda raw: _check_episode(raw, part["part_number"]),
-        )
-        episode = json.loads(_clean_json(text))
+        if state["series_id"] == "third-bell-s1" and idx == 0:
+            episode = first_season.pilot()
+        else:
+            text = _generate_with_retry(
+                self.client, self.model_name, prompt, fallback_models=self.fallback_models,
+                route_kind="story_script", validate_response=lambda raw: _check_directed_episode(raw, part["part_number"]),
+            )
+            episode = json.loads(_clean_json(text))
+        episode["continuity_state"].update(season_id=state["series_id"], episode_number=part["part_number"])
+        episode["series_bible"] = state.get("series_bible", {})
         episode["series_id"] = state["series_id"]
         episode["series_title"] = state.get("series_title")
         episode["series_tamil_title"] = state.get("series_tamil_title")
@@ -295,9 +339,9 @@ Return ONLY valid JSON:
     def revise_episode_duration(self, episode: Dict, measured_seconds: float) -> Dict:
         """One bounded editorial correction using the actual narrator's pace."""
         words = sum(len(sc.get("narration", "").split()) for sc in episode["scenes"])
-        target = round(words * 85 / measured_seconds)
+        target = round(words * 60 / measured_seconds)
         prompt = f"""Revise this fictional Tamil-English episode to about {target} spoken words.
-Its current narration measured {measured_seconds:.1f} seconds; target about 85 seconds.
+Its current narration measured {measured_seconds:.1f} seconds; target about 60 seconds.
 Preserve the characters, scene count, visual_query values, part number, planted clue,
 earned twist and complete ending. Preserve any recurring sound or phrase and its changed meaning.
 Keep the visible clue, all-ages language and kind humour;
@@ -324,11 +368,16 @@ Return the same JSON object with revised narration and caption only.
     def mark_part_complete(self, state: Dict, episode: Dict,
                            reel_path: str, media_id: Optional[str] = None):
         idx = state.get("next_part_index", 0)
+        if not media_id or episode.get("series_id") != state["series_id"] or episode["part_number"] != idx + 1:
+            raise ValueError("Advance only the confirmed current episode")
+        if episode.get("continuity_state"):
+            state["continuity_state"] = episode["continuity_state"]
         state.setdefault("published", []).append({
             "part_number": episode.get("part_number"),
             "part_title": episode.get("part_title"),
             "reel_path": reel_path,
             "media_id": media_id,
+            "continuity_state": episode.get("continuity_state"),
             "published_at": datetime.now().isoformat(),
         })
         state["next_part_index"] = idx + 1

@@ -20,6 +20,37 @@ from natural_speech import GeminiNarrator, delivery_style, select_narration_prof
 
 
 class RenderContracts(unittest.TestCase):
+    def test_research_uses_grounding_links_not_the_generated_bibliography(self):
+        from unittest.mock import Mock
+        from gemini_engine import GeminiEngine
+        engine = GeminiEngine.__new__(GeminiEngine)
+        engine.model_name, engine.fallback_models, engine.client = "primary", ["backup"], Mock()
+        metadata = SimpleNamespace(grounding_chunks=[SimpleNamespace(web=SimpleNamespace(uri="https://museum.example/item"))],
+            grounding_supports=[SimpleNamespace(segment=SimpleNamespace(text=text), grounding_chunk_indices=[0])
+                                for text in ("Material", "Dating")])
+        call = engine.client.models.generate_content
+        call.side_effect = [SimpleNamespace(candidates=[]), SimpleNamespace(candidates=[SimpleNamespace(grounding_metadata=metadata)])]
+        topic = engine.research_topic({"topic":"Museum object", "sources":["invented"]})
+        self.assertEqual(topic["sources"], ["https://museum.example/item"])
+        self.assertEqual([n["note"] for n in topic["evidence"]], ["Material", "Dating"])
+
+    def test_pilot_restarts_without_advancing_and_passes_confirmed_handoff(self):
+        from instagram_story_engine import InstagramStoryEngine, _check_directed_episode
+        with tempfile.TemporaryDirectory() as tmp:
+            engine = InstagramStoryEngine.__new__(InstagramStoryEngine)
+            engine.state_file = Path(tmp) / "series.json"
+            state = engine.ensure_active_series()
+            self.assertEqual(len(state["parts"]), 8)
+            ep = engine.expand_next_part(state)
+            _check_directed_episode(json.dumps(ep), 1)
+            self.assertEqual(sum(s["duration_seconds"] for s in ep["scenes"]), 57)
+            restored = engine.load_state()
+            self.assertEqual(engine.expand_next_part(restored), ep)
+            self.assertNotIn("continuity_state", restored)
+            engine.mark_part_complete(restored, ep, "reel.mp4", "confirmed")
+            self.assertEqual(engine.load_state()["continuity_state"]["next_start"],
+                             ep["continuity_state"]["next_start"])
+
     def test_production_font_draws_distinct_latin_and_tamil_glyphs(self):
         from video_engine import _find_font
         font = _find_font(40)

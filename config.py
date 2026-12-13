@@ -78,10 +78,10 @@ AUTOMATION_TIMEZONE = os.getenv("AUTOMATION_TIMEZONE", "Asia/Kolkata")
 
 # ── Instagram / Reels automation ─────────────────────────────
 INSTAGRAM_SERIES_FILE = STATE_DIR / "instagram_series_state.json"
-INSTAGRAM_MIN_PARTS = int(os.getenv("INSTAGRAM_MIN_PARTS", "10"))
-INSTAGRAM_MAX_PARTS = int(os.getenv("INSTAGRAM_MAX_PARTS", "20"))
-INSTAGRAM_REEL_MIN_SECS = int(os.getenv("INSTAGRAM_REEL_MIN_SECS", "60"))
-INSTAGRAM_REEL_MAX_SECS = int(os.getenv("INSTAGRAM_REEL_MAX_SECS", "120"))
+INSTAGRAM_MIN_PARTS = 8
+INSTAGRAM_MAX_PARTS = 10
+INSTAGRAM_REEL_MIN_SECS = 45
+INSTAGRAM_REEL_MAX_SECS = 75
 INSTAGRAM_SHARE_TO_FEED = os.getenv("INSTAGRAM_SHARE_TO_FEED", "true").lower() in ("1", "true", "yes")
 INSTAGRAM_STORY_THEMES = [
     "sentimental family story",
@@ -101,7 +101,7 @@ LONG_OUTRO_SECONDS = 2
 # Spend more bits on moving detail than on simple title cards.
 DELIVERY_VIDEO_PARAMS = ["-crf", "18", "-maxrate", "12M", "-bufsize", "24M",
                          "-pix_fmt", "yuv420p", "-movflags", "+faststart"]
-VIDEO_MIN_DURATION_SECS = 300
+VIDEO_MIN_DURATION_SECS = 360
 VIDEO_MAX_DURATION_SECS = 600
 # Publishing requires moving footage for every narrated shot.
 REQUIRE_MOTION_FOOTAGE = True

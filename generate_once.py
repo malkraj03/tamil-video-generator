@@ -32,7 +32,7 @@ def _editorial_plan(gemini, checkpoint=None):
         logger.info("Restoring the approved script and shot queries for this delivery")
         return json.loads(checkpoint.read_text(encoding="utf-8"))
     logger.info("Generating topic and script")
-    topic = gemini.generate_topic()
+    topic = gemini.research_topic(gemini.generate_topic())
     script = gemini.generate_script(topic)
     scenes = [
         {**scene, "sentences": scene["sentences"][i:i + 2],
@@ -94,7 +94,7 @@ def _load_draft(path):
 
 
 def run_pipeline(skip_upload: bool = False, resolution: str = "1920x1080",
-                 fps: int = 30, resume_draft: str = None, editorial_checkpoint=None) -> dict:
+                 fps: int = 30, resume_draft: str = None, editorial_checkpoint=None, make_excerpt=True) -> dict:
     """Execute the complete video-generation pipeline."""
 
     result = {
@@ -150,7 +150,7 @@ def run_pipeline(skip_upload: bool = False, resolution: str = "1920x1080",
         if not config.VIDEO_MIN_DURATION_SECS <= duration <= config.VIDEO_MAX_DURATION_SECS:
             if editorial_checkpoint:
                 editorial_checkpoint.unlink(missing_ok=True)
-            raise ValueError(f"Finished narration would produce {duration:.1f}s; revise script to 300–600s")
+            raise ValueError(f"Finished narration would produce {duration:.1f}s; revise script to 360–600s")
         from caption_engine import translate_captions, write_srt
         stage = "English subtitles"
         translate_captions(sentence_audios, gemini, cache_dir=config.TEMP_DIR / "caption_cache")
@@ -188,7 +188,7 @@ def run_pipeline(skip_upload: bool = False, resolution: str = "1920x1080",
             sv = []
         try:
             from shorts_engine import generate_short
-            short_path = generate_short(
+            short_path = make_excerpt and generate_short(
                 sentence_audios=sentence_audios,
                 scene_images=scene_images,
                 scene_videos=sv,
@@ -270,6 +270,8 @@ def run_pipeline(skip_upload: bool = False, resolution: str = "1920x1080",
             "short_path": result.get("short_path"), "title": title,
             "description": description, "tags": tags, "qc_passed": True,
             "speech_model": tts._narrator.model if tts._narrator else None,
+            "production": {"topic": topic_data, "voiceover": script, "scenes": scenes,
+                           "thumbnail_text": thumb_text},
         }
         manifest_path = config.TEMP_DIR / f"{run_id}_render.json"
         manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")

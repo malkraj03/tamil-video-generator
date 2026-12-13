@@ -1,8 +1,8 @@
 # Tamil Video Generator
 
 The production GitHub Actions workflow is scheduled **daily at 15:30 Asia/Kolkata**,
-renders a 5–10 minute YouTube video and a shared vertical master for YouTube
-Shorts and Instagram Reels, then uploads after QC. This is a generation start
+renders a 6–10 minute YouTube documentary, a standalone fact Short and a
+45–75 second serialized Instagram Reel, then uploads after QC. This is a generation start
 time, not a guaranteed public release time. Pushing code runs a names-only
 credential check, **not** a public upload. Manual dispatch defaults to dry-run.
 
@@ -31,7 +31,7 @@ preference and returns to its normal order at expiry:
 | English subtitles | Next configured translation model; only remember it after validating every translated entry in order. |
 | Long-form motion shots | Retry the shot with a single decoder/encoder thread, retaining dimensions, frame count, captions, encoder preset and CRF. A killed runner cannot retry in-process. |
 | Background score / Reel cover | Mix the same voice and mood score with a quieter fixed music level if ducking fails; hold the render if neither mix succeeds. For a cover, select a real frame from the validated vertical master. These are independent switches. |
-| Vertical content | Another eligible narrated format; confirmed publications and episode cursors are not reset. |
+| Vertical content | Retry the missing platform's own format. Old, already frozen shared bundles retain their original receipt mapping. |
 | Instagram staging | Use the verified HTTPS artifact when configured bucket staging fails, before calling Meta. |
 
 Not every error should switch routes. Discovery already tolerates missing trend
@@ -113,11 +113,16 @@ doesn't replay missed publications. [GitHub's inactivity rule](https://docs.gith
 not in committed `.env` files. A successful credential presence check does
 not establish quota, validity or platform permissions.
 
-The first vertical is the narrated Side B story/fact film if available.
-Subsequent days alternate serialized stories and facts, using the other format
-if one fails. General topics use licensed moving footage; not all stories
-are custom 3D. The scheduler never selects sound-only previews. One narrator
-is kept across same-voice model failover. See [content formats](CONTENT_FORMAT.md).
+The first directed season, **The Third Bell**, has eight linked parts. The
+original bible and first shooting script live in `first_season.py`. An active
+older season finishes first. Each subsequent episode receives the season bible
+and confirmed handoff from encrypted state; a pending draft is reused on retry.
+Daily delivery artifacts include the production sheets. Detailed camera, cast
+and sound directions are creative assets, not a claim that a generative video
+service has executed them. The installed renderer uses narrated illustrative
+motion footage, a scored mix and editor-composited captions. Search-grounded
+fact production requires a Gemini model with Google Search grounding/quota;
+missing evidence blocks that factual output, not the fictional production.
 
 **Instagram:** on Actions, Meta fetches the verified Reel over HTTPS. Without a
 staging bucket, the workflow stages the raw MP4 as a one-day Actions artifact,

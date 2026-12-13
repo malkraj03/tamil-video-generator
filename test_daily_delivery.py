@@ -12,6 +12,29 @@ from natural_speech import GeminiNarrator, SpeechUnavailable
 
 
 class DailyDeliveryTests(unittest.TestCase):
+    def test_split_brand_repair_never_cross_posts_reel_as_short(self):
+        self.plan["brand_version"] = 2
+        with patch.object(delivery, "YouTubeUploader") as yt, patch.object(delivery, "send_reel") as ig:
+            yt.return_value.upload_video.return_value = "long-id"
+            ig.return_value = "episode-id"
+            with self.assertRaisesRegex(RuntimeError, "shorts"):
+                self.send()
+            pending = delivery.read(self.path)
+            self.assertEqual(set(pending["pending"]["receipts"]), {"youtube", "instagram"})
+            (delivery.BUNDLE / "plan.json").write_text(json.dumps(self.plan))
+            path = delivery.BUNDLE / "short.mp4"
+            path.write_bytes(b"independent fact short")
+            short = dict(self.plan["vertical"], sha256=delivery._fingerprint(path))
+            with patch.dict(os.environ, {"RECOVERED_ARTIFACT": "delivery-1"}), \
+                    patch.object(delivery, "facts_short", return_value=short), patch.object(delivery, "story") as story:
+                self.assertTrue(delivery.repair_bundle(pending, "1920x1080"))
+                yt.return_value.upload_video.return_value = "fact-id"
+                delivery.deliver(delivery.read(delivery.BUNDLE / "plan.json"), pending, "replacement", "2", [])
+            self.assertEqual(Path(yt.return_value.upload_video.call_args.args[0]), path)
+            ig.assert_called_once()
+            story.assert_not_called()
+            self.assertEqual(pending["last_receipts"]["instagram"]["id"], "episode-id")
+
     def test_original_bundle_retry_checks_receipt_before_any_other_upload(self):
         plan = self.plan
         old_hash = plan["vertical"]["sha256"]
@@ -39,6 +62,7 @@ class DailyDeliveryTests(unittest.TestCase):
         with patch.dict(os.environ, {"AUTOMATION_STATE_GIT": "fixture", "DRY_RUN": "false",
                                     "DELIVERY_ARTIFACT": "first", "DISABLE_3D_PREMIERE": "true"}), \
                 patch("daily_state.checkpoint"), patch.object(delivery, "add_long", side_effect=TimeoutError), \
+                patch.object(delivery, "facts_short", side_effect=TimeoutError), \
                 patch.object(delivery, "story", autospec=True, side_effect=TimeoutError):
             with self.assertRaises(RuntimeError):
                 delivery.prepare("2026-12-12", journal, "1920x1080")
@@ -304,6 +328,7 @@ class DailyDeliveryTests(unittest.TestCase):
         checkpoint = self.path.parent / "editorial" / "release.json"
         gemini = Mock()
         gemini.generate_topic.return_value = {"topic": "ELIZA"}
+        gemini.research_topic.side_effect = lambda topic: topic
         gemini.generate_script.return_value = "[SECTION: Hook] Hello ELIZA."
         gemini.generate_scene_queries.return_value = ["computer terminal"]
         first = _editorial_plan(gemini, checkpoint)
@@ -313,6 +338,7 @@ class DailyDeliveryTests(unittest.TestCase):
 
     def test_long_exception_still_prepares_valid_vertical(self):
         with patch.object(delivery, "run_pipeline", side_effect=TimeoutError), \
+                patch.object(delivery, "facts_short", side_effect=TimeoutError), \
                 patch.object(delivery, "story", return_value=self.plan["vertical"]):
             delivery.prepare("2026-12-12", {"premiere_sent": True}, "1920x1080")
         plan = delivery.read(delivery.BUNDLE / "plan.json")

@@ -107,7 +107,7 @@ def run_qc(
         audio = next(s for s in streams if s["codec_type"] == "audio")
         vd, ad = float(video["duration"]), float(audio["duration"])
         if not VIDEO_MIN_DURATION_SECS <= vd <= VIDEO_MAX_DURATION_SECS:
-            issues.append(f"Video duration {vd:.1f}s is outside 300–600s")
+            issues.append(f"Video duration {vd:.1f}s is outside {VIDEO_MIN_DURATION_SECS}–{VIDEO_MAX_DURATION_SECS}s")
         if abs(vd - ad) > .25:
             issues.append(f"Audio/video duration mismatch: video={vd:.2f}s audio={ad:.2f}s")
     except Exception as exc:

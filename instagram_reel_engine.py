@@ -5,7 +5,7 @@ Creates a 1080x1920 vertical reel with:
 - scene-based Tamil narration (edge-tts)
 - stock video motion backgrounds where available
 - bold subtitle overlays for retention
-- mild pacing suitable for 1-2 minute episodic storytelling
+- complete narration timed to the destination's duration window
 """
 
 import logging
@@ -29,7 +29,7 @@ logger = logging.getLogger(__name__)
 class ReelDurationError(ValueError):
     def __init__(self, duration):
         self.duration = duration
-        super().__init__(f"Reel narration is {duration:.1f}s; revise to 60–120s without cutting the ending")
+        super().__init__(f"Vertical narration is {duration:.1f}s; revise to the platform window without cutting the ending")
 
 
 def _split_sentences(text: str) -> List[str]:
@@ -51,7 +51,7 @@ def _episode_to_tts_scenes(episode: Dict) -> List[Dict]:
     return scenes
 
 
-def render_instagram_reel(episode: Dict, run_id: str) -> Optional[Path]:
+def render_instagram_reel(episode: Dict, run_id: str, *, purpose="story") -> Optional[Path]:
     """Render one Instagram reel episode.
 
     Returns the local path to the mp4, or None if the episode is too short.
@@ -69,8 +69,9 @@ def render_instagram_reel(episode: Dict, run_id: str) -> Optional[Path]:
     scene_images = []
 
     tts = TTSEngine(voice=os.getenv("INSTAGRAM_TTS_VOICE", "ta-IN-PallaviNeural"),
-                    purpose="story",
-                    expressive_voice=os.getenv("INSTAGRAM_GEMINI_TTS_VOICE", "auto"))
+                    purpose=purpose,
+                    expressive_voice=os.getenv("INSTAGRAM_GEMINI_TTS_VOICE" if purpose == "story"
+                                               else "GEMINI_TTS_VOICE", "auto"))
     sentence_audios = tts.generate_scene_audio(scenes, run_id)
     if not sentence_audios:
         logger.warning("Instagram reel render skipped: no audio generated")
@@ -78,16 +79,12 @@ def render_instagram_reel(episode: Dict, run_id: str) -> Optional[Path]:
 
     # Preserve the twist and ending. Never truncate a story to fit the limit.
     total = sum(sa.clip_duration_s for sa in sentence_audios)
-    if not INSTAGRAM_REEL_MIN_SECS <= total <= INSTAGRAM_REEL_MAX_SECS:
+    min_secs, max_secs = (INSTAGRAM_REEL_MIN_SECS, INSTAGRAM_REEL_MAX_SECS) if purpose == "story" else (15, 60)
+    if not min_secs <= total <= max_secs:
         raise ReelDurationError(total)
     translate_captions(sentence_audios, cache_dir=TEMP_DIR / "caption_cache")
     combined_audio = tts.combine_audio(sentence_audios, run_id)
     write_srt(sentence_audios, VIDEO_DIR / f"instagram_reel_{run_id}.en.srt")
-    if total < INSTAGRAM_REEL_MIN_SECS:
-        logger.warning(
-            f"Instagram reel too short ({total:.0f}s < {INSTAGRAM_REEL_MIN_SECS}s)"
-        )
-        return None
 
     clips = []
     theme = random.choice(_THEMES)

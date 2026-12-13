@@ -5,7 +5,7 @@
   "youtube_credentials": "credentials.json",
   "video_resolution": "1920x1080",
   "video_fps": 30,
-  "video_duration_min": 5,
+  "video_duration_min": 6,
   "video_duration_max": 10,
   "schedule_times": [
     "15:30"
