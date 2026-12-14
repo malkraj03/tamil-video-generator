@@ -14,6 +14,7 @@ from google.genai import types
 from config import SEO_MIN_SCORE
 from gemini_engine import GeminiEngine, _clean_json, _generate_with_retry
 from render_review import digest
+from seo_performance import creative_hint
 from trend_research import fresh_india_searches, get_google_suggestions, get_youtube_suggestions
 
 
@@ -77,7 +78,7 @@ def chapter_starts(production, duration):
     starts = []
     for chapter in production.get("FINAL_METADATA", {}).get("chapters", []):
         t = chapter["start_seconds"]
-        if type(t) is not int or t < 0 or (starts and t <= starts[-1]["start_seconds"]):
+        if type(t) is not int or not 0 <= t < duration or (starts and t <= starts[-1]["start_seconds"]):
             raise ValueError("Invalid measured chapter timeline")
         if duration - t >= 10 and (not starts or t - starts[-1]["start_seconds"] >= 10):
             starts.append({"start_seconds": t, "section": chapter["section"]})
@@ -108,7 +109,7 @@ def _schema(role, series):
                     hashtag_roles=["one classification per tag: topic, niche, audience, regional or series"])
         if series:
             spec.update(caption_angles=["five distinct spoiler-free openings: " + a for a in ANGLES],
-                        mystery="current episode conflict", teaser="spoiler-free question for the next episode",
+                        mystery="current episode conflict", teaser="open question or a closing reflection for a finale",
                         navigation="find previous episodes on the profile")
     return spec
 
@@ -171,7 +172,7 @@ def _series(production):
     season = re.search(r"-s(\d+)$", production["series_id"])
     return dict(name=title, season_id=production["series_id"], season_number=production.get("season_number") or
                 (int(season[1]) if season else None),
-                episode_number=number, episode_title=production["part_title"],
+                episode_number=number, episode_title=production["part_title"], finale=production.get("finale", False),
                 previous_episode=number-1 if number > 1 else None,
                 hashtag="#" + "".join(c for c in title if unicodedata.category(c)[0] in "LMN")[:48])
 
@@ -211,7 +212,7 @@ def make_package(path, role, production, report, captions, *, engine=None, previ
     platform, kind = FORMATS[role]
     topic = production.get("topic", {})
     seed = (topic.get("topic") if isinstance(topic, dict) else topic) or production.get("part_title")
-    category = production.get("category") or (topic.get("category") if isinstance(topic, dict) else None)
+    category = production.get("category") or (topic.get("category") if isinstance(topic, dict) else None) or production.get("theme")
     research = _research(_text(seed)[:100], current=category == "Trending Topics")
     series = _series(production) if role == "vertical" else None
     starts = chapter_starts(production, report["duration"]) if role == "long" else []
@@ -243,15 +244,17 @@ def make_package(path, role, production, report, captions, *, engine=None, previ
         "copy their wording or claim their contents were inspected. Keep the upload unique against prior openings. "
         "Use category-specific audience intent; titles and covers must deliver on the opening. No links, inline "
         "hashtags, keyword stuffing, spoiler, artificial engagement, invented cast details or unsupported claims. "
-        "Use a short natural CTA in the copy. YouTube: important terms first, five different title angles, clear "
+        "Never force a follow or subscription pitch. A genuine question is enough. For a finale, close the "
+        "story without promising a next part. YouTube: important terms first, five different title angles, clear "
         "value in first two lines, verified educational payoff; documentary gets fuller context, Short is concise. "
         "Use 16:9 documentary concepts and 9:16 Shorts concepts, each with one focal point. "
         "Instagram: propose five different caption openings, choose the strongest for the public caption, "
         "use a story-first opening, a genuine question, "
-        "a follow CTA, vertical covers with central grid-safe text; use only episode facts and the supplied stable "
+        "vertical covers with central grid-safe text; use only episode facts and the supplied stable "
         "series hashtag; don't claim a future event. For a fictional place set location_suggestion to null. "
         "Schema strings describe fields, not literal values. Supply only applicable fields in this JSON schema: "
-        + json.dumps(_schema(role, series)) + "\nDATA:" + json.dumps(facts, ensure_ascii=False))
+        + json.dumps(_schema(role, series)) + creative_hint(platform, kind, category)
+        + "\nDATA:" + json.dumps(facts, ensure_ascii=False))
     fixes = ""
     last_draft = None
     for _ in range(2):

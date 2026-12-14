@@ -11,7 +11,6 @@ Creates a 1080x1920 vertical reel with:
 import logging
 import os
 import hashlib
-import json
 import re
 from pathlib import Path
 from typing import Dict, List, Optional
@@ -23,8 +22,7 @@ from config import (DELIVERY_VIDEO_PARAMS, INSTAGRAM_REEL_MAX_SECS, INSTAGRAM_RE
 from shorts_engine import SHORT_HEIGHT, SHORT_WIDTH, _THEMES, _vertical_narration_clip
 from video_engine import dialogue_mix, _infer_music_mood, score_cues, sound_accents
 from tts_engine import TTSEngine, HookTimingError
-from visual_engine import fetch_scene_videos, require_motion_coverage
-from render_review import digest
+from visual_engine import fetch_scene_videos, footage_manifest, require_motion_coverage
 from caption_engine import transcribe_voice, write_srt
 
 logger = logging.getLogger(__name__)
@@ -74,18 +72,11 @@ def render_instagram_reel(episode: Dict, run_id: str, *, purpose="story") -> Opt
                for sc in episode.get("scenes", []) if (sc.get("narration") or "").strip()]
     scene_videos = fetch_scene_videos(queries, width=SHORT_WIDTH, height=SHORT_HEIGHT, distinct=True)
     require_motion_coverage(scene_videos, len(queries))
-    sources = []
-    for path in scene_videos:
-        source = json.loads(path.with_suffix(".json").read_text())
-        if not source.get("license") or not source.get("source"):
-            raise ValueError("Missing footage provenance")
-        sources.append(dict(source=source["source"], license=source["license"], sha256=digest(path)))
-    if len({s["sha256"] for s in sources}) != len(scenes):
-        raise ValueError("Repeated footage cannot substitute for a new shot")
-    episode["footage"] = sources
+    episode["footage"] = footage_manifest(scene_videos)
 
     tts = TTSEngine(voice=os.getenv("INSTAGRAM_TTS_VOICE", "ta-IN-PallaviNeural"),
                     purpose="story" if purpose == "story" else "short",
+                    category=episode.get("category", ""), topic=episode.get("topic", ""),
                     expressive_voice=episode.get("casting", {}).get("voice") or os.getenv("INSTAGRAM_GEMINI_TTS_VOICE" if purpose == "story"
                                                else "GEMINI_TTS_VOICE", "auto"))
     sentence_audios = tts.generate_scene_audio(scenes, run_id)

@@ -80,6 +80,8 @@ class SeoTests(unittest.TestCase):
                         engine=SimpleNamespace(client=None, model_name="fixture", fallback_models=[]))
 
     def test_verified_chapters_links_and_hashtag_limits(self):
+        with self.assertRaisesRegex(ValueError, "timeline"):
+            seo.chapter_starts({"FINAL_METADATA":{"chapters":[dict(section="late", start_seconds=420)]}}, 400)
         starts = seo.chapter_starts({"FINAL_METADATA":{"chapters":[dict(section=str(t), start_seconds=t)
                                     for t in (0, 5, 91, 220, 387)]}}, 390)
         draft = fixture("long", None)
@@ -99,6 +101,10 @@ class SeoTests(unittest.TestCase):
         self.assertFalse(analyze(dict(row, window_days=2), peers)["recommendations"])
         self.assertEqual(analyze(row, [dict(p, content_type="documentary") for p in peers])["comparison_count"], 0)
         self.assertIn("thumbnail", analyze(row, peers)["recommendations"][0])
+        row["metrics"] = {"opening_retention_percent": 40}
+        for peer in peers:
+            peer["metrics"] = {"opening_retention_percent": 80}
+        self.assertIn("first clue", analyze(row, peers)["recommendations"][0])
 
     def test_changed_upload_copy_cannot_reuse_frozen_package(self):
         import daily_delivery as delivery

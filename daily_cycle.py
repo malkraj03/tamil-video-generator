@@ -257,6 +257,10 @@ def cli():
                     os.environ["ENABLE_YOUTUBE_LONG_VIDEO"] = "false"
                     with open(os.environ["GITHUB_ENV"], "a") as env:
                         print("ENABLE_YOUTUBE_LONG_VIDEO=false", file=env)
+            if enabled_formats():
+                # Authorization is read-only; a missing proof must not start the 48-hour clock.
+                from production_budget import action_plan
+                action_plan("resume", [])
             mode = claim(journal, day, os.environ["GITHUB_RUN_ID"], now=now)
             if (mode == "new" and not journal.get("preparing")
                     and journal.get("cycle", {}).get("current_slot") == "A"):

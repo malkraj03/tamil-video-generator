@@ -92,7 +92,8 @@ def _timed_cues(raw, duration):
         if not isinstance(cue, dict):
             raise RejectedOutput("Malformed caption cue")
         a, b = cue.get("start"), cue.get("end")
-        if not (type(a) in (float, int) and type(b) in (float, int) and end <= a < b <= duration + .03 and a < duration):
+        if not (type(a) in (float, int) and type(b) in (float, int) and end <= a < b <= duration + .03
+                and a < duration and round(min(b, duration)-a, 3) >= .12):
             raise RejectedOutput("Unusable recognition timing")
         if not (all(isinstance(cue.get(k), str) and cue[k].strip() for k in ("text", "en"))
                 and len(cue["text"].split()) <= 8 and not re.search(r"[\u0b80-\u0bff]", cue["en"])):
@@ -127,8 +128,13 @@ def transcribe_voice(audios, engine=None, cache_dir=None, repair=None):
 
 
 def _transcribe_one(sa, engine, cache_dir):
-    audio = subprocess.check_output(["ffmpeg", "-v", "error", "-i", str(sa.audio_path), "-vn",
-        "-ac", "1", "-ar", "24000", "-f", "mp3", "-"], timeout=120)
+    # Check the isolated voice stem; background music can hide a missing passage.
+    encoded = subprocess.run(["ffmpeg", "-nostdin", "-v", "info", "-nostats", "-i", str(sa.audio_path),
+        "-vn", "-af", "silencedetect=noise=-50dB:d=5", "-ac", "1", "-ar", "24000", "-f", "mp3", "-"],
+        capture_output=True, check=True, timeout=120)
+    if b"silence_start:" in encoded.stderr:
+        raise TranscriptMismatch("Five seconds of silence in recorded narration")
+    audio = encoded.stdout
     key = hashlib.sha256(b"spoken-cues-v1" + audio + sa.sentence.encode()).hexdigest()
     cached = cache_dir / (key + ".json") if cache_dir else None
     if cached and cached.exists():
@@ -140,7 +146,8 @@ def _transcribe_one(sa, engine, cache_dir):
     prompt = ("Transcribe the actual speech in this recording, never guess missing words. Tamil in Tamil "
               "script, English terms in Latin. Keep names together. Return JSON array of short phrases "
               "(1-6 words each), each with start and end in decimal seconds relative to this clip, text "
-              "verbatim, and en (English translation). Exclude silence; do not paraphrase the transcript.")
+              "verbatim, and en (faithful English translation preserving names, numbers and negation). "
+              "Group short words into readable phrases, not flashes. Exclude silence; do not paraphrase the transcript.")
     schema = {"type": "ARRAY", "items": {"type": "OBJECT", "required": ["start", "end", "text", "en"],
               "properties": {k: {"type": "NUMBER" if k in ("start", "end") else "STRING"}
                              for k in ("start", "end", "text", "en")}}}

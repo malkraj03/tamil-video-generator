@@ -126,6 +126,11 @@ class RenderContracts(unittest.TestCase):
                      hashtags=["Science"], scenes=scenes, event_date="2026-12-10", publication_date="2026-12-11",
                      event_date_evidence_id=0, publication_date_evidence_id=0)
         validate_sheet(sheet, topic, today)
+        with self.assertRaisesRegex(ValueError, "distinct hooks"):
+            validate_sheet(dict(sheet, hooks=["எப்படி 0?", "எப்படி 0!", "Why?"]), topic, today)
+        with self.assertRaisesRegex(ValueError, "new narration"):
+            validate_sheet(dict(sheet, scenes=[*scenes[:-1], dict(scenes[-1], narration=scenes[1]["narration"])]),
+                           topic, today)
         topic["evidence"][0]["note"] += " Earlier event 2025-12-10."
         with self.assertRaisesRegex(ValueError, "Recent date"):
             validate_sheet({**sheet, "event_date":"2025-12-10"}, topic, today)
@@ -620,6 +625,7 @@ class RenderContracts(unittest.TestCase):
         cases = [
             ("facts", "Tamil History", "", "explanatory_facts", "Charon"),
             ("facts", "Science Facts", "", "explanatory_facts", "Charon"),
+            ("short", "Everyday science and technology", "", "explanatory_facts", "Charon"),
             ("facts", "Unknown & Surprising Facts", "Ancient surprises", "warm_facts", "Sulafat"),
             ("facts", "Psychology", "", "warm_facts", "Sulafat"),
             ("facts", "", "Ancient engineering", "explanatory_facts", "Charon"),
@@ -631,7 +637,7 @@ class RenderContracts(unittest.TestCase):
             with self.subTest(purpose=purpose, category=category, topic=topic):
                 profile = select_narration_profile(purpose, category, topic)
                 self.assertEqual((profile.name, profile.voice, profile.purpose),
-                                 (name, voice, purpose))
+                                 (name, voice, "facts" if purpose == "short" else purpose))
 
     def test_voice_override_preserves_story_delivery(self):
         profile = select_narration_profile("story", voice_override=" charon ")

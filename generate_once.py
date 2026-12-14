@@ -21,6 +21,8 @@ from datetime import datetime
 from pathlib import Path
 
 from daily_cycle import enabled_formats
+from resilience import WaitingForProvider
+from visual_engine import footage_manifest
 
 logging.basicConfig(
     level=logging.INFO,
@@ -86,7 +88,7 @@ def _prepare_content(gemini, run_id, w, h, checkpoint=None):
 
     plan = _editorial_plan(gemini, checkpoint)
     scenes, queries = plan["scenes"], plan["queries"]
-    videos = fetch_scene_videos(queries, width=w, height=h) if config.USE_STOCK_VIDEO else []
+    videos = fetch_scene_videos(queries, width=w, height=h, distinct=True) if config.USE_STOCK_VIDEO else []
     require_motion_coverage(videos, len(scenes))
     images = []
     for i, source in enumerate(videos):
@@ -171,6 +173,14 @@ def run_pipeline(skip_upload: bool = False, resolution: str = "1920x1080",
             topic_data, script, scenes, scene_images, scene_videos = _prepare_content(
                 gemini, run_id, w, h, editorial_checkpoint)
 
+        if work and resume_draft:
+            footage = saved.get("footage", [])
+            if (len(footage) != len(scene_videos) or len(set(scene_videos)) != len(scene_videos)
+                    or any(record.get("sha256") != video.stem or not record.get("source") or not record.get("license")
+                           for video, record in zip(scene_videos, footage))):
+                raise ValueError("Restored documentary needs matching footage provenance")
+        else:
+            footage = footage_manifest(scene_videos)
         from tts_engine import TTSEngine
         from dataclasses import asdict
         locked = json.loads((work/"identity.json").read_text()) if work and (work/"identity.json").is_file() else None
@@ -196,7 +206,7 @@ def run_pipeline(skip_upload: bool = False, resolution: str = "1920x1080",
                 scene_videos = [keep(p) if p else p for p in scene_videos]
         # Keep an editorial checkpoint if a provider fails later in the run.
         (config.TEMP_DIR / f"{run_id}_draft.json").write_text(json.dumps({
-            "run_id": run_id, "topic": topic_data, "script": script,
+            "run_id": run_id, "topic": topic_data, "script": script, "footage": footage,
             "scenes": scenes, "scene_images": [str(p) for p in scene_images],
             "scene_videos": [str(p) for p in scene_videos],
             "narration_profile": (asdict(tts.narration_profile)
@@ -344,7 +354,7 @@ def run_pipeline(skip_upload: bool = False, resolution: str = "1920x1080",
             "short_path": result.get("short_path"), "title": title,
             "description": description, "tags": tags, "qc_passed": True,
             "speech_model": tts._narrator.model if tts._narrator else None,
-            "production": {"topic": topic_data, "voiceover": script, "scenes": scenes,
+            "production": {"topic": topic_data, "voiceover": script, "scenes": scenes, "footage": footage,
                            "thumbnail_text": thumb_text, "FINAL_APPROVED_SCRIPT": script,
                            "FINAL_APPROVED_SCENE_PLAN": scenes, "FINAL_VIDEO_PROMPTS": [s.get("direction") for s in scenes],
                            "FINAL_METADATA": {**metadata, "description": description, "chapters": chapters},
@@ -425,8 +435,7 @@ def run_pipeline(skip_upload: bool = False, resolution: str = "1920x1080",
         logger.info("=" * 60)
 
     except Exception as e:
-        from production_budget import BudgetHold
-        if isinstance(e, BudgetHold):
+        if isinstance(e, WaitingForProvider):
             raise
         logger.error(f"Pipeline failed: {e}", exc_info=True)
         result["error"] = str(e)

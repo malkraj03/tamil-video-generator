@@ -59,7 +59,8 @@ unbenchmarked creative fallback. Lite handles structured work. Speech stays
 on the approved primary model and voice; cache hits do not consume requests.
 Limits and remaining capacity require a current project-specific observation.
 Google's project-wide daily limits still apply across workers and dry runs.
-Use one project; don't rotate keys to circumvent quotas.
+Use separate dedicated staging and production projects, one per environment.
+Do not rotate keys or switch projects to circumvent quotas.
 
 The scheduled workflow does not authenticate to Cloud TTS, use an S3 bucket,
 or call Gemini's Search grounding tool. Evergreen claims require retrieved
@@ -111,6 +112,8 @@ publishing. Allow `GITHUB_TOKEN` to write contents and ensure branch rules allow
 the health commit. A failed push fails the health job visibly. The job can also
 re-enable the publishing workflow when its state is `disabled_inactivity`;
 it never overrides a manual disable.
+Any new default-branch SHA, including a health commit, requires staging again.
+Live generation is held before a slot is claimed if proof is missing.
 
 If **both** schedules are already disabled, no in-repo cron can revive them.
 Use the GitHub Actions UI to re-enable the health workflow, or run this from
@@ -190,7 +193,8 @@ reads exported measurements, without requesting broader OAuth permissions or
 editing posts. Supply `{"current": {...}, "history": [...]}` with `media_id`,
 `platform` (`YouTube` or `Instagram`), `content_type`, `category`, `window_days`
 and `metrics` for each row. Use the first N days from publication consistently.
-CTR uses percentage points; watch duration uses seconds. Missing metrics
+CTR and optional `opening_retention_percent` use percentage points; use the
+same opening timestamp across peers. Watch duration uses seconds. Missing metrics
 remain unknown. Recommendations require at least seven days and three other
 videos of the same platform, format, category and observation window.
 

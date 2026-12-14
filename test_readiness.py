@@ -3,17 +3,24 @@ import hashlib
 import json
 import os
 import subprocess
+import sys
 import tempfile
 import unittest
+from contextlib import redirect_stdout
 from datetime import datetime, timezone
+from io import StringIO
 from pathlib import Path
 from unittest.mock import Mock, patch
 
 import daily_cycle as cycle
+import daily_delivery as delivery
 import production_budget as budget
 import shorts_engine as vertical
+from caption_engine import TranscriptMismatch, transcribe_voice
 from seo_performance import creative_hint
+from render_review import DIMENSIONS, digest, validate_subtitles
 from tts_engine import HookTimingError, SentenceAudio, TTSEngine
+from visual_engine import footage_manifest
 
 
 class ReadinessTests(unittest.TestCase):
@@ -62,16 +69,131 @@ class ReadinessTests(unittest.TestCase):
                 budget.staging_preflight()
             os.environ["PRODUCTION_GEMINI_PROJECT_ID"] = "production-project"
             engine.return_value.load_state.return_value = {}
-            budget.staging_preflight()
+            with redirect_stdout(StringIO()):
+                budget.staging_preflight()
             motion.assert_called_once()
             engine.return_value.load_state.return_value = {"pending_episode": {"part_number": 1}, "next_part_index": 0}
-            with patch.dict(os.environ, GITHUB_ENV=str(self.root/"env")):
+            with patch.dict(os.environ, GITHUB_ENV=str(self.root/"env")), redirect_stdout(StringIO()):
                 budget.staging_preflight()
             self.assertEqual((self.root/"env").read_text().strip(), "STAGING_HELD_FORMATS=instagram")
             motion.side_effect = ValueError("No footage")
             with self.assertRaisesRegex(ValueError, "footage"):
                 budget.staging_preflight()
             self.assertFalse((self.root/"budget-staging.json").exists())
+
+    def test_unstaged_revision_does_not_take_a_live_slot(self):
+        now = cycle.scheduled_time("2027-01-15")
+        with patch.dict(os.environ, DRY_RUN="false", GITHUB_SHA="unvalidated", GITHUB_RUN_ID="42",
+                        GITHUB_OUTPUT=str(self.root/"out"), RUN_CREATED_AT=now.isoformat(),
+                        ENABLE_YOUTUBE_LONG_VIDEO="false", AUTOMATION_STATE_GIT=""), \
+                patch.object(cycle, "STATE_DIR", self.root), patch.object(sys, "argv", ["cycle","plan"]), \
+                patch.object(cycle, "datetime", wraps=datetime) as dt:
+            dt.now.return_value = now
+            with self.assertRaisesRegex(budget.BudgetHold, "Production blocked"):
+                cycle.cli()
+            self.assertFalse((self.root/"delivery.json").exists())
+
+    def test_dry_prepare_partial_staging_and_sidecar_integrity(self):
+        bundle = self.root/"delivery"
+        source = self.root/"source.mp4"
+        source.write_bytes(b"isolated motion fixture")
+        for lang, text in (("ta", "எப்படி?"), ("en", "How?")):
+            source.with_suffix(f".{lang}.srt").write_text(f"1\n00:00:00,200 --> 00:00:01,500\n{text}\n")
+        report = dict(role="short", status="APPROVED", duration=36, sha256=digest(source), defects=[],
+                      scores={k:dict(score=9, observation="fixture") for k in DIMENSIONS})
+        package = dict(video_sha256=digest(source), opening_line="How?", recommended_title="How?",
+                       description="Example", video_tags=["science"], category_id="27")
+        def reject():
+            (bundle/"vertical.mp4").write_bytes(b"rejected")
+            (bundle/"vertical.rejected.json").write_text("{}")
+            raise ValueError("Rejected export")
+        with patch.dict(os.environ, DRY_RUN="true", RESERVED_FORMATS="instagram,shorts",
+                        FREE_TIER_ONLY="true", AUTOMATION_STATE_GIT="", QUOTA_STATE_GIT="",
+                        GITHUB_RUN_ID="1", GITHUB_SHA="test", DELIVERY_ARTIFACT="fixture",
+                        BUDGET_WORKER_ID="", ENABLE_YOUTUBE_LONG_VIDEO="false", GITHUB_STEP_SUMMARY=""), \
+                patch.object(delivery, "BUNDLE", bundle), patch.object(delivery, "JOURNAL", self.root/"journal"), \
+                patch.object(delivery, "story", side_effect=reject), \
+                patch.object(delivery, "validate_subtitles"), \
+                patch("fact_short.produce", return_value=(source, dict(part_title="test", caption="test",
+                      thumbnail_text="How?", hashtags=[]))), patch.object(delivery, "validate"), \
+                patch.object(delivery, "video_covers"), patch.object(delivery, "review_export", return_value=report), \
+                patch.object(delivery, "make_package", return_value=package), patch.object(delivery, "send_reel") as ig, \
+                patch.object(delivery, "YouTubeUploader") as yt:
+            with budget.ledger() as state:
+                state["campaigns"] = {"test":dict(worker="fixture", selected=["instagram","shorts"])}
+                state["jobs"] = {"fixture:"+d:dict(status="RESERVED") for d in ("instagram","shorts")}
+            delivery.prepare("2027-01-15", {}, "1920x1080")
+            self.assertFalse((bundle/"vertical.mp4").exists())
+            self.assertTrue((bundle/"vertical.rejected.json").exists())
+            with self.assertRaisesRegex(RuntimeError, "Partial staging"), redirect_stdout(StringIO()):
+                budget.staging_checkpoint("validated")
+            with budget.ledger() as state:
+                self.assertEqual(set(state["campaigns"]["test"]["approved"]), {"shorts"})
+            self.assertFalse((self.root/"staging-validation.json").exists())
+            plan = delivery.read(bundle/"plan.json")
+            self.assertEqual(delivery.approved_hash(plan, "short"), digest(source))
+            (bundle/"short.en.srt").write_text("replaced")
+            with self.assertRaisesRegex(ValueError, "sidecar"):
+                delivery.approved_hash(plan, "short")
+            ig.assert_not_called()
+            yt.assert_not_called()
+
+    def test_dry_run_rejects_direct_delivery(self):
+        with patch.dict(os.environ, GITHUB_ACTIONS="true", DRY_RUN="true"), \
+                self.assertRaisesRegex(budget.BudgetHold, "Dry run"):
+            delivery.deliver({}, {}, "test", "run", ["shorts"])
+
+    def test_bilingual_timeline_matches_final_streams(self):
+        path = self.root/"vertical.mp4"
+        ta, en = path.with_suffix(".ta.srt"), path.with_suffix(".en.srt")
+        cue = "1\n00:00:00,200 --> 00:00:03,500\n"
+        ta.write_text(cue+"எப்படி?")
+        en.write_text(cue+"How?")
+        with patch("render_review.streams", return_value=({"duration":4}, {"duration":4})):
+            validate_subtitles(path)
+            for broken in ("", cue.replace("03,500", "03,000")+"How?", cue+"எப்படி?",
+                           cue.replace("03,500", "05,000")+"How?", cue+"How?\n\n"+cue+"Again"):
+                en.write_text(broken)
+                with self.assertRaises(ValueError):
+                    validate_subtitles(path)
+        en.write_text(cue+"How?")
+        with patch("render_review.streams", return_value=({"duration":12}, {"duration":12})), \
+                self.assertRaisesRegex(ValueError, "final speech"):
+            validate_subtitles(path)
+
+    def test_voice_gap_is_detected_before_recognition(self):
+        path = self.root/"silent.wav"
+        subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i",
+                        "anullsrc=r=24000:cl=mono", "-t", "6", str(path)], check=True)
+        engine = Mock()
+        with self.assertRaisesRegex(TranscriptMismatch, "silence"):
+            transcribe_voice([SentenceAudio("Missing", path, 6, 0, "Story")], engine=engine)
+        engine.client.models.generate_content.assert_not_called()
+
+    def test_motion_manifest_rejects_relabelled_bytes_and_missing_credit(self):
+        paths = [self.root/"a.mp4", self.root/"b.mp4"]
+        for path in paths:
+            path.write_bytes(b"same shot")
+            path.with_suffix(".json").write_text(json.dumps(dict(source=path.name, license="Owned")))
+        with self.assertRaisesRegex(ValueError, "Repeated"):
+            footage_manifest(paths)
+        paths[1].write_bytes(b"new shot")
+        self.assertEqual(footage_manifest(paths)[1]["sha256"], digest(paths[1]))
+        paths[1].with_suffix(".json").write_text('{"source":"placeholder"}')
+        with self.assertRaisesRegex(ValueError, "provenance"):
+            footage_manifest(paths)
+
+    def test_daily_rotation_after_explicit_phase_change(self):
+        for phase in ("PHASE_2", "PHASE_3"):
+            os.environ["PRODUCTION_PHASE"] = phase
+            journal = {}
+            for date, slot in enumerate("ABAB", 1):
+                day = f"2027-02-{date:02}"
+                self.assertEqual(cycle.claim(journal, day, day), "new")
+                self.assertEqual(journal["cycle"]["current_slot"], slot)
+                cycle.complete(journal, dict(destinations=cycle.BUNDLES[slot],
+                    receipts={dest: {"id": day+dest} for dest in cycle.BUNDLES[slot]}))
+                journal = json.loads(json.dumps(journal))
 
     def test_hook_fails_before_body_synthesis(self):
         tts = TTSEngine.__new__(TTSEngine)

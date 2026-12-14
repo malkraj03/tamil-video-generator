@@ -2,6 +2,7 @@
 import json
 import math
 import re
+import unicodedata
 from datetime import date, datetime
 from zoneinfo import ZoneInfo
 
@@ -26,6 +27,11 @@ class UnusableLead(ValueError):
     pass
 
 
+def phrase_key(text):
+    return "".join(c for c in unicodedata.normalize("NFC", text.casefold())
+                   if unicodedata.category(c)[0] in "LMN")
+
+
 def validate_sheet(sheet, topic, today):
     def text(value):
         return isinstance(value, str) and bool(value.strip())
@@ -33,7 +39,7 @@ def validate_sheet(sheet, topic, today):
     def choices(key):
         values = sheet.get(key)
         if (not isinstance(values, list) or len(values) != 3 or not all(map(text, values))
-                or len({s.strip().casefold() for s in values}) != 3):
+                or not all(map(phrase_key, values)) or len(set(map(phrase_key, values))) != 3):
             raise ValueError("Expected three distinct " + key)
         return values
 
@@ -47,11 +53,16 @@ def validate_sheet(sheet, topic, today):
     if not isinstance(scenes, list) or not 5 <= len(scenes) <= 8:
         raise ValueError("A Short needs five to eight shots")
     beats, durations = [], []
+    lines = set()
     for sc in scenes:
         if not isinstance(sc, dict) or not all(text(sc.get(k)) for k in (
                 "narration", "visual_prompt", "visual_query", "camera", "visual_style", "overlay_text",
                 "music", "sound_effect", "transition")):
             raise ValueError("Incomplete Shorts shot direction")
+        line = phrase_key(sc["narration"])
+        if not line or line in lines:
+            raise ValueError("A Short requires new narration in every scene")
+        lines.add(line)
         beat = sc["beat"]
         if not beats or beat != beats[-1]:
             beats.append(beat)
@@ -91,7 +102,8 @@ def produce(release_day=None, *, journal=None):
             raise
     start = day.toordinal() % len(CATEGORIES)
     categories = [c for c in CATEGORIES[start:] + CATEGORIES[:start]
-                  if (day <= today or c != "Trending Topics") and c != history.get("last_short_category")]
+                  if (c != "Trending Topics" or (day <= today and not free_tier.enabled()))
+                  and c != history.get("last_short_category")]
     for offset in range(2):
         category = categories[offset]
         try:
@@ -131,6 +143,9 @@ event_date_evidence_id and publication_date_evidence_id indexing the evidence no
 Return JSON with topic, why_interesting, hooks (3 distinct Tamil-English alternatives), titles (3 distinct
 YouTube titles), part_title (one of those titles), thumbnail_text (1-4 words), caption (description), hashtags,
 and scenes (5-8). Use these beat values in order: hook, curiosity, discovery, surprise, payoff.
+Give distinct approaches: a prediction, a counterintuitive observation and an everyday puzzle.
+Do not merely vary punctuation or reorder keywords. Each scene must add a new observation.
+Choose 2-4 concrete English search words per visual_query and a 2-4 word overlay.
 The first shot lasts 1-2 seconds: speak one hook verbatim in 2-4 short words. Show the concrete subject
 in frame one even on mute. Use a before/after, scale comparison or close detail that changes the guess.
 Give the viewer one useful explanation they could retell to a friend, not just a startling number.

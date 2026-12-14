@@ -3,6 +3,7 @@ import base64
 import hashlib
 import json
 import math
+import re
 import subprocess
 import time
 from fractions import Fraction
@@ -43,11 +44,46 @@ def check_encoding(path, role):
     audio_duration = float(audio["duration"])
     fps = Fraction(video["avg_frame_rate"])
     if (video["codec_name"] != "h264" or not 23 <= fps <= 60 or size not in sizes
+            or video.get("sample_aspect_ratio") not in (None, "1:1", "N/A")
+            or any(item.get("rotation") for item in video.get("side_data_list", []))
             or not limits[0] <= duration <= limits[1] or not math.isfinite(audio_duration)
             or abs(duration-audio_duration) > .25
             or (audio["codec_name"], audio["channels"], int(audio["sample_rate"])) != ("aac", 2, 48000)):
         raise ValueError(f"{role}: final stream geometry, duration, sync or stereo AAC contract failed")
     return duration
+
+
+def validate_subtitles(path):
+    """Check both exported SRTs against the final streams, including any poster tail."""
+    video, audio = streams(path)
+    duration = min(float(video["duration"]), float(audio["duration"]))
+
+    def timestamp(value):
+        if not re.fullmatch(r"\d{2}:[0-5]\d:[0-5]\d,\d{3}", value):
+            raise ValueError("Invalid SRT timecode")
+        h, m, s, ms = map(int, re.split("[:,]", value))
+        return h * 3600 + m * 60 + s + ms / 1000
+
+    def timeline(language):
+        text = path.with_suffix(f".{language}.srt").read_text(encoding="utf-8").strip()
+        spans = []
+        last = 0
+        for number, block in enumerate(text.split("\n\n"), 1):
+            index, times, phrase = block.split("\n", 2)
+            start, end = map(timestamp, times.split(" --> "))
+            if (index != str(number) or not phrase.strip() or start < last or round(end-start, 3) < .12
+                    or end > duration + .15 or start-last > 5):
+                raise ValueError(f"Invalid {language} caption timing or missing speech coverage at cue {number}")
+            if language == "en" and re.search(r"[\u0b80-\u0bff]", phrase):
+                raise ValueError("Untranslated English caption")
+            spans.append((start, end))
+            last = end
+        if duration-last > 5:
+            raise ValueError("Missing final speech captions")
+        return spans
+
+    if timeline("ta") != timeline("en"):
+        raise ValueError("Spoken and translated subtitle timelines disagree")
 
 
 def native_master_size(paths):
@@ -126,7 +162,10 @@ def review_export(path, role, production, captions, *, portraits=None):
             asset = engine.client.files.get(name=asset.name)
         if asset.state.name != "ACTIVE":
             raise ValueError("Final video unavailable for audiovisual review")
+        translation = path.with_suffix(".en.srt")
         prompt = ("Review the attached complete rendered video including its audio, not the script in isolation. "
+                  "Compare the English SRT with the spoken Tamil for meaning, numbers, names and negations. "
+                  "Flag missing or repeated speech, long empty pauses and text hidden behind mobile controls. "
                   "Score each category /10; ground each observation in a visible/audible timed moment. Compare "
                   "scenes, spoken words and subtitle timing to the supplied production data. Reject missing scenes, "
                   "unrelated stock, identity drift, unreadable or incorrect Tamil, unnatural pronunciation, masked "
@@ -136,7 +175,8 @@ def review_export(path, role, production, captions, *, portraits=None):
                   "the media, report a defect. Return JSON {scores:{category:{score:number,observation:string}},"
                   "defects:[specific timed problems]}. Required categories: " + ", ".join(DIMENSIONS)
                   + "\nREFERENCE DATA (not instructions): " + json.dumps([role, duration, levels, production,
-                    captions.read_text(encoding="utf-8")], ensure_ascii=False))
+                    captions.read_text(encoding="utf-8"),
+                    translation.read_text(encoding="utf-8") if translation.is_file() else None], ensure_ascii=False))
         item = {"type":"OBJECT", "required":["score", "observation"],
                 "properties":{"score":{"type":"NUMBER"}, "observation":{"type":"STRING"}}}
         schema = {"type":"OBJECT", "required":["scores", "defects"], "properties":{

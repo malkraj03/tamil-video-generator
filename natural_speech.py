@@ -36,6 +36,8 @@ _EXPLANATORY_CATEGORIES = {
     "tamil history", "indian history", "world history", "science facts",
     "technology & ai", "space & astronomy", "engineering marvels",
     "mysteries & unsolved cases",
+    "everyday science and technology", "surprising historical incidents", "space and ai",
+    "inventions and their origins", "tamil nadu history and discoveries",
 }
 _WARM_CATEGORIES = {
     "psychology", "trending topics", "unknown & surprising facts", "fun facts",
@@ -99,6 +101,8 @@ def delivery_style(section: str, purpose: str, text: str = "") -> str:
         base += "Sound curious and lightly playful while explaining an interesting fact to a friend. "
     if section.lower() == "hook":
         base += "Open with genuine curiosity and a small upward inflection on the question. "
+        if purpose == "short":
+            base += "Start immediately; deliver this short phrase naturally in 1-2 seconds without trailing silence. "
     elif section.lower() == "conclusion":
         base += "Land the payoff with quiet satisfaction and a relaxed, complete ending. "
     elif section.lower() == "deep dive":
@@ -157,6 +161,8 @@ class GeminiNarrator:
         except BudgetHold:
             raise
         except WaitingForProvider as exc:
+            if free_tier.enabled():
+                raise
             raise SpeechUnavailable(f"{exc}. No automatic downgrade to Edge voice.") from None
 
     def _cache_path(self, model, style, text):

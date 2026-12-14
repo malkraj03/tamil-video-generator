@@ -9,9 +9,9 @@ from pathlib import Path
 
 METRICS = {
     "YouTube": ("impressions", "ctr_percent", "views", "avg_view_duration_seconds", "avg_percentage_viewed",
-                "subscribers_gained", "returning_viewers", "shares"),
+                "subscribers_gained", "returning_viewers", "shares", "opening_retention_percent"),
     "Instagram": ("reach", "views", "avg_watch_seconds", "shares", "saves", "comments", "profile_visits",
-                  "follows", "non_follower_reach"),
+                  "follows", "non_follower_reach", "opening_retention_percent"),
 }
 
 
@@ -51,7 +51,8 @@ def analyze(current, history):
                                          ratio=v / median if median else None)
     ratios = {k: v["ratio"] for k, v in out["comparisons"].items() if v["ratio"] is not None}
     rec = out["recommendations"]
-    if min(ratios.get("avg_percentage_viewed", 1), ratios.get("avg_watch_seconds", 1)) < .8:
+    if min(ratios.get("avg_percentage_viewed", 1), ratios.get("avg_watch_seconds", 1),
+           ratios.get("opening_retention_percent", 1)) < .8:
         rec.append("Test a shorter setup: show the puzzle on frame one and pay off the first clue sooner.")
     if ratios.get("shares_per_1000", 1) < .8:
         rec.append("Give viewers one concrete comparison or visual callback worth retelling at the end.")

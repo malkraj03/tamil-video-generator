@@ -1,4 +1,101 @@
-# Quality-first zero-budget checkpoint
+# Scheduled release audit - hold for real playback
+
+Inspected clean `main` at `6254fe7c804ab9cbbe6e7b5e5c102b8c48e51704`.
+The fixes and offline evidence below belong to the revision introducing this
+section (`git log -1 --format=%H -- AUDIT.md` for this release). Compare
+`git rev-parse HEAD` with the Actions run SHA and check `git status --short`.
+Prior checkpoints below are historical, not approval for this revision.
+
+## Execution map
+
+`generate_video.yml` runs a names-only check on push. Scheduled and manual
+delivery share one concurrency group. `daily_cycle.check_schedule` reads the
+encrypted deadline; `daily_state` restores the private journal. `daily_cycle.cli`
+plans work. Staging calls `production_budget.staging_preflight`, `action_plan`,
+`daily_delivery.prepare`, then `staging_checkpoint` after artifact upload.
+It does not exercise live queue selection or platform authorization.
+
+Live A uses `short_inventory.build` twice, commits immutable artifact pointers,
+then `select`, `verify` and `publish_one`. `fact_short.produce` selects a
+category, retrieves evidence via `GeminiEngine.research_topic` and writes a
+five-beat Short. `automation_runner.run_instagram_pipeline` uses
+`InstagramStoryEngine.expand_next_part` and the pending story handoff.
+Both use `editorial_review.review_vertical`, `instagram_reel_engine`,
+licensed motion, connected speech, recorded captions and a scored mix.
+Live B uses `generate_once._editorial_plan`, `run_pipeline`, `VideoEngine.compose`
+and the documentary work artifact; `make_excerpt=False` on this path.
+`daily_delivery.pack` reviews the final bytes, then `seo_package.make_package`
+audits destination-specific copy. Long deliveries use `freeze` and `deliver`.
+`publish_prepared._publish_once` and the Meta before-publish checkpoint
+protect uncertain writes. A receipt is not proof of public visibility.
+
+`main.py`, `scheduler.py`, `cloud_run_app.py`, `cloud_scheduler*.py`,
+the standalone `automation_runner` CLI, opening-excerpt Short and optional
+3D premiere are not the current A/B worker. `test_pipeline.py` is an older
+manual provider harness, not part of the offline suite. Do not run competing
+schedulers. `resilience-controls.yml` manages operator holds; the separate
+schedule-health workflow can change the SHA, requiring fresh validation.
+
+## Findings in priority order
+
+| Priority | File / function and cause | Change or remaining action |
+| --- | --- | --- |
+| P0 | `daily_cycle.py:cli` claimed a live slot before checking proof. | Check same-SHA authorization before claim. Existing deadlines still apply. Quota holds after a valid claim still consume that slot. |
+| P0 | `daily_delivery.py:_brand_assets` packed failed files beside approved ones. | Move rejected staging work outside the artifact; preserve redacted diagnostics. `deliver` rejects an Actions dry run. |
+| P0 | `daily_delivery.py:approved_hash` checked MP4 and copy but not the SRT pair or review bytes. | New `pack` entries hash both SRTs and the report. Historical bundles retain their original contract. |
+| P0 | `natural_speech.py:synthesize` and `generate_once.py:run_pipeline` wrapped provider holds like review failures. | Propagate holds in free mode; `prepare` uses the same failure classification for B. No changes to debit, model or cooldown policy. |
+| P1 | `caption_engine.py:_transcribe_one` could miss silence under a music bed; `render_review.py` did not compare SRTs. | Detect five seconds of silence on isolated speech, retain bounded pickup, check phrase timing, translation presence and end coverage. Send both texts for final review. Five-second caption gaps warrant inspection; not word sync. |
+| P1 | `generate_once.py:_prepare_content` did not retain documentary footage provenance. | `visual_engine.py:footage_manifest` checks distinct bytes and source/license strings for all formats before speech. Verify restored records against content hashes. Older work lacking evidence must be reconciled, not silently reset. |
+| P1 | `fact_short.py:validate_sheet` accepted punctuation variants and repeated narration. `GeminiEngine.generate_topic` could spend creative quota on a trend with no free verification route. | Reject duplicates; skip ungroundable trend leads in free mode. `editorial_review.approve` challenges superficial alternatives. |
+| P1 | `instagram_reel_engine.py:render_instagram_reel` omitted category for voice choice. `instagram_story_engine.py:_check_directed_outline` accepted arbitrary casts. | Route approved profiles by subject; require two or three references for new seasons. `automation_runner.py` sends finale status into SEO instead of implying a sequel. |
+| P1 | `seo_package.py:chapter_starts` silently dropped out-of-range markers. `seo_performance.py:analyze` lacked opening retention. | Reject impossible times, use matched measured opening retention in script and packaging hints. Export/import only; no extra OAuth. |
+| P1 | `.github/workflows/generate_video.yml` offline fixtures printed staging success text. | Prefix test output and isolate runner files; trust only the real validation step. |
+| Open | `reference_research.py:fetch_pages` uses MediaWiki extracts, not independent primary publishers. | Two pages do not establish corroboration. Hold sensitive, disputed or current claims without sufficient evidence. Add vetted primary-source retrieval before expanding scope. |
+| Open | `visual_engine.py:fetch_scene_videos` ranks stock by search metadata. | Matching words and distinct hashes do not prove relevance, ownership, face continuity or distinct compositions. Reject unrelated actors and unclear rights on playback. No new character animation system. |
+| Open | `production_budget.py:action_plan` limits staging to one admitted attempt per SHA per Pacific day. | Verify current unbilled balances first. No forced retries, key changes, ledger resets or bypasses. Provider deadlines, Meta URL ingestion, token validity, YouTube visibility and human acceptance remain unproven. |
+
+## Evidence and acceptance
+
+147 offline tests passed in a fresh Python 3.12 environment. `test_readiness.py`
+exercises a failed live authorization, isolated partial dry preparation, sidecar
+tampering, voice silence, subtitle mismatch, provenance, dry publication denial
+and daily A/B/A/B across restarts. `test_render_contracts.py` checks duplicate
+options and voice selection; `test_seo.py` checks timing and measured feedback.
+The 48-hour, partial receipt and quota tests remain in the suite. All three
+workflows passed actionlint (ShellCheck excluded); pip and diff checks passed.
+
+Isolated `prepare` + `pack` ran on temporary synthetic MP4s with mocked
+generation, model verdicts and search. Real FFmpeg mastering, cover handling,
+decode, stream checks, mono proxies, SRT timing, manifest and hash checks ran.
+Reel 46.58 s / -15.00 LUFS; Short 36 s / -14.96; documentary 361 s / -14.95.
+These test signals are neither creative samples nor staging proof. Local
+staging credentials and verified quota observation were absent.
+
+1. Keep live permission false. Verify `main`, project separation, remaining
+   unbilled capacity and dry-run selection. Follow `ZERO_BUDGET.md`. Never
+   interpret `[offline]`, a push check or a provider wait as acceptance.
+2. Require `STAGING COMPLETE` for all enabled roles. Download every referenced
+   artifact, including earlier windows. For each role compare `shasum -a 256`
+   of MP4, SEO, review and both SRTs to `plan.json` and the review's video hash.
+3. Watch the entire MP4 on phone and TV, muted first for the opening, then
+   with sound. A fluent Tamil reviewer checks names, English pronunciation,
+   natural pauses, music, missing or repeated words, readable captions and
+   translation, especially at cuts and the final seconds. Record SHA, run,
+   role, hash, device, timestamps, reviewer and pass/hold for each sample.
+4. Short: time the hook, check every important claim against linked sources,
+   verify all five beats and the answer. Reel: compare cast, location, voice,
+   clue and handoff with the previous part; require a real resolution. Film:
+   check sources, uncertainty, chapter starts, 30-45 second re-engagement,
+   and that the conclusion answers the opening. For all: inspect rights,
+   first frame, cover, titles, links, hashtags and spoiler risk.
+5. Any veto keeps production disabled. After acceptance verify production
+   capacity and account permissions separately. The next production job makes
+   new media, not a promotion of these samples. Verify actual public visibility
+   and receipts; never retry an uncertain upload. Repeat sampling after changes.
+
+---
+
+# Historical: quality-first zero-budget checkpoint
 
 | ID | Severity | Finding at `47cc8a1` | Change and evidence | Remaining risk |
 | --- | --- | --- | --- | --- |

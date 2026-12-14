@@ -122,7 +122,7 @@ class GeminiEngine:
         """Pick a specific, engaging video topic via Gemini."""
         leads = fresh_india_searches()
         if category is None:
-            category = ("Trending Topics" if leads and random.randrange(3) == 0
+            category = ("Trending Topics" if leads and not free_tier.enabled() and random.randrange(3) == 0
                         else random.choice([c for c in CONTENT_CATEGORIES if c != "Trending Topics"]))
         recent = "\n".join(f"- {t}" for t in self.used_topics[-30:]) or "None yet"
 
@@ -188,6 +188,8 @@ Return ONLY valid JSON — no markdown fences, no extra text:
         # must go through the skeptical review even if the model relabels them.
         data["category"] = category
 
+        if " ".join(data["topic"].casefold().split()) in {" ".join(t.casefold().split()) for t in self.used_topics}:
+            raise RejectedOutput("Previously covered topic")
         self.used_topics.append(data["topic"])
         self._save_used_topics()
         logger.info(f"Topic: {data['topic']} [{data['category']}]")

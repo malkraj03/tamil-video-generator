@@ -26,7 +26,7 @@ from model_routing import RouteWindow
 from publish_prepared import _check_vertical, _fingerprint, _publish_once
 from youtube_uploader import YouTubeUploader
 from thumbnail_engine import attach_cover, video_covers
-from render_review import review_export, verdict
+from render_review import review_export, verdict, validate_subtitles
 from resilience import Manager, RejectedOutput, RoutesExhausted
 from seo_package import make_package, upload_fields
 
@@ -44,6 +44,10 @@ def approved_hash(plan, role):
     fingerprint = _fingerprint(BUNDLE / f"{role}.mp4")
     if fingerprint != plan[role]["sha256"]:
         raise ValueError("Release file hash mismatch")
+    if "sidecars" in plan[role]:
+        expected = plan[role]["sidecars"]
+        if expected != release_sidecars(role):
+            raise ValueError("Release sidecar changed after preparation")
     if plan.get("render_review_version"):
         review = read(BUNDLE / f"{role}.review.json")
         if review.get("status") != "APPROVED" or review.get("sha256") != fingerprint or review.get("role") != role:
@@ -58,6 +62,11 @@ def approved_hash(plan, role):
                 any(plan[role].get(k) != v for k, v in upload_fields(role, package).items())):
             raise ValueError("Publishing copy does not match approved SEO package")
     return fingerprint
+
+
+def release_sidecars(role):
+    return {ext: _fingerprint(BUNDLE / f"{role}.{ext}")
+            for ext in ("ta.srt", "en.srt", "review.json")}
 
 
 def validate(path, vertical, captions=None):
@@ -113,14 +122,17 @@ def pack(path, role, title, description, keywords=(), production=None, journal=N
         if journal is None:
             journal = read(JOURNAL) if JOURNAL.is_file() else {}
         portraits = journal.get("portraits", {}).get(production.get("series_id"), {})
-        report = review_export(BUNDLE / f"{role}.mp4", role, production, spoken, portraits=portraits)
+        master = BUNDLE / f"{role}.mp4"
+        validate_subtitles(master)
+        report = review_export(master, role, production, spoken, portraits=portraits)
         (BUNDLE / f"{role}.review.json").write_text(json.dumps(report, ensure_ascii=False), encoding="utf-8")
         history = journal.get("seo_openings", {}).get(role, []) + journal.get("queued_openings", {}).get(role, [])
         package = make_package(BUNDLE / f"{role}.mp4", role, production, report, spoken, previous=history)
         destination = BUNDLE / f"{role}.seo.json"
         destination.write_text(json.dumps(package, ensure_ascii=False, indent=2), encoding="utf-8")
         copy = upload_fields(role, package)
-        extras.update(seo_sha256=_fingerprint(destination), seo_opening=package["opening_line"])
+        extras.update(seo_sha256=_fingerprint(destination), seo_opening=package["opening_line"],
+                      sidecars=release_sidecars(role))
     else:
         copy = dict(title=title[:100], **discovery_copy(description, search_ranked_keywords(keywords),
                     fiction=bool(extras.get("series_id") or extras.get("premiere")), shorts=role != "long"))
@@ -164,6 +176,14 @@ def _brand_assets(plan, needed):
         try:
             plan[role] = render(plan["day"]) if dest == "shorts" else render()
         except Exception as exc:
+            if os.getenv("DRY_RUN") == "true":
+                # Keep failed work out of the approved artifact, retaining redacted diagnostics.
+                quarantine = BUNDLE.parent / "withheld" / role
+                quarantine.mkdir(parents=True, exist_ok=True)
+                sheet = "story-production.json" if role == "vertical" else "short-production.json"
+                for path in BUNDLE.iterdir():
+                    if (path.name == sheet or path.name.startswith((role+".", role+"-"))) and not path.name.endswith(".rejected.json"):
+                        path.replace(quarantine / path.name)
             if free_tier.enabled():
                 budget.finish(dest, budget.failure_status(exc))
             # For unclassified failures show the code location, not arbitrary provider text.
@@ -261,7 +281,7 @@ def prepare(day, journal, resolution):
             add_long(plan, resolution)
     except Exception as exc:
         if free_tier.enabled():
-            budget.finish("youtube", "WAITING_FOR_QUOTA" if isinstance(exc, budget.BudgetHold) else "REQUIRES_REVIEW")
+            budget.finish("youtube", budget.failure_status(exc))
         LOG.warning("Long-form unavailable (%s)", type(exc).__name__)
         plan.pop("long", None)
         plan["errors"].append("Long-form generation failed")
@@ -396,6 +416,8 @@ def send_reel(path, caption, remember, cover_offset_ms=None):
 
 
 def deliver(plan, journal, artifact, run_id, destinations, *, freeze_only=False):
+    if os.getenv("DRY_RUN") == "true" and os.getenv("GITHUB_ACTIONS") == "true":
+        raise budget.BudgetHold("Dry run cannot enter live delivery")
     if os.getenv("GITHUB_ACTIONS") == "true" and free_tier.enabled():
         if not set(journal.get("pending", {}).get("destinations", destinations)) <= set(daily_cycle.enabled_formats()):
             raise budget.BudgetHold("PAUSED_BY_FEATURE_FLAG")

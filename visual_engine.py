@@ -360,7 +360,7 @@ def fetch_scene_videos(
                 used.add(source(cached[0]))
             logger.debug(f"Scene {i}: cached video {cached[0].name}")
             continue
-        video_path = _local_video(query)
+        video_path = _local_video(query, exclude=used)
         local = bool(video_path)
         providers = {name: fetch for name, key, fetch in
                      (("pexels", PEXELS_API_KEY, _fetch_pexels_video),
@@ -403,7 +403,7 @@ def fetch_scene_videos(
     return paths
 
 
-def _local_video(query: str) -> Optional[str]:
+def _local_video(query: str, *, exclude=()) -> Optional[str]:
     """Use an explicitly described local clip, not unrelated random footage."""
     manifest = STOCK_VIDEO_DIR / "library.json"
     if not manifest.exists():
@@ -413,7 +413,7 @@ def _local_video(query: str) -> Optional[str]:
         words = set(re.findall(r"[a-z]{3,}", query.lower()))
         ranked = []
         for item in clips:
-            if not item.get("license") or not item.get("source"):
+            if not item.get("license") or not item.get("source") or item["source"] in exclude:
                 continue
             tags = set(re.findall(r"[a-z]{3,}", " ".join(item.get("tags", [])).lower()))
             score = len(words & tags)
@@ -495,6 +495,23 @@ def _fetch_pixabay_video(query: str, width: int, height: int, *, exclude=()) -> 
             raise
         logger.warning("Pixabay video lookup failed (%s)", type(exc).__name__)
     return None
+
+
+def footage_manifest(paths):
+    """Identify the actual footage, including clips restored under content hashes."""
+    records = []
+    seen = set()
+    for path in paths:
+        source = json.loads(path.with_suffix(".json").read_text())
+        if not all(isinstance(source.get(k), str) and source[k].strip() for k in ("license", "source")):
+            raise ValueError("Missing footage provenance")
+        with path.open("rb") as stream:
+            digest = hashlib.file_digest(stream, "sha256").hexdigest()
+        if digest in seen:
+            raise ValueError("Repeated footage cannot substitute for a new shot")
+        seen.add(digest)
+        records.append(dict(source=source["source"], license=source["license"], sha256=digest))
+    return records
 
 
 def require_motion_coverage(paths, expected: int):

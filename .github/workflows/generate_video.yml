@@ -164,7 +164,8 @@ jobs:
           PIPELINE_FALLBACK_DAYS: '0'
         run: |
           set -o pipefail
-          GITHUB_ACTIONS=false GITHUB_STEP_SUMMARY='' GITHUB_OUTPUT='' python -m unittest test_readiness test_short_inventory test_daily_cycle test_free_tier test_seo test_audit test_resilience test_render_contracts test_daily_delivery -q
+          export GITHUB_ACTIONS=false GITHUB_STEP_SUMMARY='' GITHUB_OUTPUT='' GITHUB_ENV=''
+          python -m unittest test_readiness test_short_inventory test_daily_cycle test_free_tier test_seo test_audit test_resilience test_render_contracts test_daily_delivery -q 2>&1 | sed 's/^/[offline] /'
 
       - name: Look for the previous scheduler's series cursor (migration only)
         if: steps.schedule.outputs.ready == 'true'

@@ -1,11 +1,10 @@
 """
-Instagram Story Engine - generates serialized Tamil emotional/revenge/success
-story arcs for daily Instagram Reel publishing.
+Instagram Story Engine - serialized Tamil mystery and suspense.
 
 Design goals:
 - one connected arc split into 8-10 parts
 - each part is 45-75 seconds when narrated
-- each part ends with a cliffhanger to encourage return viewers
+- each part resolves a question, with a closed finale
 - the active series persists in a state file so daily runs continue the same story
 """
 
@@ -86,6 +85,10 @@ def _check_directed_outline(raw, count):
     bible = json.loads(_clean_json(raw)).get("series_bible")
     if not isinstance(bible, dict) or not all(bible.get(k) for k in ("cast", "relationships", "locations", "secret", "arc")):
         raise ValueError("Missing season reference bible")
+    cast = bible["cast"]
+    if (not isinstance(cast, dict) or not 2 <= len(cast) <= 3
+            or not all(name.strip() and isinstance(ref, str) and ref.strip() for name, ref in cast.items())):
+        raise ValueError("Season requires two or three stable character references")
 
 
 class InstagramStoryEngine:
@@ -327,7 +330,8 @@ Return ONLY valid JSON:
   "hashtags": ["episode-specific Tamil and English search terms"],
   "hook":"first spoken line", "thumbnail_text":"short Tamil headline", "teaser":"no spoilers; empty for finale",
   "continuity_state": {{"characters_introduced":[], "character_status":"where everyone stands",
-    "events":[], "resolved":[], "pending":[], "clues":[], "next_start":"exact handoff image"}},
+    "events":["specific action"], "resolved":["today's answer"], "pending":[], "clues":["visible clue"],
+    "next_start":"exact handoff image or final resolved picture"}},
   "scenes": [
     {{
       "overlay_text": "short English text",

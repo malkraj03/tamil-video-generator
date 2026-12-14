@@ -62,6 +62,7 @@ def run_instagram_pipeline(skip_upload: bool = False, *, draft_file=None) -> dic
                 "season_number": state.get("season_number", 1),
                 "handoff": candidate.get("continuity_state")},
                 lambda s: validate(json.dumps(s), candidate["part_number"]), factual=False)
+            approved["finale"] = candidate["part_number"] == len(state["parts"])
             state["pending_episode"] = approved
             engine.save_state(state)
             return approved
