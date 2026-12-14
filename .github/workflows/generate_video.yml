@@ -231,6 +231,7 @@ jobs:
           gh run download "$PREVIOUS_RUN" --name "$PREVIOUS_ARTIFACT" --dir temp/delivery
           echo "RECOVERED_ARTIFACT=$PREVIOUS_ARTIFACT" >> "$GITHUB_ENV"
       - name: Check staging configuration before reserving quota
+        id: preflight
         if: env.DRY_RUN == 'true' && steps.plan.outputs.mode == 'new'
         env:
           PRODUCTION_GEMINI_PROJECT_ID: ${{ vars.PRODUCTION_GEMINI_PROJECT_ID }}
@@ -238,6 +239,25 @@ jobs:
           PEXELS_API_KEY: ${{ secrets.PEXELS_API_KEY }}
           PIXABAY_API_KEY: ${{ secrets.PIXABAY_API_KEY }}
         run: python -c 'from production_budget import staging_preflight; staging_preflight()'
+      - name: Create synthetic Reel transport sample before staging admission
+        id: sample
+        if: steps.preflight.outputs.probe_reel == 'true'
+        run: |
+          ffmpeg -v error -f lavfi -i color=c=teal:s=270x480:r=24 -t 1 -c:v libx264 -pix_fmt yuv420p -movflags +faststart "$RUNNER_TEMP/probe-$GITHUB_RUN_ATTEMPT.mp4"
+      - name: Exercise unarchived GitHub MP4 delivery without a platform upload
+        id: probe
+        if: steps.sample.outcome == 'success'
+        uses: actions/upload-artifact@v7
+        with:
+          path: ${{ runner.temp }}/probe-${{ github.run_attempt }}.mp4
+          archive: false
+          retention-days: 1
+      - name: Verify anonymous HTTPS playback route before spending staging quota
+        if: steps.probe.outcome == 'success'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REEL_ARTIFACT_ID: ${{ steps.probe.outputs.artifact-id }}
+        run: python scripts/resolve_reel_url.py --probe "$RUNNER_TEMP/probe-$GITHUB_RUN_ATTEMPT.mp4"
       - name: Admit work against verified project quota
         id: admit
         if: steps.plan.outputs.mode == 'new' || steps.plan.outputs.mode == 'resume'

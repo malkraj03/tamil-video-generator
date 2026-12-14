@@ -212,7 +212,7 @@ def _make_short_subtitle(sa: SentenceAudio, theme: dict, w: int, h: int) -> Imag
     total_h = len(lines) * line_h
     y_start = int(h * 0.61)
 
-    label = "ILLUSTRATIVE FOOTAGE"
+    label = theme.get("label", "ILLUSTRATIVE FOOTAGE")
     f_label = _font(36)
     lb = draw.textbbox((0, 0), label, font=f_label)
     lw = lb[2] - lb[0]

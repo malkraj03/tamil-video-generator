@@ -1,5 +1,7 @@
 """Resolve an unarchived Actions MP4 to a short-lived URL for Meta ingestion."""
+import argparse
 import os
+import time
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -29,11 +31,21 @@ def resolve(env, path):
 
 
 if __name__ == "__main__":
-    try:
-        url = resolve(os.environ, Path("temp/delivery/vertical.mp4"))
-    except (requests.RequestException, OSError, ValueError) as exc:
-        # Requests exception strings can include the signed URL.
-        raise SystemExit(f"Cannot stage Reel over HTTPS ({type(exc).__name__})") from None
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--probe", type=Path)
+    args = parser.parse_args()
+    for delay in (0, 3, 8):
+        time.sleep(delay)
+        try:
+            url = resolve(os.environ, args.probe or Path("temp/delivery/vertical.mp4"))
+            break
+        except (requests.RequestException, OSError, ValueError) as exc:
+            # Requests exception strings can include the signed URL.
+            if delay == 8:
+                raise SystemExit(f"Cannot stage Reel over HTTPS ({type(exc).__name__})") from None
+    if args.probe:
+        print("Synthetic MP4 prefix verified. No Meta request made.")
+        raise SystemExit(0)
     print("::add-mask::" + url.replace("%", "%25"))
     with open(os.environ["GITHUB_ENV"], "a") as output:
         print("IG_ARTIFACT_VIDEO_URL=" + url, file=output)

@@ -85,6 +85,13 @@ The legacy local runner is not the Actions queue worker. Do not run both.
 
 ## Before a controlled run
 
+For Reel staging, a one-second synthetic `probe-*.mp4` checks the GitHub
+artifact redirect and anonymous MP4 prefix before Gemini admission. It is
+not a release or proof of Meta acceptance. The Third Bell pilot uses six
+original procedural clue animations when its scene queries match; other
+episodes and Shorts still need suitable licensed motion sources. Inspect
+the actual narration, picture and timing in the approved delivery artifact.
+
 Run the current `main` revision with **Generate and validate without publishing**
 checked. The offline suite includes a real motion and Tamil caption composition
 test. Before staging admission, the runner checks the project and fingerprint

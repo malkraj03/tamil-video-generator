@@ -14,6 +14,8 @@ from unittest.mock import Mock, patch
 
 import daily_cycle as cycle
 import daily_delivery as delivery
+import first_season
+import pilot_motion
 import production_budget as budget
 import shorts_engine as vertical
 from caption_engine import TranscriptMismatch, transcribe_voice
@@ -69,8 +71,9 @@ class ReadinessTests(unittest.TestCase):
                 budget.staging_preflight()
             os.environ["PRODUCTION_GEMINI_PROJECT_ID"] = "production-project"
             engine.return_value.load_state.return_value = {}
-            with redirect_stdout(StringIO()):
+            with redirect_stdout(StringIO()), patch.dict(os.environ, GITHUB_OUTPUT=str(self.root/"probe")):
                 budget.staging_preflight()
+            self.assertEqual((self.root/"probe").read_text().strip(), "probe_reel=true")
             motion.assert_called_once()
             engine.return_value.load_state.return_value = {"pending_episode": {"part_number": 1}, "next_part_index": 0}
             with patch.dict(os.environ, GITHUB_ENV=str(self.root/"env")), redirect_stdout(StringIO()):
@@ -194,6 +197,22 @@ class ReadinessTests(unittest.TestCase):
                 cycle.complete(journal, dict(destinations=cycle.BUNDLES[slot],
                     receipts={dest: {"id": day+dest} for dest in cycle.BUNDLES[slot]}))
                 journal = json.loads(json.dumps(journal))
+
+    def test_directed_clues_are_distinct_moving_and_pilot_only(self):
+        original = dict(first_season.pilot(), series_id="third-bell-s1")
+        pilot = pilot_motion.direct(original)
+        self.assertTrue(pilot_motion.matches(pilot))
+        self.assertFalse(pilot_motion.matches(dict(pilot, part_number=2)))
+        self.assertFalse(pilot_motion.matches(dict(pilot, series_id="other")))
+        self.assertEqual([s["narration"] for s in original["scenes"]], [s["narration"] for s in pilot["scenes"]])
+        pilot["scenes"][0]["visual_query"] = "different scene"
+        self.assertFalse(pilot_motion.matches(pilot))
+        frames = set()
+        for shot in pilot_motion.SHOTS:
+            a = pilot_motion.frame(shot, 0).resize((90,160)).tobytes()
+            self.assertNotEqual(a, pilot_motion.frame(shot, 1).resize((90,160)).tobytes())
+            frames.add(a)
+        self.assertEqual(len(frames), 6)
 
     def test_hook_fails_before_body_synthesis(self):
         tts = TTSEngine.__new__(TTSEngine)

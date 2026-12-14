@@ -17,6 +17,7 @@ from typing import Dict, List, Optional
 
 from moviepy.editor import AudioFileClip, CompositeAudioClip, concatenate_videoclips
 
+import pilot_motion
 from config import (DELIVERY_VIDEO_PARAMS, INSTAGRAM_REEL_MAX_SECS, INSTAGRAM_REEL_MIN_SECS,
                     SHORT_MIN_SECS, SHORT_MAX_SECS, VIDEO_DIR, TEMP_DIR)
 from shorts_engine import SHORT_HEIGHT, SHORT_WIDTH, _THEMES, _vertical_narration_clip
@@ -70,7 +71,11 @@ def render_instagram_reel(episode: Dict, run_id: str, *, purpose="story") -> Opt
 
     queries = [sc.get("visual_query") or episode.get("theme", "cinematic drama")
                for sc in episode.get("scenes", []) if (sc.get("narration") or "").strip()]
-    scene_videos = fetch_scene_videos(queries, width=SHORT_WIDTH, height=SHORT_HEIGHT, distinct=True)
+    original = purpose == "story" and pilot_motion.matches(episode)
+    if original:
+        scene_videos = pilot_motion.render(TEMP_DIR / "third-bell-inserts")
+    else:
+        scene_videos = fetch_scene_videos(queries, width=SHORT_WIDTH, height=SHORT_HEIGHT, distinct=True)
     require_motion_coverage(scene_videos, len(queries))
     episode["footage"] = footage_manifest(scene_videos)
 
@@ -105,6 +110,8 @@ def render_instagram_reel(episode: Dict, run_id: str, *, purpose="story") -> Opt
     clips = []
     identity = episode.get("series_id") or episode.get("category") or episode["part_title"]
     theme = _THEMES[int(hashlib.sha256(identity.encode()).hexdigest(), 16) % len(_THEMES)]
+    if original:
+        theme = dict(theme, accent=(250, 182, 87), label="ORIGINAL FICTION")
     for sa in sentence_audios:
         clips.append(_vertical_narration_clip(
             scene_videos, sa, theme, SHORT_WIDTH, SHORT_HEIGHT,

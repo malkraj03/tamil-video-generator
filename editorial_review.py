@@ -102,7 +102,9 @@ def review_vertical(engine, sheet, context, validate, *, factual):
     def revise(old, issues):
         raw = request(engine, "Revise ONLY the supplied production fields to address these editorial issues. "
                       "Preserve language, format, timing, schema, factual evidence IDs, season events and "
-                      "handoff. Do not change scores or add facts. Return complete revised JSON fields.\n"
+                      "handoff. For original cut-paper scenes preserve the exact visual_query, visual_prompt, "
+                      "shot order and framing; do not introduce portraits. Do not change scores or add facts. "
+                      "Return complete revised JSON fields.\n"
                       + json.dumps([context, issues, old], ensure_ascii=False))
         changed = json.loads(_clean_json(raw))
         if changed.keys() != old.keys():

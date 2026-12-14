@@ -92,6 +92,9 @@ def staging_preflight():
             raise BudgetHold("No pending format passed preflight; no staging admission spent")
         with open(os.environ["GITHUB_ENV"], "a") as env:
             print("STAGING_HELD_FORMATS=" + ",".join(held), file=env)
+    if "instagram" in pending_formats and "instagram" not in held and os.getenv("GITHUB_OUTPUT"):
+        with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+            print("probe_reel=true", file=output)
     print("Staging configuration matches the observation; no provider requests made.")
 
 

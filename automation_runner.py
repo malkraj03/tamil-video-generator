@@ -16,6 +16,7 @@ import sys
 from datetime import datetime
 from pathlib import Path
 
+import pilot_motion
 from daily_cycle import enabled_formats
 from generate_once import run_pipeline
 from editorial_review import review_vertical
@@ -55,6 +56,7 @@ def run_instagram_pipeline(skip_upload: bool = False, *, draft_file=None) -> dic
         if not episode.get("continuity_state"):
             raise ValueError("Pending episode needs a continuity handoff before production")
         def review(candidate):
+            candidate = pilot_motion.direct(candidate)
             validate = _check_directed_episode if candidate.get("continuity_state") else _check_episode
             approved = review_vertical(engine, candidate, {"series_bible": state.get("series_bible"),
                 "finale": candidate["part_number"] == len(state["parts"]),
@@ -62,6 +64,8 @@ def run_instagram_pipeline(skip_upload: bool = False, *, draft_file=None) -> dic
                 "season_number": state.get("season_number", 1),
                 "handoff": candidate.get("continuity_state")},
                 lambda s: validate(json.dumps(s), candidate["part_number"]), factual=False)
+            if pilot_motion.matches(candidate) and not pilot_motion.matches(approved):
+                raise ValueError("Revised pilot no longer matches directed motion; review the shot plan")
             approved["finale"] = candidate["part_number"] == len(state["parts"])
             state["pending_episode"] = approved
             engine.save_state(state)
