@@ -21,7 +21,7 @@ import daily_delivery as delivery
 class AlternateDayTests(unittest.TestCase):
     def setUp(self):
         self.enterContext(patch.dict(os.environ, ENABLE_INSTAGRAM_REELS="true", ENABLE_YOUTUBE_SHORTS="true",
-                                    ENABLE_YOUTUBE_LONG_VIDEO="true", CONTENT_MODE="MIXED"))
+                                    ENABLE_YOUTUBE_LONG_VIDEO="false", CONTENT_MODE="SHORT_FORM_ONLY"))
         os.environ.pop("PRODUCTION_PHASE", None)
 
     def test_default_interval_across_month_leap_day_and_year_boundaries(self):
@@ -83,10 +83,47 @@ class AlternateDayTests(unittest.TestCase):
         self.assertEqual(cycle.claim(state, "2026-12-03", "3"), "new")
         self.assertEqual(cycle.claim(state, "2026-12-04", "4"), "new")
         os.environ["PRODUCTION_PHASE"] = "PHASE_3"
+        self.assertNotIn("youtube", cycle.enabled_formats())
+        os.environ["ENABLE_YOUTUBE_LONG_VIDEO"] = "true"
         self.assertIn("youtube", cycle.enabled_formats())
         os.environ["PRODUCTION_PHASE"] = "automatic"
         with self.assertRaises(ValueError):
             cycle.enabled_formats()
+
+    def test_all_switch_combinations_control_calendar_without_mode_changes(self):
+        switches = ("ENABLE_INSTAGRAM_REELS", "ENABLE_YOUTUBE_SHORTS", "ENABLE_YOUTUBE_LONG_VIDEO")
+        for mask in range(8):
+            with self.subTest(mask=mask):
+                for i, key in enumerate(switches):
+                    os.environ[key] = "true" if mask & (1 << i) else "false"
+                state = {}
+                expected = [d for i, d in enumerate(("instagram", "shorts", "youtube")) if mask & (1 << i)]
+                self.assertEqual(cycle.enabled_formats(), expected)
+                result = cycle.claim(state, "2026-12-01", "1")
+                if not expected:
+                    self.assertEqual((result, state), ("done", {}))
+                    continue
+                current = state["cycle"]
+                self.assertEqual(current["destinations"], [d for d in expected if d != "youtube"] or ["youtube"])
+                self.assertEqual(state["next_eligible_execution"], "2026-12-03T15:30:00+05:30")
+                cycle.complete(state, dict(destinations=current["destinations"],
+                                           receipts={d: {"id": d} for d in current["destinations"]}))
+                cycle.claim(state, "2026-12-03", "2")
+                self.assertEqual(state["cycle"]["destinations"], ["youtube"] if mask & 4 else expected)
+
+    def test_disabling_only_pending_platform_does_not_stall_other_queue(self):
+        state = {}
+        cycle.claim(state, "2026-12-01", "1")
+        state["cycle"].update(inventory_mode=True, publishing_status="PARTIAL",
+                              completed_platforms=["shorts"], pending_platforms=["instagram"],
+                              receipts={"shorts": {"id": "confirmed"}})
+        entry = {"artifact": "original", "receipts": {"instagram": {"status": "publishing"}}}
+        state["queues"] = {"instagram": [entry]}
+        os.environ["ENABLE_INSTAGRAM_REELS"] = "false"
+        cycle.claim(state, "2026-12-03", "2")
+        self.assertEqual(state["cycle"]["destinations"], ["shorts"])
+        self.assertEqual(state["paused_inventory"][0]["receipts"]["shorts"]["id"], "confirmed")
+        self.assertEqual(state["queues"]["instagram"][0]["receipts"]["instagram"]["status"], "publishing")
 
 
 class CycleTests(unittest.TestCase):

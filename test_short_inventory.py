@@ -82,7 +82,7 @@ class InventoryTests(unittest.TestCase):
         self.assertEqual(cycle.inventory(self.journal), {"instagram": 1, "shorts": 1, "youtube": 0})
 
     def test_documentary_flag_requires_proof_and_real_headroom_before_reactivation(self):
-        os.environ.update(CONTENT_MODE="MIXED", ENABLE_YOUTUBE_LONG_VIDEO="true", PRODUCTION_PHASE="PHASE_3",
+        os.environ.update(ENABLE_YOUTUBE_LONG_VIDEO="true",
                           TTS_PROVIDER="gemini", GEMINI_TTS_MODEL=budget.VOICE)
         self.assertFalse(budget.documentary_ready())
         (self.root/"staging-validation.json").write_text(json.dumps(dict(
@@ -221,9 +221,9 @@ class InventoryTests(unittest.TestCase):
             with patch.dict(os.environ, {name: value}), self.assertRaises(budget.BudgetHold):
                 budget.action_plan("new", ["instagram"])
 
-    def test_independent_flags_and_mode_override(self):
+    def test_independent_flags_override_mode(self):
         with patch.dict(os.environ, ENABLE_YOUTUBE_SHORTS="false", ENABLE_YOUTUBE_LONG_VIDEO="true"):
-            self.assertEqual(cycle.enabled_formats(), ["instagram"])
+            self.assertEqual(cycle.enabled_formats(), ["instagram", "youtube"])
         with patch.dict(os.environ, ENABLE_INSTAGRAM_REELS="false"):
             self.assertEqual(cycle.enabled_formats(), ["shorts"])
 

@@ -7,10 +7,12 @@ Long-form documentaries are paused by default. This is an orchestration target
 time, not a guaranteed public release time. Pushing code runs a names-only
 credential check, **not** a public upload. Manual dispatch defaults to dry-run.
 
-The default mode is `SHORT_FORM_ONLY`. GitHub Actions variables
-`ENABLE_INSTAGRAM_REELS` and `ENABLE_YOUTUBE_SHORTS` default to true;
-`ENABLE_YOUTUBE_LONG_VIDEO` defaults to false. Staging and a verified
-production quota observation are required before generation.
+Use one GitHub Actions variable per format: `ENABLE_INSTAGRAM_REELS` and
+`ENABLE_YOUTUBE_SHORTS` default to true; `ENABLE_YOUTUBE_LONG_VIDEO` defaults
+to false. Explicit switches override the legacy mode. No cadence change is
+needed to add documentaries. The switches select formats, not permission to
+publish: live runs require `ENABLE_VALIDATED_PRODUCTION=true`, same-revision
+staging and approved media. Generation also needs a verified quota observation.
 See [activation and recovery instructions](ZERO_BUDGET.md).
 
 **Production needs no local machine.** Your computer can be switched off.

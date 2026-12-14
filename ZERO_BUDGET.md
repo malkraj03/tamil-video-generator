@@ -12,7 +12,6 @@ production deadline. It does not guarantee a public release at that exact time.
 
 ```properties
 PRODUCTION_PHASE=PHASE_1
-CONTENT_MODE=SHORT_FORM_ONLY
 ENABLE_INSTAGRAM_REELS=true
 ENABLE_YOUTUBE_SHORTS=true
 ENABLE_YOUTUBE_LONG_VIDEO=false
@@ -26,8 +25,21 @@ ENABLE_AUTONOMOUS_PUBLISHING=true
 | Explicit phase | Schedule |
 | --- | --- |
 | `PHASE_1` (default) | At least 48 hours between production starts. One Reel and one Short per completed cycle; no extra buffer renders. |
-| `PHASE_2` | Daily at 15:30 IST, short-form only. Enable manually after validating capacity and quality. |
-| `PHASE_3` | Daily calendar with optional alternating documentary slots, subject to the additional flags and readiness checks below. |
+| `PHASE_2` | Daily at 15:30 IST. Enable manually after validating capacity and quality. |
+| `PHASE_3` | Daily calendar, retained for compatibility with the legacy documentary switch. |
+
+Change just one format variable to `true` or `false` for the next run. No
+code push or phase change is required. Explicit `ENABLE_YOUTUBE_LONG_VIDEO`
+overrides even `CONTENT_MODE=SHORT_FORM_ONLY`. If both types are eligible,
+short-form and documentary slots alternate at the existing cadence. A single
+enabled type repeats. With all three off, no production slot is claimed.
+Disabling a format does not cancel a running job or remove published posts.
+Queued videos and uncertain receipts stay with their respective platforms.
+
+`ENABLE_VALIDATED_PRODUCTION=true` is the global live-run permission, not a
+format selector. Keep it false during initial validation. A dry run never
+publishes. Stage any newly enabled format missing approval on the current
+revision; already approved formats do not need another render for that SHA.
 
 There is no automatic promotion. A phase change cannot shorten an already
 recorded deadline. The first production claim establishes the cadence; a
@@ -50,8 +62,8 @@ The workflow fixes `COST_MODE=ZERO_BUDGET`, `FREE_TIER_ONLY=true` and paid
 switches to false. Disabling discovery, production, review or SEO stops new
 generation, never skips a gate. Publishing can be paused separately. The
 older `ENABLE_SHORTS_REELS` and `ENABLE_YOUTUBE_LONG` are fallbacks only if
-the corresponding individual flags are unset. Explicit `SHORT_FORM_ONLY`
-overrides the documentary switch. If mode is unset it follows the long flag.
+the corresponding individual flags are unset. Only the legacy long flag
+requires `PHASE_3` and mixed mode (inferred if `CONTENT_MODE` is unset).
 The legacy local runner is not the Actions queue worker. Do not run both.
 
 ### Reactivate documentaries
@@ -60,9 +72,8 @@ The legacy local runner is not the Actions queue worker. Do not run both.
    `paused_jobs` and archive needed work before GitHub artifact expiry.
    `PAUSED_BY_FEATURE_FLAG` preserves the original cycle, checkpoint and
    upload receipts, **not** an extension of GitHub's 14-day retention.
-2. Set `PRODUCTION_PHASE=PHASE_3`, `CONTENT_MODE=MIXED` and
-   `ENABLE_YOUTUBE_LONG_VIDEO=true`. Leave the
-   vertical flags enabled to alternate short-form and documentary days.
+2. Set `ENABLE_YOUTUBE_LONG_VIDEO=true`. Leave phase and mode unchanged.
+   Leave the vertical flags enabled to alternate short-form and documentary slots.
 3. Supply a fresh staging observation, dispatch dry runs on the same revision
    until the missing formats pass, and inspect the actual exports. A
    Shorts/Reels-only approval cannot authorize a documentary.

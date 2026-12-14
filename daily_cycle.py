@@ -31,13 +31,15 @@ def flag(name, default=True):
 
 def enabled_formats():
     pair = flag("ENABLE_SHORTS_REELS")
-    long = flag("ENABLE_YOUTUBE_LONG_VIDEO", flag("ENABLE_YOUTUBE_LONG", False))
-    mode = os.getenv("CONTENT_MODE") or ("MIXED" if long else "SHORT_FORM_ONLY")
+    legacy_long = flag("ENABLE_YOUTUBE_LONG", False)
+    mode = os.getenv("CONTENT_MODE") or ("MIXED" if legacy_long else "SHORT_FORM_ONLY")
     if mode not in ("MIXED", "SHORT_FORM_ONLY"):
         raise ValueError("Unknown CONTENT_MODE")
+    # Keep legacy opt-ins gated, but an explicit format switch is independent of cadence.
+    legacy_long = phase() == "PHASE_3" and legacy_long and mode == "MIXED"
     formats = {"instagram": flag("ENABLE_INSTAGRAM_REELS", pair),
                "shorts": flag("ENABLE_YOUTUBE_SHORTS", pair),
-               "youtube": phase() == "PHASE_3" and long and mode == "MIXED"}
+               "youtube": flag("ENABLE_YOUTUBE_LONG_VIDEO", legacy_long)}
     return [dest for dest in formats if formats[dest]]
 
 
@@ -124,6 +126,7 @@ def claim(journal, day, run, *, now=None):
     now = now.astimezone(IST)
     slots = enabled_slots()
     cycle = journal.get("cycle")
+    last_index = max(journal.get("last_cycle_index", -1), cycle["cycle_index"] if cycle else -1)
     active = set(enabled_formats())
     unfinished = journal.get("pending") or journal.get("preparing")
     required = set(unfinished.get("destinations", TARGETS)) if unfinished else set()
@@ -137,6 +140,17 @@ def claim(journal, day, run, *, now=None):
         cycle = None
     if not slots:
         return "done"
+    if cycle and cycle.get("inventory_mode") and cycle["publishing_status"] != "COMPLETE":
+        # Queue heads own their artifacts and uncertain receipts across flag changes.
+        disabled = set(cycle["pending_platforms"]) - active
+        if disabled:
+            for dest in disabled:
+                journal.setdefault("stock_status", {})[dest] = "PAUSED_BY_FEATURE_FLAG"
+            if set(cycle["pending_platforms"]) <= disabled:
+                journal.setdefault("paused_inventory", []).append(journal.pop("cycle"))
+                cycle = None
+            else:
+                cycle["destinations"] = [d for d in cycle["destinations"] if d not in disabled]
     if not journal.get("pending") and not journal.get("preparing") and (
             not cycle or cycle["publishing_status"] == "COMPLETE"):
         for job in journal.get("paused_jobs", []):
@@ -155,7 +169,8 @@ def claim(journal, day, run, *, now=None):
     if not cycle and (journal.get("preparing") or journal.get("pending")):
         return "resume" if journal.get("pending") else "new"  # Drain pre-cycle work without relabeling it.
     if not cycle or cycle["publishing_status"] == "COMPLETE":
-        index = cycle["cycle_index"] + 1 if cycle else 0
+        index = last_index + 1
+        journal["last_cycle_index"] = index
         slot = next_slot(cycle["current_slot"] if cycle else None, slots)
         destinations = [d for d in BUNDLES[slot] if d in active]
         cycle = journal["cycle"] = dict(cycle_index=index, current_slot=slot, next_bundle=slot,
@@ -216,6 +231,8 @@ def cli():
     if action == "plan":
         when = datetime.fromisoformat(os.environ["RUN_CREATED_AT"].replace("Z", "+00:00"))
         day = when.astimezone(IST).date().isoformat()
+        print("Requested formats:", ", ".join(enabled_formats()) or "none",
+              "| Phase:", phase(), "| Dry run:", os.environ["DRY_RUN"])
         if os.environ["DRY_RUN"] == "true":
             ready = check_schedule(journal, datetime.now(IST), when.astimezone(IST), True)
             mode = "new" if ready and enabled_slots() else "done"
