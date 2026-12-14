@@ -1,20 +1,27 @@
 # Conversational Tamil-English motion videos
 
-YouTube targets 7 minutes with a hard 5–10 minute output range, including the
+Scheduled production uses `config.py` for duration and review thresholds.
+`daily_cycle.py` selects the formats and cadence; see `ZERO_BUDGET.md` for flags.
+Documentaries target 7 minutes with a hard 6–10 minute output range, including the
 intro/outro. Narration uses Tamil script plus natural English phrases, without
 repeating each sentence in both languages. Original scripts prioritize fun facts,
 ancient stories and supported trends. Legends and uncertain claims must be marked.
 Generation prompts are not fact checking; factual claims still need editorial review.
 
-Reels remain 60–120 seconds in a continuing 10–20 part fictional story. Each episode
+Shorts run 35–60 seconds, with a separately measured 1–2 second hook, 5–8
+scenes and a supported factual payoff. The first frame carries the hook's
+visual question. Longer scenes alternate framing and timed text over moving
+footage without adding pauses or interrupting the narration.
+
+Reels run 45–75 seconds. New fictional seasons span 8–10 episodes. Each episode
 has a dilemma, an emotional choice, a planted clue, an earned reversal and a complete
 ending that opens the next question. Overlong episodes are rejected rather than
 cutting off the twist. Existing series continuity is preserved.
 
-English captions are translated from the actual narration, split into short pages,
-and burned into the picture. `.en.srt` files are saved alongside long videos and
-reels. Page timing is proportional within each measured sentence, not word-level
-alignment. Narration, picture and subtitles share one pause timeline.
+Timed Tamil-English captions transcribed from the recorded narration are
+burned into the picture. `.ta.srt` and translated `.en.srt` files accompany
+the export. Captions preserve recorded pauses; this is phrase-level timing,
+not a word-level alignment guarantee.
 
 ## Motion sources
 
@@ -67,10 +74,10 @@ The chosen YouTube profile is logged and saved in the draft checkpoint.
 Facts and story narration use distinct delivery metadata, never stage directions
 inside the spoken transcript. Up to 220 words of a chapter are synthesized together
 to avoid resetting prosody at every shot and reduce daily speech requests. Reels
-combine their scene dialogue into one request when it fits that budget. Original
+split at speaker changes and the chapter word limit. Original
 motion shots remain, with their durations distributed by source word count within
-the continuous narration. This is approximate visual/caption alignment, not
-speech-recognition-based word timing. Cached WAV speech is keyed by transcript, model,
+the continuous narration. This approximates shot timing only.
+Cached WAV speech is keyed by transcript, model,
 voice and delivery instructions; pause timing and English captions remain shared.
 
 Run `python voice_audition.py` for Sulafat/Charon facts samples and a Sulafat

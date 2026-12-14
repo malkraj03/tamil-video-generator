@@ -3,6 +3,7 @@ import argparse
 import getpass
 import hashlib
 import json
+import re
 from datetime import datetime, timezone
 
 
@@ -12,9 +13,9 @@ def main():
     env = parser.parse_args().environment
     if input(f"Dedicated unbilled {env} project, all three models free, paid overages blocked? [yes/no] ") != "yes":
         raise SystemExit("Stop: verify the project before admission.")
-    project = input(f"Verified project ID matching {env.upper()}_GEMINI_PROJECT_ID and key: ").strip()
-    if not project:
-        raise SystemExit("A verified project ID is required.")
+    project = getpass.getpass(f"{env.upper()}_GEMINI_PROJECT_ID (project ID only, hidden): ").strip()
+    if not re.fullmatch(r"[a-z][a-z0-9-]{4,28}[a-z0-9]", project):
+        raise SystemExit("Invalid Google project ID. Enter the project ID, not the API key.")
     key = getpass.getpass("Matching Gemini key (hidden, used only to compute its fingerprint): ")
     if not key:
         raise SystemExit("A key fingerprint is required.")

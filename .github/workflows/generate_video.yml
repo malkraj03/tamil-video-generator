@@ -162,7 +162,9 @@ jobs:
           BUDGET_WORKER_ID: ''
           MODEL_FALLBACK_DAYS: '0'
           PIPELINE_FALLBACK_DAYS: '0'
-        run: python -m unittest test_short_inventory test_daily_cycle test_free_tier test_seo test_audit test_resilience test_render_contracts test_daily_delivery -q
+        run: |
+          set -o pipefail
+          GITHUB_ACTIONS=false GITHUB_STEP_SUMMARY='' GITHUB_OUTPUT='' python -m unittest test_readiness test_short_inventory test_daily_cycle test_free_tier test_seo test_audit test_resilience test_render_contracts test_daily_delivery -q
 
       - name: Look for the previous scheduler's series cursor (migration only)
         if: steps.schedule.outputs.ready == 'true'
@@ -227,6 +229,14 @@ jobs:
         run: |
           gh run download "$PREVIOUS_RUN" --name "$PREVIOUS_ARTIFACT" --dir temp/delivery
           echo "RECOVERED_ARTIFACT=$PREVIOUS_ARTIFACT" >> "$GITHUB_ENV"
+      - name: Check staging configuration before reserving quota
+        if: env.DRY_RUN == 'true' && steps.plan.outputs.mode == 'new'
+        env:
+          PRODUCTION_GEMINI_PROJECT_ID: ${{ vars.PRODUCTION_GEMINI_PROJECT_ID }}
+          GEMINI_API_KEY: ${{ secrets.STAGING_GEMINI_API_KEY }}
+          PEXELS_API_KEY: ${{ secrets.PEXELS_API_KEY }}
+          PIXABAY_API_KEY: ${{ secrets.PIXABAY_API_KEY }}
+        run: python -c 'from production_budget import staging_preflight; staging_preflight()'
       - name: Admit work against verified project quota
         id: admit
         if: steps.plan.outputs.mode == 'new' || steps.plan.outputs.mode == 'resume'
@@ -261,6 +271,7 @@ jobs:
         if: steps.plan.outputs.mode == 'new' && steps.admit.outputs.ready == 'true'
         env:
           RESERVED_FORMATS: ${{ steps.admit.outputs.formats }}
+          PERFORMANCE_SNAPSHOT: ${{ secrets.PERFORMANCE_SNAPSHOT }}
           YOUTUBE_DATA_API_KEY: ${{ secrets.YOUTUBE_DATA_API_KEY }}
           DISABLE_3D_PREMIERE: ${{ steps.animation.outcome != 'success' }}
           GEMINI_API_KEY: ${{ secrets[inputs.dry_run && 'STAGING_GEMINI_API_KEY' || 'GEMINI_API_KEY'] }}
@@ -350,6 +361,7 @@ jobs:
         id: fill
         if: steps.plan.outputs.mode == 'inventory'
         env: &stock_generation
+          PERFORMANCE_SNAPSHOT: ${{ secrets.PERFORMANCE_SNAPSHOT }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           YOUTUBE_DATA_API_KEY: ${{ secrets.YOUTUBE_DATA_API_KEY }}
           PEXELS_API_KEY: ${{ secrets.PEXELS_API_KEY }}

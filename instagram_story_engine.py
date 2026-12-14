@@ -28,6 +28,7 @@ from config import (
 from gemini_engine import _clean_json, _generate_with_retry
 from natural_speech import select_narration_profile
 from production_budget import VOICE
+from seo_performance import creative_hint
 
 logger = logging.getLogger(__name__)
 
@@ -120,11 +121,13 @@ class InstagramStoryEngine:
         state = self.load_state()
         if state and state.get("next_part_index", 0) < len(state.get("parts", [])):
             return state
+        season = (state or {}).get("season_number", 0) + 1
         if not state or not state.get("director_version"):
             state = dict(first_season.outline(), series_id="third-bell-s1", director_version=1,
                          next_part_index=0, published=[])
         else:
             state = self.generate_series_outline()
+        state["season_number"] = season
         self.save_state(state)
         return state
 
@@ -138,13 +141,14 @@ Create ONE original Tamil story that different generations could enjoy together.
 
 STRICT REQUIREMENTS:
 1. Story language and audience tone: colloquial, emotionally engaging Tamil.
-2. This is for DAILY Instagram Reels. The story must be split into exactly {part_count} parts.
+2. This is an episodic Instagram mystery. The story must be split into exactly {part_count} parts.
 3. Each part must feel like a satisfying mini-episode. Earlier parts can open a
    fresh question; the finale closes the main arc instead of promising another part.
 4. Favour recognisable situations in a bus, kitchen, shop or courtyard. Give
    people of different ages agency: switch who notices the clue and who guesses
    wrong. No helpless-grandparent or know-it-all-child formula.
-5. Avoid supernatural nonsense unless it supports emotional drama. Prioritize realism and relatability.
+5. Build dread through a repeated sound, an ordinary object and a plausible alternative explanation.
+   Keep two or three recurring leads, each with a stable silhouette, costume and identifying prop.
 6. The overall arc should build, with a complete resolution in the final part.
 7. Make the lead character memorable and the ending emotionally powerful.
 8. Each episode needs a human choice, a consequence, and one earned surprise.
@@ -164,7 +168,7 @@ Return ONLY valid JSON:
   "series_title": "English working title",
   "series_tamil_title": "Tamil title for overlays",
   "theme": "{theme}",
-  "genre": "sentiment/revenge/success/etc",
+  "genre": "horror, mystery or suspense",
   "one_line_hook": "1 sentence hook",
   "overall_summary": "3-5 sentence summary of the full arc",
   "main_characters": ["name - role", "name - role"],
@@ -223,6 +227,11 @@ Return ONLY valid JSON:
                 and pending.get("part_number") == part.get("part_number")):
             logger.info("Reusing pending Instagram part %s", pending["part_number"])
             pending["casting"] = state["casting"]
+            pending.setdefault("outline", part)
+            pending.setdefault("season_number", state.get("season_number", 1))
+            for key in ("series_title", "series_tamil_title", "series_bible", "theme"):
+                if state.get(key):
+                    pending.setdefault(key, state[key])
             return pending
         previous_summary = "\n".join(
             f"Part {p.get('part_number')}: {p.get('summary')}"
@@ -245,6 +254,7 @@ Return ONLY valid JSON:
 
 Series title: {state.get('series_tamil_title')}
 Theme: {state.get('theme')}
+{creative_hint("Instagram", "episodic Reel", state.get("theme"))}
 Overall summary: {state.get('overall_summary')}
 Main characters: {', '.join(state.get('main_characters', []))}
 Fixed character and location references: {json.dumps(state.get('series_bible', {}), ensure_ascii=False)}
@@ -284,7 +294,9 @@ STRICT REQUIREMENTS:
     an onlooker reacting, or a familiar object where it should not be. Stage the
     later reveal so a viewer could recognize the clue without the narrator naming
     the emotion. Vary wide, reaction, and detail shots for a reason, not at random.
-    Keep wardrobe, geography and prop details consistent across cuts.
+    Keep wardrobe, geography and prop details consistent across cuts. Use the location palette,
+    POV, shadows, doors, hands and clue inserts instead of unrelated actors' faces. Search for
+    concrete objects, not actor names. Maintain the same screen direction for repeated locations.
     Use distinct cues across the episode. For one pivotal reply, make an entire scene
     direct dialogue from the second lead alone, with speaker equal to that exact
     cast name. Otherwise use speaker "narrator". Never read the speaker label.

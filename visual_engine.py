@@ -233,7 +233,7 @@ class FootageUnavailable(RuntimeError):
 
 
 def _fetch_pexels_video(query: str, width: int, height: int,
-                       per_page: int = 10) -> Optional[str]:
+                       per_page: int = 10, *, exclude=()) -> Optional[str]:
     """Search Pexels videos and download the best landscape clip.
 
     Returns the local path to the downloaded mp4, or None on failure.
@@ -257,6 +257,8 @@ def _fetch_pexels_video(query: str, width: int, height: int,
 
         # Try the top few videos for a usable mp4 file
         for video in videos[:5]:
+            if not video.get("url") or video["url"] in exclude:
+                continue
             link = _pick_best_video_file(video, width, height)
             if not link:
                 continue
@@ -333,6 +335,7 @@ def fetch_scene_videos(
     queries: List[str],
     width: int = VIDEO_WIDTH,
     height: int = VIDEO_HEIGHT,
+    *, distinct=False,
 ) -> List[Optional[Path]]:
     """
     For each search query, fetch a stock video clip from Pexels (cached).
@@ -342,12 +345,19 @@ def fetch_scene_videos(
     should fall back to images for None entries.
     """
     paths: List[Optional[Path]] = []
+    used = set()
+    def source(path):
+        return json.loads(Path(path).with_suffix(".json").read_text()).get("source")
+
     for i, query in enumerate(queries):
         q_hash = hashlib.md5(f"{query}:{width}x{height}".encode()).hexdigest()[:10]
         # Check cache by query hash (any matching cached clip)
         cached = sorted(STOCK_VIDEO_DIR.glob(f"scene_{i:03d}_{q_hash}*.mp4"))
-        if cached and cached[0].with_suffix(".json").is_file():
+        if (cached and cached[0].with_suffix(".json").is_file()
+                and (not distinct or source(cached[0]) not in used)):
             paths.append(cached[0])
+            if distinct:
+                used.add(source(cached[0]))
             logger.debug(f"Scene {i}: cached video {cached[0].name}")
             continue
         video_path = _local_video(query)
@@ -361,7 +371,7 @@ def fetch_scene_videos(
             def search(name):
                 nonlocal outage
                 try:
-                    path = providers[name](query, width, height)
+                    path = providers[name](query, width, height, **({"exclude": used} if distinct else {}))
                 except (requests.RequestException, FootageUnavailable):
                     outage = True
                     raise
@@ -385,6 +395,8 @@ def fetch_scene_videos(
             elif Path(video_path).with_suffix(".json").exists():
                 shutil.copyfile(Path(video_path).with_suffix(".json"), named.with_suffix(".json"))
             paths.append(named)
+            if distinct:
+                used.add(source(named))
         else:
             paths.append(None)
             logger.info(f"Scene {i}: no stock video for '{query}'")
@@ -438,7 +450,7 @@ def _rank_footage_hits(query, hits):
     return [hit for score, hit in sorted(ranked, key=lambda pair: -pair[0]) if score]
 
 
-def _fetch_pixabay_video(query: str, width: int, height: int) -> Optional[str]:
+def _fetch_pixabay_video(query: str, width: int, height: int, *, exclude=()) -> Optional[str]:
     if not PIXABAY_API_KEY:
         return None
     try:
@@ -448,6 +460,8 @@ def _fetch_pixabay_video(query: str, width: int, height: int) -> Optional[str]:
         }, timeout=20)
         response.raise_for_status()
         for hit in _rank_footage_hits(query, response.json().get("hits", [])):
+            if not hit.get("pageURL") or hit["pageURL"] in exclude:
+                continue
             variants = [v for v in hit.get("videos", {}).values()
                         if v.get("url") and v.get("width", 0) >= 640
                         and v.get("height", 0) >= 360 and 0 < v.get("size", 0) <= 100_000_000]

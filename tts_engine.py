@@ -31,6 +31,12 @@ from config import AUDIO_DIR, TEMP_DIR, TTS_VOICE, TTS_DEFAULT_RATE, TTS_HOOK_RA
 
 logger = logging.getLogger(__name__)
 
+
+class HookTimingError(ValueError):
+    def __init__(self, seconds):
+        self.seconds = seconds
+        super().__init__(f"Short hook measured {seconds:.2f}s; expected 1-2s")
+
 # Friendly-name -> edge-tts voice mapping (so .env can use either form)
 _VOICE_ALIASES = {
     "male_in": "ta-IN-ValluvarNeural",
@@ -287,6 +293,8 @@ class TTSEngine:
             duration = self._duration(path)
             if duration <= 0:
                 raise RuntimeError("Expressive narration returned empty audio")
+            if self._narrator.purpose == "short" and section == "Hook" and not 1 <= duration <= 2:
+                raise HookTimingError(duration)
             results.append(SentenceAudio(
                 sentence=text, audio_path=path, duration_s=duration,
                 scene_idx=group[0][0], section=section, natural_delivery=True, reply=reply,

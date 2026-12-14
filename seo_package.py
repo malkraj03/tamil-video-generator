@@ -11,6 +11,7 @@ from pathlib import Path
 import requests
 from google.genai import types
 
+from config import SEO_MIN_SCORE
 from gemini_engine import GeminiEngine, _clean_json, _generate_with_retry
 from render_review import digest
 from trend_research import fresh_india_searches, get_google_suggestions, get_youtube_suggestions
@@ -278,7 +279,7 @@ def make_package(path, role, production, report, captions, *, engine=None, previ
         if (not isinstance(issues, list) or set(scores) != set(CRITERIA)
                 or not all(type(x) in (float, int) and 0 <= x <= 10 for x in scores.values())):
             raise ValueError("Malformed SEO review")
-        if min(scores.values()) >= 9 and not issues:
+        if min(scores.values()) >= SEO_MIN_SCORE and not issues:
             return dict(**draft, platform=platform, content_type=kind, language="Tamil + English",
                         **({"series": series} if series else {}), keyword_research_sources=research,
                         opening_line=opening, video_sha256=report["sha256"], transcript={"file": Path(captions).name,

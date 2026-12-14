@@ -12,11 +12,13 @@ Output: videos/short_<run_id>.mp4 (1080x1920, 30fps).
 """
 
 import logging
+import math
 from dataclasses import replace
 import random
 from pathlib import Path
 from typing import List, Optional
 
+import numpy as np
 from moviepy.editor import (
     AudioFileClip, CompositeVideoClip, CompositeAudioClip,
     ImageClip, VideoFileClip, concatenate_videoclips, concatenate_audioclips,
@@ -108,13 +110,52 @@ def _vertical_bg(video_path: Optional[Path], image_path: Optional[Path],
     return CompositeVideoClip([clip, matte_clip, ov_clip], size=(w, h)).set_duration(dur)
 
 
-def _vertical_narration_clip(scene_videos, sa, theme, w, h):
+def _beat_card(text, theme, w):
+    """Small transparent strip, outside the face and subtitle areas."""
+    size = int(w * .052)
+    while size >= int(w * .034):
+        font = _font(size)
+        lines = _wrap(text, font, int(w * .72))
+        if len(lines) <= 2 and all(font.getlength(line) <= w * .72 for line in lines):
+            break
+        size -= 2
+    else:
+        raise ValueError("Opening or beat text exceeds the vertical safe area")
+    height = int(size * (1.6 * len(lines) + .8))
+    image = Image.new("RGBA", (int(w * .8), height))
+    draw = ImageDraw.Draw(image)
+    draw.rounded_rectangle((0, 0, image.width-1, height-1), radius=size//3, fill=(10, 17, 21, 216))
+    draw.rectangle((0, size//3, size//7, height-size//3), fill=tuple(theme["accent"]))
+    for i, line in enumerate(lines):
+        draw.text((int(w*.04), int(size*(.3+i*1.6))), line, font=font, fill="white")
+    return ImageClip(np.array(image), transparent=True)
+
+
+def _vertical_narration_clip(scene_videos, sa, theme, w, h, *, scenes=None, opening=None):
     from caption_engine import caption_clip
-    shots = [
-        _vertical_bg(scene_videos[idx], None, sa, theme, duration, w, h,
-                     with_captions=False)
-        for idx, duration in sa.visual_shots
-    ]
+    shots = []
+    for idx, duration in sa.visual_shots:
+        shot = _vertical_bg(scene_videos[idx], None, sa, theme, duration, w, h, with_captions=False)
+        if scenes:
+            text = opening if idx == 0 else scenes[idx].get("overlay_text")
+            if text:
+                # Reveal a clue, then clear it. Keep motion and recorded speech continuous.
+                parts = max(1, math.ceil(duration / 4))
+                length = duration / parts
+                start = 0 if idx == 0 or parts == 1 else length
+                card = _beat_card(text, theme, w).set_position((int(w*.07), int(h*.13)))
+                card = card.set_start(start).set_duration(length)
+                if parts >= 3:
+                    # Alternate a closer view of the moving subject with its wider context.
+                    def detail(get_frame, t, interval=length):
+                        frame = get_frame(t)
+                        if int(t / interval) % 2 == 0:
+                            return frame
+                        dx, dy = w // 20, h // 20
+                        return np.asarray(Image.fromarray(frame[dy:h-dy, dx:w-dx]).resize((w, h), Image.Resampling.BICUBIC))
+                    shot = shot.fl(detail)
+                shot = CompositeVideoClip([shot, card], size=(w, h)).set_duration(duration)
+        shots.append(shot)
     background = concatenate_videoclips(shots, method="compose")
     captions = caption_clip(sa, lambda page: _make_short_subtitle(page, theme, w, h))
     return CompositeVideoClip([background, captions], size=(w, h)).set_duration(sa.clip_duration_s)
@@ -153,6 +194,8 @@ def _make_vertical_matte(theme: dict, w: int, h: int) -> Image.Image:
 
 def _make_short_subtitle(sa: SentenceAudio, theme: dict, w: int, h: int) -> Image.Image:
     overlay = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    if not sa.sentence.strip():
+        return overlay
     draw = ImageDraw.Draw(overlay)
 
     f_sub = _font(max(18, round(w * .052)))

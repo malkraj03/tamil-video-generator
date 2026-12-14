@@ -2,13 +2,14 @@
 import argparse
 import json
 import math
+import os
 import statistics
 from pathlib import Path
 
 
 METRICS = {
     "YouTube": ("impressions", "ctr_percent", "views", "avg_view_duration_seconds", "avg_percentage_viewed",
-                "subscribers_gained", "returning_viewers"),
+                "subscribers_gained", "returning_viewers", "shares"),
     "Instagram": ("reach", "views", "avg_watch_seconds", "shares", "saves", "comments", "profile_visits",
                   "follows", "non_follower_reach"),
 }
@@ -35,7 +36,8 @@ def analyze(current, history):
                 if type(v) not in (float, int) or not math.isfinite(v) or v < 0:
                     raise ValueError("Invalid measured metric: " + k)
                 clean[k] = v
-        for k, total in (("shares", "reach"), ("saves", "reach"), ("follows", "reach"),
+        for k, total in (("shares", "views" if current["platform"] == "YouTube" else "reach"),
+                         ("saves", "reach"), ("follows", "reach"),
                          ("subscribers_gained", "views")):
             if k in clean and clean.get(total):
                 clean[f"{k}_per_1000"] = 1000 * clean[k] / clean[total]
@@ -49,6 +51,10 @@ def analyze(current, history):
                                          ratio=v / median if median else None)
     ratios = {k: v["ratio"] for k, v in out["comparisons"].items() if v["ratio"] is not None}
     rec = out["recommendations"]
+    if min(ratios.get("avg_percentage_viewed", 1), ratios.get("avg_watch_seconds", 1)) < .8:
+        rec.append("Test a shorter setup: show the puzzle on frame one and pay off the first clue sooner.")
+    if ratios.get("shares_per_1000", 1) < .8:
+        rec.append("Give viewers one concrete comparison or visual callback worth retelling at the end.")
     if ratios.get("impressions", 1) < .75 and ratios.get("ctr_percent", 0) >= .9:
         rec.append("Inspect search terms and traffic-source mix before blaming the title.")
     if ratios.get("impressions", 0) >= 1 and ratios.get("ctr_percent", 1) < .8:
@@ -61,6 +67,19 @@ def analyze(current, history):
         rec.append("Review what viewers saved and shared before developing a related episode.")
     return {**out, "status": "directional_comparison" if out["comparisons"] else "no_comparable_metrics",
             "warnings": ["Comparisons are not causal; no published metadata has been changed."]}
+
+
+def creative_hint(platform, content_type, category):
+    """Pass only fixed editorial advice, never user-supplied text or metric values."""
+    try:
+        data = json.loads(os.getenv("PERFORMANCE_SNAPSHOT") or "{}")
+        row = data["current"]
+        if (row["platform"], row["content_type"], row["category"]) != (platform, content_type, category):
+            return ""
+        notes = analyze(row, data["history"])["recommendations"]
+        return "\nOptional editing experiments (not facts): " + " ".join(notes[:2]) if notes else ""
+    except (ValueError, TypeError, AttributeError, KeyError, OverflowError):
+        return ""
 
 
 if __name__ == "__main__":

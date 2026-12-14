@@ -16,6 +16,7 @@ import free_tier
 from model_routing import RouteWindow
 from reference_research import check_selection, fetch_pages, numbered_pages, select_notes
 from resilience import Manager, RejectedOutput
+from seo_performance import creative_hint
 from trend_research import fresh_india_searches, get_trending_topics
 
 from config import (
@@ -297,6 +298,12 @@ Return ONLY valid JSON — no markdown fences, no extra text:
 
 Write a COMPLETE narration script for a **6-10 minute** Tamil-English YouTube video.
 Aim for 850-1150 spoken words; measured narration must fit 6-10 minutes.
+For a seven-minute cut, open on a concrete contradiction by 0:15. Set the central question
+by 0:45, explain the first trail of evidence through 3:00, then deepen the discovery to 5:00.
+Earn the biggest reveal by 6:30 and spend the last 30 seconds answering the opening question.
+Adapt to the measured runtime. Every 30-45 seconds re-engage with a new source, comparison,
+test or visual reversal. No empty teasers. Do not speak timecodes.
+{creative_hint("YouTube", "documentary", topic_data.get("category"))}
 
 Topic: {topic}
 Tamil title: {tamil_topic}

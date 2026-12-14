@@ -44,6 +44,57 @@ def failure_status(exc):
     return "REQUIRES_REVIEW"
 
 
+def staging_preflight():
+    """Check the real runner before consuming its single staging admission."""
+    from natural_speech import select_narration_profile
+    from instagram_story_engine import InstagramStoryEngine, _check_directed_episode
+    from visual_engine import require_motion_source
+
+    if (os.getenv("DRY_RUN") != "true" or os.getenv("FREE_TIER_ONLY") != "true"
+            or os.getenv("COST_MODE") != "ZERO_BUDGET" or os.getenv("TTS_PROVIDER") != "gemini"
+            or os.getenv("GEMINI_TTS_MODEL") != VOICE):
+        raise BudgetHold("Expected unbilled dry run with the approved voice model")
+    project = os.getenv("GEMINI_PROJECT_ID", "").strip()
+    production = os.getenv("PRODUCTION_GEMINI_PROJECT_ID", "").strip()
+    if not project or not production or project == production:
+        raise BudgetHold("Staging requires a separate project ID")
+    observation = snapshot(time.time())
+    with ledger() as state:
+        for field in ("project_id", "key_sha256"):
+            if field in state and state[field] != observation[field]:
+                raise BudgetHold("Staging identity changed; reconcile the existing ledger before admission")
+        approved = state.get("campaigns", {}).get(os.getenv("GITHUB_SHA"), {}).get("approved", {})
+    require_motion_source()
+    pending_formats = set(enabled_formats()) - approved.keys()
+    held = []
+    if "instagram" in pending_formats:
+        try:
+            state = InstagramStoryEngine().load_state() or {}
+            pending = state.get("pending_episode")
+            if pending:
+                _check_directed_episode(json.dumps(pending), state["next_part_index"] + 1)
+                if pending.get("series_id") != state["series_id"]:
+                    raise ValueError("Pending Reel belongs to a different series")
+            if state.get("casting", {}).get("model", VOICE) != VOICE:
+                raise ValueError("Season voice model mismatch")
+            select_narration_profile("story", voice_override=os.getenv("INSTAGRAM_GEMINI_TTS_VOICE"))
+        except (KeyError, ValueError, TypeError, RuntimeError) as exc:
+            held.append("instagram")
+            print(f"::warning::Instagram preflight failed ({type(exc).__name__}); check handoff and casting")
+    if pending_formats - {"instagram"}:
+        try:
+            select_narration_profile("facts", voice_override=os.getenv("GEMINI_TTS_VOICE"))
+        except ValueError:
+            held.extend(["shorts", "youtube"])
+            print("::warning::Check GEMINI_TTS_VOICE")
+    if held:
+        if not pending_formats.difference(held):
+            raise BudgetHold("No pending format passed preflight; no staging admission spent")
+        with open(os.environ["GITHUB_ENV"], "a") as env:
+            print("STAGING_HELD_FORMATS=" + ",".join(held), file=env)
+    print("Staging configuration matches the observation; no provider requests made.")
+
+
 def zero_mode():
     return os.getenv("COST_MODE") == "ZERO_BUDGET" or os.getenv("FREE_TIER_ONLY") == "true"
 
@@ -274,6 +325,10 @@ def action_plan(mode, needed):
             missing = [d for d in enabled if d not in campaign.get("approved", {})]
             if not missing:
                 raise BudgetHold("Staging already complete for this revision")
+            held = os.getenv("STAGING_HELD_FORMATS", "").split(",")
+            missing = [d for d in missing if d not in held]
+            if not missing:
+                raise BudgetHold("No pending format passed preflight")
             needed = [d for d in missing if d != "youtube"] or ["youtube"]
     if mode == "done":
         return []

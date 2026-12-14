@@ -85,6 +85,22 @@ The legacy local runner is not the Actions queue worker. Do not run both.
 
 ## Before a controlled run
 
+Run the current `main` revision with **Generate and validate without publishing**
+checked. The offline suite includes a real motion and Tamil caption composition
+test. Before staging admission, the runner checks the project and fingerprint
+against the observation and existing ledger, the pending story identity, voice
+configuration and presence of a footage source. This does not confirm that a
+provider is online or that each shot is available. Configuration failures here
+do not spend the daily staging attempt. Do not reset the ledger on mismatch.
+
+For an optional retention experiment, supply the `seo_performance.py` snapshot
+JSON (`current` and `history`) as the `PERFORMANCE_SNAPSHOT` repository secret.
+Use content types `Short`, `episodic Reel` or `documentary` with the production
+category (series theme for Reels). Only fixed suggestions derived from at least
+three distinct comparable peers over a matching window of seven days or more
+enter a new script prompt. No raw analytics, media IDs or supplied instructions
+go into the prompt. Data collection is not automatic. Omit for a cold start.
+
 Keep `ENABLE_VALIDATED_PRODUCTION` unset. Use a dedicated **unbilled staging
 project**, not a second key on the production project. Block billable Actions
 overages and storage; use standard included runners. Set `STAGING_GEMINI_API_KEY`

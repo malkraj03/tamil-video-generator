@@ -11,7 +11,7 @@ from difflib import SequenceMatcher
 
 from google.genai import types
 
-from moviepy.editor import concatenate_videoclips, ImageClip
+from moviepy.editor import CompositeVideoClip, ImageClip
 import numpy as np
 from pydub import AudioSegment
 from pydub.silence import detect_silence
@@ -212,11 +212,20 @@ def caption_pages(sa, max_words=9, english=False):
 
 
 def caption_clip(sa, draw_overlay):
-    clips = []
+    # Keep only painted pixels in memory, not one 1080x1920 RGB + float mask per pause.
+    clips, at = [], 0.
     for text, duration in caption_pages(sa):
-        overlay = draw_overlay(replace(sa, sentence=text))
-        clips.append(ImageClip(np.array(overlay), transparent=True).set_duration(duration))
-    return concatenate_videoclips(clips, method="compose")
+        if text:
+            overlay = draw_overlay(replace(sa, sentence=text))
+            bounds = overlay.getbbox()
+            if not bounds:
+                raise ValueError("Empty overlay for spoken caption")
+            page = ImageClip(np.array(overlay.crop(bounds)), transparent=True)
+            clips.append(page.set_position(bounds[:2]).set_start(at).set_duration(duration))
+        at += duration
+    if not clips:
+        raise ValueError("No readable speech captions")
+    return CompositeVideoClip(clips, size=overlay.size).set_duration(at)
 
 
 def write_srt(audios, path, offset=0.0, max_words=9):

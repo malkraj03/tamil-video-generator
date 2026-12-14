@@ -355,22 +355,11 @@ python main.py --mode generate
 ```
 This will open a browser for YouTube authentication. Grant permissions and you're set!
 
-## Configuration
+## Legacy local configuration
 
-Edit `config.json` to customize:
-
-```json
-{
-  "audio_dir": "audio_output",
-  "video_dir": "videos",
-  "video_resolution": "1920x1080",
-  "video_fps": 30,
-  "video_duration_min": 15,
-  "video_duration_max": 20,
-  "schedule_times": ["08:00", "20:00"],
-  "timezone": "Asia/Kolkata"
-}
-```
+The local commands below do not configure the scheduled Actions worker.
+Do not run a second scheduler alongside it. Use [production settings](ZERO_BUDGET.md)
+and the [media contract](CONTENT_FORMAT.md) for the current application.
 
 ## Usage
 

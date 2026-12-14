@@ -87,17 +87,19 @@ INSTAGRAM_MIN_PARTS = 8
 INSTAGRAM_MAX_PARTS = 10
 INSTAGRAM_REEL_MIN_SECS = 45
 INSTAGRAM_REEL_MAX_SECS = 75
+SHORT_MIN_SECS = 35
+SHORT_MAX_SECS = 60
+EDITORIAL_MIN_SCORE = 8.5
+AV_MIN_SCORE = 9
+SEO_MIN_SCORE = 9
 INSTAGRAM_SHARE_TO_FEED = os.getenv("INSTAGRAM_SHARE_TO_FEED", "true").lower() in ("1", "true", "yes")
 INSTAGRAM_STORY_THEMES = [
     "psychological thriller about a familiar memory that two siblings recall differently",
     "atmospheric folk horror with a human secret, no gore",
     "supernatural family mystery with an earned reversal",
-    "sentimental family story",
-    "neighbourhood mix-up comedy with a surprisingly kind explanation",
-    "underdog success story",
-    "friendship and sacrifice story",
-    "an everyday gadget mystery solved by two generations working together",
-    "a small-town invention that solves the wrong problem first",
+    "locked-room mystery in an old family home, solved through an ordinary object",
+    "coastal ghost story where a sound from the past exposes a hidden promise",
+    "small-town suspense about a message delivered before it was written",
 ]
 
 # ── Video ────────────────────────────────────────────────────

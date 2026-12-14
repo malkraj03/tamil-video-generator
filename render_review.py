@@ -10,6 +10,7 @@ from pathlib import Path
 
 from google.genai import types
 
+import config
 from gemini_engine import GeminiEngine, _clean_json, _generate_with_retry
 from resilience import RejectedOutput
 from production_budget import CREATIVE, before_upload
@@ -35,7 +36,10 @@ def check_encoding(path, role):
     size = (video["width"], video["height"])
     sizes = ((1920, 1080), (3840, 2160)) if role == "long" else ((1080, 1920),)
     duration = float(video["duration"])
-    limits = {"long": (360, 600), "short": (35, 60), "vertical": (45, 75), "explainer": (60, 120)}[role]
+    limits = {"long": (config.VIDEO_MIN_DURATION_SECS, config.VIDEO_MAX_DURATION_SECS),
+              "short": (config.SHORT_MIN_SECS, config.SHORT_MAX_SECS),
+              "vertical": (config.INSTAGRAM_REEL_MIN_SECS, config.INSTAGRAM_REEL_MAX_SECS),
+              "explainer": (60, 120)}[role]
     audio_duration = float(audio["duration"])
     fps = Fraction(video["avg_frame_rate"])
     if (video["codec_name"] != "h264" or not 23 <= fps <= 60 or size not in sizes
@@ -101,7 +105,7 @@ def _scorecard(raw):
 def verdict(raw):
     data = _scorecard(raw)
     scores = data["scores"]
-    failures = [f"{k}: {item['observation']}" for k, item in scores.items() if item["score"] < 9]
+    failures = [f"{k}: {item['observation']}" for k, item in scores.items() if item["score"] < config.AV_MIN_SCORE]
     if failures or data["defects"]:
         raise ValueError("Finished video withheld: " + "; ".join(failures + [str(v) for v in data["defects"]]))
     return {"scores": scores, "defects": []}
@@ -148,13 +152,14 @@ def review_export(path, role, production, captions, *, portraits=None):
                                types.Part.from_bytes(data=base64.b64decode(image), mime_type="image/jpeg")])
         raw = _generate_with_retry(engine.client, engine.model_name, inputs,
                                    fallback_models=engine.fallback_models, route_kind="av_review",
-                                   response_schema=schema, validate_response=_scorecard)
+                                   response_schema=schema, validate_response=_scorecard,
+                                   max_attempts=2, timeout_ms=300_000)
         # A valid rejection must not be shopped around other models for a higher score.
         try:
             report = verdict(raw)
         except ValueError:
             card = _scorecard(raw)
-            failed = {k: v["score"] for k, v in card["scores"].items() if v["score"] < 9}
+            failed = {k: v["score"] for k, v in card["scores"].items() if v["score"] < config.AV_MIN_SCORE}
             count = len(card["defects"])
             path.with_suffix(".rejected.json").write_text(json.dumps({"sha256": digest(path),
                 "status": "REJECTED", "role":role, "failed_scores":failed, "defect_count":count}), encoding="utf-8")

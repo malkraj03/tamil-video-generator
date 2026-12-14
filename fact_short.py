@@ -6,10 +6,13 @@ from datetime import date, datetime
 from zoneinfo import ZoneInfo
 
 import free_tier
+from config import SHORT_MIN_SECS, SHORT_MAX_SECS
 from gemini_engine import GeminiEngine, _clean_json, _generate_with_retry
 from instagram_reel_engine import ReelDurationError, render_instagram_reel
 from editorial_review import review_vertical
 from resilience import Manager, RoutesExhausted
+from seo_performance import creative_hint
+from tts_engine import HookTimingError
 
 CATEGORIES = (
     "Funny and unbelievable facts", "Surprising historical incidents", "Inventions and their origins",
@@ -61,7 +64,7 @@ def validate_sheet(sheet, topic, today):
             raise ValueError("Unknown shot evidence")
         if beat in ("discovery", "surprise") and not refs:
             raise ValueError("Unsupported factual reveal")
-    if (tuple(beats) != BEATS or not 35 <= sum(durations) <= 60 or not 1 <= durations[0] <= 2
+    if (tuple(beats) != BEATS or not SHORT_MIN_SECS <= sum(durations) <= SHORT_MAX_SECS or not 1 <= durations[0] <= 2
             or scenes[0]["narration"] not in hooks or not re.search(r"[\u0b80-\u0bff]", " ".join(s["narration"] for s in scenes))):
         raise ValueError("Short lacks a timed hook, Tamil narration or complete payoff")
     if topic["category"] == "Trending Topics":
@@ -81,7 +84,11 @@ def produce(release_day=None, *, journal=None):
     history = journal if journal is not None else {}
     draft = history.get("short_draft")
     if draft and draft["category"] != "Trending Topics":
-        return _render(draft)
+        try:
+            return _render(draft)
+        except (HookTimingError, ReelDurationError):
+            history.pop("short_draft", None)
+            raise
     start = day.toordinal() % len(CATEGORIES)
     categories = [c for c in CATEGORIES[start:] + CATEGORIES[:start]
                   if (day <= today or c != "Trending Topics") and c != history.get("last_short_category")]
@@ -124,7 +131,9 @@ event_date_evidence_id and publication_date_evidence_id indexing the evidence no
 Return JSON with topic, why_interesting, hooks (3 distinct Tamil-English alternatives), titles (3 distinct
 YouTube titles), part_title (one of those titles), thumbnail_text (1-4 words), caption (description), hashtags,
 and scenes (5-8). Use these beat values in order: hook, curiosity, discovery, surprise, payoff.
-The first shot lasts 1-2 seconds and speaks one of the hooks verbatim. Let the viewer make a guess.
+The first shot lasts 1-2 seconds: speak one hook verbatim in 2-4 short words. Show the concrete subject
+in frame one even on mute. Use a before/after, scale comparison or close detail that changes the guess.
+Give the viewer one useful explanation they could retell to a friend, not just a startling number.
 Each scene: beat, duration_seconds, narration, standalone vertical visual_prompt (action, location,
 lighting, no generated lettering), visual_query (specific stock subject), camera, visual_style,
 overlay_text (short English caption), music, sound_effect, transition, evidence_ids (zero-based list).
@@ -132,6 +141,7 @@ Give discovery and surprise explicit evidence IDs. Vary the framing: use illustr
 maps, macro details, cutaways or playful diagrams where appropriate. Never label a recreation as footage
 of the actual event. End on the answer or a genuine discussion question, not a subscription pitch.
 EVIDENCE: """ + json.dumps(topic, ensure_ascii=False)
+    brief += creative_hint("YouTube", "Short", topic["category"])
     def check(raw):
         validate_sheet(json.loads(_clean_json(raw)), topic, today)
     for attempt in range(2):
@@ -150,9 +160,12 @@ EVIDENCE: """ + json.dumps(topic, ensure_ascii=False)
         history["short_draft"] = script
         try:
             return _render(script)
-        except ReelDurationError as exc:
+        except (HookTimingError, ReelDurationError) as exc:
             history.pop("short_draft", None)
             if attempt:
                 raise
-            brief += f"\nRevise this same script. Measured {exc.duration:.1f}s; target 45s. Preserve the evidence.\n" + raw
+            correction = (f"Hook measured {exc.seconds:.2f}s. Rewrite it to land in 1.5s, update hooks[0] "
+                          "and first narration together; keep the remaining scenes unchanged."
+                          if isinstance(exc, HookTimingError) else f"Measured {exc.duration:.1f}s; target 45s.")
+            brief += f"\nRevise this same script. {correction} Preserve the evidence.\n" + raw
             continue

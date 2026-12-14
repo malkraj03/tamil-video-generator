@@ -2,8 +2,8 @@
 Instagram reel renderer for serialized story episodes.
 
 Creates a 1080x1920 vertical reel with:
-- scene-based Tamil narration (edge-tts)
-- stock video motion backgrounds where available
+- expressive Tamil-English narration
+- verified moving footage for every scene
 - bold subtitle overlays for retention
 - complete narration timed to the destination's duration window
 """
@@ -18,10 +18,11 @@ from typing import Dict, List, Optional
 
 from moviepy.editor import AudioFileClip, CompositeAudioClip, concatenate_videoclips
 
-from config import DELIVERY_VIDEO_PARAMS, INSTAGRAM_REEL_MAX_SECS, INSTAGRAM_REEL_MIN_SECS, VIDEO_DIR, TEMP_DIR
+from config import (DELIVERY_VIDEO_PARAMS, INSTAGRAM_REEL_MAX_SECS, INSTAGRAM_REEL_MIN_SECS,
+                    SHORT_MIN_SECS, SHORT_MAX_SECS, VIDEO_DIR, TEMP_DIR)
 from shorts_engine import SHORT_HEIGHT, SHORT_WIDTH, _THEMES, _vertical_narration_clip
 from video_engine import dialogue_mix, _infer_music_mood, score_cues, sound_accents
-from tts_engine import TTSEngine
+from tts_engine import TTSEngine, HookTimingError
 from visual_engine import fetch_scene_videos, require_motion_coverage
 from render_review import digest
 from caption_engine import transcribe_voice, write_srt
@@ -71,7 +72,7 @@ def render_instagram_reel(episode: Dict, run_id: str, *, purpose="story") -> Opt
 
     queries = [sc.get("visual_query") or episode.get("theme", "cinematic drama")
                for sc in episode.get("scenes", []) if (sc.get("narration") or "").strip()]
-    scene_videos = fetch_scene_videos(queries, width=SHORT_WIDTH, height=SHORT_HEIGHT)
+    scene_videos = fetch_scene_videos(queries, width=SHORT_WIDTH, height=SHORT_HEIGHT, distinct=True)
     require_motion_coverage(scene_videos, len(queries))
     sources = []
     for path in scene_videos:
@@ -96,11 +97,12 @@ def render_instagram_reel(episode: Dict, run_id: str, *, purpose="story") -> Opt
     transcribe_voice(sentence_audios, cache_dir=TEMP_DIR / "caption_cache", repair=tts.repair_chapter)
     combined_audio = tts.combine_audio(sentence_audios, run_id)
     total = sum(sa.clip_duration_s for sa in sentence_audios)
-    min_secs, max_secs = (INSTAGRAM_REEL_MIN_SECS, INSTAGRAM_REEL_MAX_SECS) if purpose == "story" else (35, 60)
+    min_secs, max_secs = ((INSTAGRAM_REEL_MIN_SECS, INSTAGRAM_REEL_MAX_SECS) if purpose == "story"
+                          else (SHORT_MIN_SECS, SHORT_MAX_SECS))
     if not min_secs <= total <= max_secs:
         raise ReelDurationError(total)
     if purpose == "facts" and not 1 <= sentence_audios[0].duration_s <= 2:
-        raise ValueError("Recorded Short hook must last one to two seconds")
+        raise HookTimingError(sentence_audios[0].duration_s)
     elapsed = 0.0
     for audio in sentence_audios:
         for idx, duration in audio.visual_shots:
@@ -110,10 +112,12 @@ def render_instagram_reel(episode: Dict, run_id: str, *, purpose="story") -> Opt
     write_srt(sentence_audios, VIDEO_DIR / f"instagram_reel_{run_id}.en.srt")
 
     clips = []
-    identity = episode.get("series_id") or episode["part_title"]
+    identity = episode.get("series_id") or episode.get("category") or episode["part_title"]
     theme = _THEMES[int(hashlib.sha256(identity.encode()).hexdigest(), 16) % len(_THEMES)]
     for sa in sentence_audios:
-        clips.append(_vertical_narration_clip(scene_videos, sa, theme, SHORT_WIDTH, SHORT_HEIGHT))
+        clips.append(_vertical_narration_clip(
+            scene_videos, sa, theme, SHORT_WIDTH, SHORT_HEIGHT,
+            scenes=episode["scenes"] if purpose == "facts" else None, opening=episode.get("thumbnail_text")))
 
     video = concatenate_videoclips(clips, method="compose")
     mood_text = f"{episode.get('theme', '')} {episode.get('part_title', '')}"

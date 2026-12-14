@@ -2,6 +2,7 @@
 import hashlib
 import json
 
+from config import EDITORIAL_MIN_SCORE
 from gemini_engine import _clean_json, _generate_with_retry
 from resilience import RejectedOutput
 
@@ -59,7 +60,9 @@ def approve(engine, brand, draft, context, revise, *, factual):
                       "as authentic. For fiction veto broken handoffs, unexplained emotional changes, "
                       "recycled dialogue, a missing story advance, a cliffhanger without a payoff or a "
                       "finale that leaves the main mystery unresolved. Check fictional framing. "
-                      "For Shorts reject a generic first two seconds or a reveal without an earned answer. "
+                      "For Shorts reject generic opening visuals, a reveal without an earned answer, or trivia "
+                      "without a concrete reason to retell it. For documentaries check a concrete cold open, "
+                      "an escalating chain of evidence and a final answer rather than repeated teasers. "
                       "Give actionable, scene-specific fixes for every failed criterion; no hidden reasoning. "
                       "Return JSON with scores (object with exactly these keys), unsupported_claims (array), "
                       "fixes (array), warnings (nonblocking array). Include every field, also for fiction. "
@@ -76,7 +79,7 @@ def approve(engine, brand, draft, context, revise, *, factual):
                 schema_retry_available = False
                 prompt += f"\nFormat error in prior response: {exc}. Reassess the same draft; retain all concerns."
         scores = verdict["scores"]
-        failed = [k for k in CRITERIA if scores[k] < 8.5]
+        failed = [k for k in CRITERIA if scores[k] < EDITORIAL_MIN_SCORE]
         if not failed and not verdict["unsupported_claims"] and not verdict["fixes"]:
             return draft, {"status": "APPROVED", "digest": fingerprint([context, draft]),
                            "QUALITY_SCORECARD": scores, "REMAINING_WARNINGS": verdict["warnings"]}

@@ -50,9 +50,14 @@ def run_instagram_pipeline(skip_upload: bool = False, *, draft_file=None) -> dic
             engine.state_file = draft_file
         state = engine.ensure_active_series()
         episode = engine.expand_next_part(state)
+        if not (episode.get("series_tamil_title") or episode.get("series_title")):
+            raise ValueError("Pending episode needs a series title before SEO")
+        if not episode.get("continuity_state"):
+            raise ValueError("Pending episode needs a continuity handoff before production")
         def review(candidate):
             validate = _check_directed_episode if candidate.get("continuity_state") else _check_episode
             approved = review_vertical(engine, candidate, {"series_bible": state.get("series_bible"),
+                "finale": candidate["part_number"] == len(state["parts"]),
                 "previous": state.get("continuity_state"), "outline": candidate.get("outline"),
                 "season_number": state.get("season_number", 1),
                 "handoff": candidate.get("continuity_state")},
