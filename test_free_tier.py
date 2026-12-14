@@ -10,8 +10,9 @@ from unittest.mock import Mock, patch
 
 import free_tier
 import production_budget as budget
-from gemini_engine import GeminiEngine
-from resilience import Manager, RejectedOutput
+from editorial_review import approve
+from gemini_engine import GeminiEngine, _generate_with_retry
+from resilience import Manager, RejectedOutput, RoutesExhausted
 
 
 class FreeTierTests(unittest.TestCase):
@@ -131,6 +132,34 @@ class FreeTierTests(unittest.TestCase):
         os.environ["ENABLE_YOUTUBE_LONG"] = "true"
         with self.assertRaisesRegex(budget.BudgetHold, "Production blocked"):
             budget.action_plan("resume", [])
+
+    def test_editorial_deadlines_leave_short_a_real_flash_attempt(self):
+        budget.admit(["instagram", "shorts"], require_all=True)
+        engine = Mock(model_name=budget.CREATIVE, fallback_models=[budget.STRUCTURED])
+        deadline = RuntimeError("deadline exceeded")
+        deadline.code = 504
+        send = engine.client.models.generate_content
+        def respond(**kwargs):
+            if "config" in kwargs:
+                raise deadline
+            return Mock(text="short topic")
+        send.side_effect = respond
+        revise = Mock()
+        with patch("gemini_engine.Manager", return_value=Manager(sleep=lambda _: None)):
+            os.environ["PRODUCTION_FORMAT"] = "instagram"
+            with self.assertRaises(RoutesExhausted):
+                approve(engine, "serialized fiction", {"script":"draft"}, {}, revise, factual=False)
+            revise.assert_not_called()
+            os.environ["PRODUCTION_FORMAT"] = "shorts"
+            self.assertEqual(_generate_with_retry(engine.client, engine.model_name, "topic"), "short topic")
+        self.assertEqual([call.kwargs["model"] for call in send.call_args_list], [budget.CREATIVE] * 3)
+        for call in send.call_args_list[:2]:
+            config = call.kwargs["config"]
+            self.assertGreater(config["http_options"]["timeout"], 180000)
+            self.assertIn("scores", config["response_schema"]["required"])
+        with budget.ledger() as state:
+            self.assertEqual(state["jobs"]["fixture:instagram"]["used"][budget.CREATIVE], 2)
+            self.assertEqual(state["jobs"]["fixture:shorts"]["used"][budget.CREATIVE], 1)
 
     def test_front_door_quota_response_waits_instead_of_switching_models(self):
         err = RuntimeError("daily quota exceeded")

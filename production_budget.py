@@ -36,6 +36,14 @@ class BudgetHold(WaitingForProvider):
     pass
 
 
+def failure_status(exc):
+    if isinstance(exc, BudgetHold):
+        return "WAITING_FOR_QUOTA"
+    if isinstance(exc, WaitingForProvider):
+        return "WAITING_FOR_PROVIDER"
+    return "REQUIRES_REVIEW"
+
+
 def zero_mode():
     return os.getenv("COST_MODE") == "ZERO_BUDGET" or os.getenv("FREE_TIER_ONLY") == "true"
 

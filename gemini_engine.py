@@ -58,7 +58,8 @@ def _clean_json(text: str) -> str:
 
 def _generate_with_retry(client, model_name: str, prompt: str,
                          max_attempts: int = 3, base_delay: float = 15.0,
-                         fallback_models=None, *, route_kind="text", validate_response=None, response_schema=None) -> str:
+                         fallback_models=None, *, route_kind="text", validate_response=None, response_schema=None,
+                         timeout_ms=None) -> str:
     """Call generate_content with exponential backoff for transient errors.
 
     Try the preferred model first. A 429 may be a rate or quota limit; switch
@@ -68,6 +69,9 @@ def _generate_with_retry(client, model_name: str, prompt: str,
     window = RouteWindow(route_kind, eligible)
     def generate(model):
         options = {"config": {"response_mime_type": "application/json", "response_schema": response_schema}} if response_schema else {}
+        if timeout_ms is not None:
+            options.setdefault("config", {})["http_options"] = {
+                "timeout": timeout_ms, "retry_options": {"attempts": 1}}
         free_tier.reserve(model, len(prompt.encode()) + 32 if isinstance(prompt, str) else None)
         text = client.models.generate_content(model=model, contents=prompt, **options).text
         if not isinstance(text, str) or not text.strip():

@@ -24,7 +24,10 @@ def fingerprint(data):
 
 
 def request(engine, prompt, **options):
-    return _generate_with_retry(engine.client, engine.model_name, prompt, fallback_models=engine.fallback_models, **options)
+    # Allow slow scorecards more time, but leave the shared Flash circuit's third
+    # attempt for the other format instead of retrying the same draft three times.
+    return _generate_with_retry(engine.client, engine.model_name, prompt, fallback_models=engine.fallback_models,
+                                max_attempts=2, timeout_ms=300_000, **options)
 
 
 def _scorecard(raw):

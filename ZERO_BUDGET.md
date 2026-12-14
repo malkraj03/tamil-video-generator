@@ -175,7 +175,10 @@ Stock motion clips must be distinct with recorded sources and licensing;
 this is not a generative actor system or proof of copyright clearance.
 Short covers and suggested pinned comments are packaged for editorial use;
 the uploader does not automatically pin comments or set a Shorts thumbnail.
-Three non-quota generation failures hold that destination for operator review.
+Three review failures hold that destination for operator review. A provider
+hold (`WAITING_FOR_PROVIDER`) does not count as a rejected draft. Editorial
+Flash calls allow up to 300 seconds per attempt and one transient retry.
+Failed attempts still consume quota. A waiting run is not staging approval.
 Reconcile uncertain uploads with the platform before any manual recovery;
 do not reset receipts. Current-day observation and same-revision staging
 approval rules still apply. Independent frozen-asset publication does not

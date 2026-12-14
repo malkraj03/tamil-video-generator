@@ -50,7 +50,7 @@ jobs:
     outputs:
       diagnostic: ${{ steps.diagnose.outputs.summary }}
       cycle_report: ${{ steps.cycle_report.outputs.summary || steps.schedule.outputs.summary }}
-      budget_notice: ${{ steps.admit.outputs.notice || (steps.prepare.outputs.waiting == 'true' && 'WAITING_FOR_QUOTA during production; no media was published') }}
+      budget_notice: ${{ steps.admit.outputs.notice || steps.prepare.outputs.wait_reason }}
       failed_stage: ${{ steps.repair.outcome == 'failure' && 'Missing media repair' || steps.prepare.outcome == 'failure' && 'Generation or quality checks' || steps.publish.outcome == 'failure' && 'Platform delivery (check individual receipts)' || 'Runner setup, recovery, or artifact handling' }}
     permissions:
       contents: write # Encrypted recoverable journal on automation-state

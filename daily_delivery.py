@@ -27,7 +27,7 @@ from publish_prepared import _check_vertical, _fingerprint, _publish_once
 from youtube_uploader import YouTubeUploader
 from thumbnail_engine import attach_cover, video_covers
 from render_review import review_export, verdict
-from resilience import Manager, RejectedOutput
+from resilience import Manager, RejectedOutput, RoutesExhausted
 from seo_package import make_package, upload_fields
 
 LOG = logging.getLogger("delivery")
@@ -165,11 +165,11 @@ def _brand_assets(plan, needed):
             plan[role] = render(plan["day"]) if dest == "shorts" else render()
         except Exception as exc:
             if free_tier.enabled():
-                budget.finish(dest, "WAITING_FOR_QUOTA" if isinstance(exc, budget.BudgetHold) else "REQUIRES_REVIEW")
+                budget.finish(dest, budget.failure_status(exc))
             # For unclassified failures show the code location, not arbitrary provider text.
             frames = [f for f in traceback.extract_tb(exc.__traceback__) if Path(f.filename).parent == ROOT]
             where = f"{Path(frames[-1].filename).name}:{frames[-1].lineno}" if frames else "provider"
-            reason = str(exc) if isinstance(exc, RejectedOutput) else type(exc).__name__
+            reason = str(exc) if isinstance(exc, (RejectedOutput, RoutesExhausted)) else type(exc).__name__
             LOG.warning("%s production unavailable at %s: %s", dest, where, reason)
             if os.getenv("GITHUB_ACTIONS") == "true":
                 print(f"::error title={dest} not prepared::Generation or review stopped at {where}: {reason}")
@@ -271,11 +271,15 @@ def prepare(day, journal, resolution):
         if free_tier.enabled():
             with budget.ledger() as state:
                 waits = [state["jobs"].get(f"{budget.worker()}:{dest}", {}).get("status") for dest in formats]
-            if waits and all(status == "WAITING_FOR_QUOTA" for status in waits):
+            if waits and all(status in ("WAITING_FOR_QUOTA", "WAITING_FOR_PROVIDER") for status in waits):
+                reason = "WAITING_FOR_PROVIDER" if "WAITING_FOR_PROVIDER" in waits else "WAITING_FOR_QUOTA"
                 if os.getenv("GITHUB_OUTPUT"):
                     with open(os.environ["GITHUB_OUTPUT"], "a") as out:
-                        print("waiting=true", file=out)
-                LOG.warning("WAITING_FOR_QUOTA: no release approved; retaining recovery intent")
+                        print(f"waiting=true\nwait_reason={reason}", file=out)
+                if os.getenv("GITHUB_STEP_SUMMARY"):
+                    with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as out:
+                        print("No release approved:", ", ".join(f"{d}: {s}" for d, s in zip(formats, waits)), file=out)
+                LOG.warning("%s: no release approved; retaining recovery intent", reason)
                 return
         raise RuntimeError("; ".join(plan["errors"]))
     (BUNDLE / "plan.json").write_text(json.dumps(plan, ensure_ascii=False), encoding="utf-8")

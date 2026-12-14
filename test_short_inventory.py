@@ -14,6 +14,7 @@ import daily_delivery as delivery
 import production_budget as budget
 import short_inventory as stock
 from render_review import DIMENSIONS
+from resilience import RoutesExhausted
 from seo_package import upload_fields
 from tts_engine import TTSEngine
 
@@ -103,6 +104,20 @@ class InventoryTests(unittest.TestCase):
                 budget.snapshot(datetime.now().timestamp())
             os.environ["GEMINI_PROJECT_ID"] = "dedicated"
             self.assertEqual(budget.snapshot(datetime.now().timestamp())["project_id"], "dedicated")
+
+    def test_provider_timeout_does_not_count_as_editorial_rejection(self):
+        def render(journal, dest, folder):
+            if dest == "instagram":
+                raise RoutesExhausted("text", ("transient", 504, 0))
+            return self.render(journal, dest, folder)
+
+        with patch.object(stock, "render_one", side_effect=render) as renderer:
+            stock.build(self.journal, "fill", self.root/"fill")
+            stock.build(self.journal, "second", self.root/"second")
+            self.assertEqual([call.args[1] for call in renderer.call_args_list], ["instagram", "shorts"])
+        self.assertEqual(self.journal["stock_status"], {"instagram":"WAITING_FOR_PROVIDER", "shorts":"APPROVED"})
+        self.assertNotIn("instagram", self.journal["review_failures"])
+        self.assertEqual(len(self.journal["queues"]["shorts"]), 1)
 
     def test_speech_headroom_allows_one_and_preserves_other(self):
         self.observe(17, 23, 6)

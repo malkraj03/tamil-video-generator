@@ -137,7 +137,8 @@ def build(journal, phase, root):
         for dest in active:
             if failures.get(dest, 0) >= 3:
                 status[dest] = "NEEDS_OPERATOR"
-    blocked = {d for d in active if status.get(d) in ("WAITING_FOR_QUOTA", "REQUIRES_REVIEW", "NEEDS_OPERATOR")}
+    blocked = {d for d in active if status.get(d) in (
+        "WAITING_FOR_QUOTA", "WAITING_FOR_PROVIDER", "REQUIRES_REVIEW", "NEEDS_OPERATOR")}
     created = False
     # First pass only fills empty queues. Replenishment never precedes a stocked release.
     limit = 12 if phase == "refill" else 1
@@ -176,7 +177,7 @@ def build(journal, phase, root):
             status[dest] = "APPROVED"
         except Exception as exc:
             blocked.add(dest)
-            status[dest] = "WAITING_FOR_QUOTA" if isinstance(exc, budget.BudgetHold) else "REQUIRES_REVIEW"
+            status[dest] = budget.failure_status(exc)
             if status[dest] == "REQUIRES_REVIEW":
                 failures[dest] = failures.get(dest, 0) + 1
             logging.warning("%s: %s (%s)", dest, status[dest], type(exc).__name__)

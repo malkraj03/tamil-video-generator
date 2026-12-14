@@ -22,6 +22,7 @@ from editorial_review import review_vertical
 from instagram_reel_engine import render_instagram_reel, ReelDurationError
 from instagram_story_engine import InstagramStoryEngine, _check_directed_episode, _check_episode
 from instagram_uploader import InstagramUploader
+from resilience import WaitingForProvider
 
 logging.basicConfig(
     level=logging.INFO,
@@ -107,10 +108,10 @@ def run_instagram_pipeline(skip_upload: bool = False, *, draft_file=None) -> dic
         result["state_advanced"] = state_advanced
         result["success"] = True
         return result
+    except WaitingForProvider:
+        logger.warning("Instagram waiting at %s", stage)
+        raise
     except Exception as e:
-        from production_budget import BudgetHold
-        if isinstance(e, BudgetHold):
-            raise
         result["failure_stage"] = stage
         logger.error(f"Instagram pipeline failed: {e}", exc_info=True)
         result["error"] = str(e)
