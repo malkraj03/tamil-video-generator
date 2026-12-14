@@ -76,7 +76,7 @@ def validate(path, vertical, captions=None):
         raise ValueError(f"Final audio outside release levels: {path.name}")
 
 
-def pack(path, role, title, description, keywords=(), production=None, **extras):
+def pack(path, role, title, description, keywords=(), production=None, journal=None, **extras):
     path = Path(path)
     validate(path, role != "long")
     shutil.copyfile(path, BUNDLE / (role + ".mp4"))
@@ -84,6 +84,8 @@ def pack(path, role, title, description, keywords=(), production=None, **extras)
     spoken = BUNDLE / (role + ".ta.srt")
     if production is not None:
         shutil.copyfile(path.with_suffix(".ta.srt"), spoken)
+        if role == "short":
+            video_covers(path, production["thumbnail_text"], BUNDLE / "short-cover.jpg", "TAMIL FACTS")
     if role == "vertical":
         label = "SIDE B   /   TAKE 17" if extras.get("premiere") else (
             f"STORY   /   PART {extras['part_number']}" if extras.get("series_id") else "TAMIL FACTS")
@@ -108,9 +110,12 @@ def pack(path, role, title, description, keywords=(), production=None, **extras)
         finally:
             candidate.unlink(missing_ok=True)
     if production is not None:
-        report = review_export(BUNDLE / f"{role}.mp4", role, production, spoken)
+        if journal is None:
+            journal = read(JOURNAL) if JOURNAL.is_file() else {}
+        portraits = journal.get("portraits", {}).get(production.get("series_id"), {})
+        report = review_export(BUNDLE / f"{role}.mp4", role, production, spoken, portraits=portraits)
         (BUNDLE / f"{role}.review.json").write_text(json.dumps(report, ensure_ascii=False), encoding="utf-8")
-        history = read(JOURNAL).get("seo_openings", {}).get(role, []) if JOURNAL.is_file() else []
+        history = journal.get("seo_openings", {}).get(role, []) + journal.get("queued_openings", {}).get(role, [])
         package = make_package(BUNDLE / f"{role}.mp4", role, production, report, spoken, previous=history)
         destination = BUNDLE / f"{role}.seo.json"
         destination.write_text(json.dumps(package, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -122,8 +127,8 @@ def pack(path, role, title, description, keywords=(), production=None, **extras)
     return dict(**copy, sha256=_fingerprint(BUNDLE / f"{role}.mp4"), **extras)
 
 
-def story():
-    result = run_instagram_pipeline(skip_upload=True)
+def story(draft_file=None, journal=None):
+    result = run_instagram_pipeline(skip_upload=True, draft_file=draft_file)
     if not result.get("success"):
         if os.getenv("GITHUB_ACTIONS") == "true":
             print(f"::error title=Reel not generated::Failed at {result.get('failure_stage', 'preparation')}")
@@ -132,15 +137,16 @@ def story():
     (BUNDLE / "story-production.json").write_text(json.dumps(episode, ensure_ascii=False), encoding="utf-8")
     return pack(result["reel_path"], "vertical", episode["part_title"],
                 "Original fiction / தொடர் கதை\n" + episode["caption"],
-                keywords=episode.get("hashtags", []),
+                keywords=episode.get("hashtags", []), journal=journal,
                 series_id=episode["series_id"], part_number=episode["part_number"], production=episode)
 
 
-def facts_short(day):
+def facts_short(day, journal=None):
     from fact_short import produce
-    path, script = produce(day)
+    path, script = produce(day, journal=journal)
     (BUNDLE / "short-production.json").write_text(json.dumps(script, ensure_ascii=False), encoding="utf-8")
-    return pack(path, "short", script["part_title"], script["caption"], keywords=script["hashtags"], production=script)
+    return pack(path, "short", script["part_title"], script["caption"], keywords=script["hashtags"],
+                production=script, journal=journal)
 
 
 def _brand_assets(plan, needed):
@@ -195,6 +201,8 @@ def premiere():
 
 
 def add_long(plan, resolution):
+    if "youtube" not in daily_cycle.enabled_formats():
+        raise budget.BudgetHold("PAUSED_BY_FEATURE_FLAG")
     if free_tier.enabled():
         os.environ["PRODUCTION_FORMAT"] = "youtube"
     release = plan.get("generation_key") or os.getenv("RECOVERED_ARTIFACT") or os.getenv("DELIVERY_ARTIFACT")
@@ -228,12 +236,15 @@ def prepare(day, journal, resolution):
         raise RuntimeError("Restore the pending bundle before rendering another")
     BUNDLE.mkdir(exist_ok=True)
     plan = {"day": day, "errors": [], "brand_version": 2, "render_review_version": 1, "seo_version": 1}
-    formats = list(budget.COSTS)
+    formats = daily_cycle.enabled_formats()
     if free_tier.enabled():
-        formats = os.getenv("RESERVED_FORMATS", "").split(",")
-        if not formats or not set(formats).issubset(budget.COSTS):
+        reserved = os.getenv("RESERVED_FORMATS", "").split(",")
+        if not set(reserved).issubset(formats):
             raise budget.BudgetHold("No formats admitted for generation")
-        plan["destinations"] = formats
+        formats = reserved
+    if not formats or not daily_cycle.generation_enabled():
+        raise budget.BudgetHold("PAUSED_BY_FEATURE_FLAG")
+    plan["destinations"] = formats
     if os.getenv("AUTOMATION_STATE_GIT") and os.getenv("DRY_RUN") != "true":
         # Before any provider call, record enough to restart even if no MP4 is produced.
         intent = journal.setdefault("preparing", {"day": day, "generation_key": os.environ["DELIVERY_ARTIFACT"],
@@ -242,7 +253,7 @@ def prepare(day, journal, resolution):
         plan.update(intent)
         if journal.get("cycle"):
             cycle = journal["cycle"]
-            if set(formats) != set(daily_cycle.BUNDLES[cycle["current_slot"]]) or cycle["cycle_id"] != os.getenv("PRODUCTION_CYCLE_ID"):
+            if set(formats) != set(cycle.get("destinations", daily_cycle.BUNDLES[cycle["current_slot"]])) or cycle["cycle_id"] != os.getenv("PRODUCTION_CYCLE_ID"):
                 raise ValueError("Reservation does not identify the current production bundle")
             plan["cycle_id"] = cycle["cycle_id"]
     try:
@@ -381,6 +392,11 @@ def send_reel(path, caption, remember, cover_offset_ms=None):
 
 
 def deliver(plan, journal, artifact, run_id, destinations, *, freeze_only=False):
+    if os.getenv("GITHUB_ACTIONS") == "true" and free_tier.enabled():
+        if not set(journal.get("pending", {}).get("destinations", destinations)) <= set(daily_cycle.enabled_formats()):
+            raise budget.BudgetHold("PAUSED_BY_FEATURE_FLAG")
+        if not freeze_only and not daily_cycle.flag("ENABLE_AUTONOMOUS_PUBLISHING"):
+            return
     day = plan["day"]
     if journal.get("completed_day") == day:
         return
@@ -525,6 +541,8 @@ def main():
         prepare(day, journal, args.resolution)
         return
     if args.action in ("repair-long", "repair"):
+        if not set(journal["pending"]["destinations"]) <= set(daily_cycle.enabled_formats()):
+            raise budget.BudgetHold("PAUSED_BY_FEATURE_FLAG")
         repaired = (repair_bundle if args.action == "repair" else repair_long)(journal, args.resolution)
         with open(os.environ["GITHUB_OUTPUT"], "a") as stream:
             print("repaired=" + str(repaired).lower(), file=stream)
@@ -533,6 +551,10 @@ def main():
     if channels:
         plan = read(BUNDLE / "plan.json")
         channels = [c for c in channels if c in plan.get("destinations", channels)]
+        if not set(journal.get("pending", {}).get("destinations", channels)) <= set(daily_cycle.enabled_formats()):
+            raise budget.BudgetHold("PAUSED_BY_FEATURE_FLAG")
+        if args.action == "publish" and not daily_cycle.flag("ENABLE_AUTONOMOUS_PUBLISHING"):
+            return
         deliver(plan, journal, os.environ["DELIVERY_ARTIFACT"],
                 os.environ["GITHUB_RUN_ID"], channels, freeze_only=args.action == "freeze")
 

@@ -8,6 +8,7 @@ import subprocess
 
 import requests
 
+from daily_cycle import enabled_formats, flag
 from quality_control import run_qc
 
 
@@ -62,6 +63,8 @@ def _check_vertical(path, minimum, maximum):
 
 
 def publish_youtube(manifest_path):
+    if "youtube" not in enabled_formats() or not flag("ENABLE_AUTONOMOUS_PUBLISHING"):
+        raise RuntimeError("PAUSED_BY_FEATURE_FLAG")
     from seo_package import local_package, upload_fields
     from youtube_uploader import YouTubeUploader
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))

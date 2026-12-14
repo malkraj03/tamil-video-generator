@@ -89,6 +89,9 @@ INSTAGRAM_REEL_MIN_SECS = 45
 INSTAGRAM_REEL_MAX_SECS = 75
 INSTAGRAM_SHARE_TO_FEED = os.getenv("INSTAGRAM_SHARE_TO_FEED", "true").lower() in ("1", "true", "yes")
 INSTAGRAM_STORY_THEMES = [
+    "psychological thriller about a familiar memory that two siblings recall differently",
+    "atmospheric folk horror with a human secret, no gore",
+    "supernatural family mystery with an earned reversal",
     "sentimental family story",
     "neighbourhood mix-up comedy with a surprisingly kind explanation",
     "underdog success story",

@@ -61,7 +61,7 @@ def validate_sheet(sheet, topic, today):
             raise ValueError("Unknown shot evidence")
         if beat in ("discovery", "surprise") and not refs:
             raise ValueError("Unsupported factual reveal")
-    if (tuple(beats) != BEATS or not 35 <= sum(durations) <= 60 or durations[0] > 2
+    if (tuple(beats) != BEATS or not 35 <= sum(durations) <= 60 or not 1 <= durations[0] <= 2
             or scenes[0]["narration"] not in hooks or not re.search(r"[\u0b80-\u0bff]", " ".join(s["narration"] for s in scenes))):
         raise ValueError("Short lacks a timed hook, Tamil narration or complete payoff")
     if topic["category"] == "Trending Topics":
@@ -74,13 +74,19 @@ def validate_sheet(sheet, topic, today):
                 raise ValueError("Recent date not supported by grounded evidence")
 
 
-def produce(release_day=None):
+def produce(release_day=None, *, journal=None):
     engine = GeminiEngine()
     today = datetime.now(ZoneInfo("Asia/Kolkata")).date()
     day = date.fromisoformat(release_day) if release_day else today
+    history = journal if journal is not None else {}
+    draft = history.get("short_draft")
+    if draft and draft["category"] != "Trending Topics":
+        return _render(draft)
     start = day.toordinal() % len(CATEGORIES)
+    categories = [c for c in CATEGORIES[start:] + CATEGORIES[:start]
+                  if (day <= today or c != "Trending Topics") and c != history.get("last_short_category")]
     for offset in range(2):
-        category = CATEGORIES[(start + offset) % len(CATEGORIES)]
+        category = categories[offset]
         try:
             if offset and free_tier.enabled() and category != "Trending Topics":
                 topic = engine.reference_first_short(category)
@@ -93,14 +99,21 @@ def produce(release_day=None):
             Manager().guard("automatic_fallback")
             continue
         try:
-            return _produce_topic(engine, topic, today)
+            return _produce_topic(engine, topic, today, history)
         except UnusableLead:
             if offset:
                 raise
     raise RuntimeError("No usable Shorts topic")
 
 
-def _produce_topic(engine, topic, today):
+def _render(script):
+    path = render_instagram_reel(script, datetime.now().strftime("facts_%Y%m%d_%H%M%S"), purpose="facts")
+    if not path:
+        raise ValueError("No completed Short")
+    return path, dict(script, caption=script["caption"] + "\n\nSources:\n" + "\n".join(script["sources"]))
+
+
+def _produce_topic(engine, topic, today, history):
     brief = f"""Write one original 35-60s knowledge Short as of {today}. 70% colloquial Tamil in Tamil script,
 30% natural English. Talk to one curious viewer. Use a Kerala or Tamil Nadu everyday comparison only when it
 explains the mechanism. No greeting, hype, stock laughs, invented quotes, padding or misleading headline.
@@ -128,16 +141,18 @@ EVIDENCE: """ + json.dumps(topic, ensure_ascii=False)
         except (KeyError, TypeError, ValueError) as exc:
             raise UnusableLead("Short lacks a usable evidence-linked production sheet") from exc
         script = json.loads(_clean_json(raw))
+        if " ".join(script["topic"].casefold().split()) in history.get("short_topics", []):
+            raise UnusableLead("Topic already produced")
         script = review_vertical(engine, script, {**topic, "event_date": script.get("event_date"),
                                  "publication_date": script.get("publication_date")}, lambda s: validate_sheet(s, topic, today), factual=True)
         script.update(sources=topic["sources"], evidence=topic["evidence"], category=topic["category"],
                       voiceover=" ".join(s["narration"] for s in script["scenes"]))
+        history["short_draft"] = script
         try:
-            path = render_instagram_reel(script, datetime.now().strftime("facts_%Y%m%d_%H%M%S"), purpose="facts")
+            return _render(script)
         except ReelDurationError as exc:
+            history.pop("short_draft", None)
             if attempt:
                 raise
             brief += f"\nRevise this same script. Measured {exc.duration:.1f}s; target 45s. Preserve the evidence.\n" + raw
             continue
-        script["caption"] += "\n\nSources:\n" + "\n".join(topic["sources"])
-        return path, script

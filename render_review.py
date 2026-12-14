@@ -1,4 +1,5 @@
 """Review the final audio and picture, never a storyboard in lieu of the export."""
+import base64
 import hashlib
 import json
 import math
@@ -6,6 +7,8 @@ import subprocess
 import time
 from fractions import Fraction
 from pathlib import Path
+
+from google.genai import types
 
 from gemini_engine import GeminiEngine, _clean_json, _generate_with_retry
 from resilience import RejectedOutput
@@ -104,7 +107,7 @@ def verdict(raw):
     return {"scores": scores, "defects": []}
 
 
-def review_export(path, role, production, captions):
+def review_export(path, role, production, captions, *, portraits=None):
     duration = check_encoding(path, role)
     levels = playback_proxies(path)
     if not captions.is_file():
@@ -123,7 +126,8 @@ def review_export(path, role, production, captions):
                   "Score each category /10; ground each observation in a visible/audible timed moment. Compare "
                   "scenes, spoken words and subtitle timing to the supplied production data. Reject missing scenes, "
                   "unrelated stock, identity drift, unreadable or incorrect Tamil, unnatural pronunciation, masked "
-                  "speech, clipping, distortion, broken edits and visual defects regardless of score. Evaluate stereo "
+                  "speech, clipping, distortion, broken edits, visual defects, apparent copyright misuse, "
+                  "unlicensed material or platform-policy concerns regardless of score. Evaluate stereo "
                   "dialogue and fold-down evidence; do not claim physical device listening. If unable to assess "
                   "the media, report a defect. Return JSON {scores:{category:{score:number,observation:string}},"
                   "defects:[specific timed problems]}. Required categories: " + ", ".join(DIMENSIONS)
@@ -134,7 +138,15 @@ def review_export(path, role, production, captions):
         schema = {"type":"OBJECT", "required":["scores", "defects"], "properties":{
             "scores":{"type":"OBJECT", "properties":dict.fromkeys(DIMENSIONS, item), "required":list(DIMENSIONS)},
             "defects":{"type":"ARRAY", "items":{"type":"STRING"}}}}
-        raw = _generate_with_retry(engine.client, engine.model_name, [asset, prompt],
+        inputs = [asset, prompt]
+        if role == "vertical":
+            inputs.append("Reject any portrait_of shot without a clear matching single character at its midpoint. "
+                          "Compare recurring faces, clothing and expression against the named approved stills. "
+                          "Report substitutions or uncertain identity as defects.")
+            for name, image in (portraits or {}).items():
+                inputs.extend([f"Reference character: {name}",
+                               types.Part.from_bytes(data=base64.b64decode(image), mime_type="image/jpeg")])
+        raw = _generate_with_retry(engine.client, engine.model_name, inputs,
                                    fallback_models=engine.fallback_models, route_kind="av_review",
                                    response_schema=schema, validate_response=_scorecard)
         # A valid rejection must not be shopped around other models for a higher score.

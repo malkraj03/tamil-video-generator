@@ -2,24 +2,108 @@
 import json
 import os
 import sys
+import time as clock
 from datetime import date, datetime, time, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from config import STATE_DIR
-from daily_state import save
+from daily_state import _cipher, save
 
 IST = ZoneInfo("Asia/Kolkata")
 BUNDLES = {"A": ["instagram", "shorts"], "B": ["youtube"]}
 TARGETS = {"instagram": [5, 7], "shorts": [5, 5], "youtube": [2, 2]}
 
 
-def next_execution(day):
-    return datetime.combine(date.fromisoformat(day) + timedelta(days=1), time(15, 30), IST).isoformat()
+def phase():
+    value = os.getenv("PRODUCTION_PHASE", "PHASE_1")
+    if value not in ("PHASE_1", "PHASE_2", "PHASE_3"):
+        raise ValueError("Invalid PRODUCTION_PHASE")
+    return value
+
+
+def flag(name, default=True):
+    value = (os.getenv(name) or str(default)).lower()
+    if value not in ("true", "false"):
+        raise ValueError(f"{name} must be true or false")
+    return value == "true"
+
+
+def enabled_formats():
+    pair = flag("ENABLE_SHORTS_REELS")
+    long = flag("ENABLE_YOUTUBE_LONG_VIDEO", flag("ENABLE_YOUTUBE_LONG", False))
+    mode = os.getenv("CONTENT_MODE") or ("MIXED" if long else "SHORT_FORM_ONLY")
+    if mode not in ("MIXED", "SHORT_FORM_ONLY"):
+        raise ValueError("Unknown CONTENT_MODE")
+    formats = {"instagram": flag("ENABLE_INSTAGRAM_REELS", pair),
+               "shorts": flag("ENABLE_YOUTUBE_SHORTS", pair),
+               "youtube": phase() == "PHASE_3" and long and mode == "MIXED"}
+    return [dest for dest in formats if formats[dest]]
+
+
+def enabled_slots():
+    active = set(enabled_formats())
+    return [slot for slot, formats in BUNDLES.items() if active.intersection(formats)]
+
+
+def generation_enabled():
+    return all(flag("ENABLE_AUTONOMOUS_" + name) for name in
+               ("CONTENT_DISCOVERY", "PRODUCTION", "QUALITY_REVIEW", "SEO"))
+
+
+def next_slot(current, slots):
+    return next((slot for slot in slots if slot != current), slots[0])
+
+
+def scheduled_time(day):
+    return datetime.combine(date.fromisoformat(day), time(15, 30), IST)
+
+
+def next_execution(start):
+    if phase() == "PHASE_1":
+        return start + timedelta(hours=48)
+    return scheduled_time((start.date() + timedelta(days=1)).isoformat())
+
+
+def eligible_at(journal):
+    """Respect the previous claim's deadline even across an operator phase change."""
+    previous = journal.get("last_production_execution")
+    last_day = journal.get("last_daily_slot") or journal.get("completed_day")
+    if not previous and not last_day:
+        if journal.get("next_eligible_execution"):
+            raise ValueError("Missing production start for saved deadline")
+        return None
+    start = datetime.fromisoformat(previous) if previous else scheduled_time(last_day)
+    deadline = datetime.fromisoformat(journal.get("next_eligible_execution", start.isoformat()))
+    if start.tzinfo is None or deadline.tzinfo is None:
+        raise ValueError("Scheduler timestamps require a UTC offset")
+    return max(deadline.astimezone(IST), next_execution(start.astimezone(IST)))
+
+
+def due(journal, now):
+    if now.tzinfo is None:
+        raise ValueError("Scheduler clock requires a UTC offset")
+    now = now.astimezone(IST)
+    day = now.date().isoformat()
+    deadline = eligible_at(journal)
+    return (day > journal.get("last_daily_slot", "") and now >= scheduled_time(day)
+            and (deadline is None or now >= deadline))
+
+
+def check_schedule(journal, now, created, dry):
+    """Read-only preflight. Allow setup on the due date just before the exact deadline."""
+    deadline = eligible_at(journal)
+    if deadline and now.date() < deadline.date():
+        return False
+    if dry:
+        return deadline is None or now >= deadline
+    if created.date() != now.date() or now.date().isoformat() <= journal.get("last_daily_slot", ""):
+        return False
+    return now.time() >= time(15, 30) and (not deadline or now + timedelta(minutes=15) >= deadline)
 
 
 def inventory(journal):
-    counts = {d: 0 for d in TARGETS}
+    counts = {d: len(journal.get("queues", {}).get(d, [])) for d in TARGETS}
     for entry in journal.get("approved_inventory", {}).values():
         counts[entry["destination"]] += 1
     return counts
@@ -27,29 +111,64 @@ def inventory(journal):
 
 def production_order(journal, destinations):
     counts = inventory(journal)
-    return sorted(destinations, key=lambda d: (counts[d]/TARGETS[d][0], list(TARGETS).index(d)))
+    receipts = journal.get("publication_log", {})
+    last = {d: max((day for day, ids in receipts.items() if d in ids), default="") for d in destinations}
+    return sorted(destinations, key=lambda d: (counts[d]/TARGETS[d][0], last[d], list(TARGETS).index(d)))
 
 
-def claim(journal, day, run):
-    """An invocation may be delayed across midnight; day is based on its server creation time."""
-    if day <= journal.get("last_daily_slot", ""):
+def claim(journal, day, run, *, now=None):
+    """Claim once before production, including retries of a still-open cycle."""
+    now = now or scheduled_time(day)
+    if day != now.astimezone(IST).date().isoformat() or not due(journal, now):
         return "done"
-    journal["last_daily_slot"] = day
+    now = now.astimezone(IST)
+    slots = enabled_slots()
     cycle = journal.get("cycle")
+    active = set(enabled_formats())
+    unfinished = journal.get("pending") or journal.get("preparing")
+    required = set(unfinished.get("destinations", TARGETS)) if unfinished else set()
+    if cycle and cycle["publishing_status"] != "COMPLETE" and not cycle.get("inventory_mode"):
+        required.update(cycle.get("destinations", BUNDLES[cycle["current_slot"]]))
+    if required - active:
+        # Move the entire transaction, including receipts and work pointers, never just its slot.
+        paused = journal.setdefault("paused_jobs", [])
+        paused.append(dict(status="PAUSED_BY_FEATURE_FLAG", destinations=sorted(required),
+                           state={k: journal.pop(k) for k in ("cycle", "preparing", "pending") if k in journal}))
+        cycle = None
+    if not slots:
+        return "done"
+    if not journal.get("pending") and not journal.get("preparing") and (
+            not cycle or cycle["publishing_status"] == "COMPLETE"):
+        for job in journal.get("paused_jobs", []):
+            if set(job["destinations"]) <= active:
+                journal.pop("cycle", None)
+                journal.update(job["state"])
+                journal["paused_jobs"].remove(job)
+                cycle = journal.get("cycle")
+                break
     if cycle and cycle.get("production_status") == "NEEDS_OPERATOR":
         return "done"
     if not cycle and journal.get("completed_day") == day and not journal.get("pending"):
         return "done"
+    journal.update(last_daily_slot=day, last_production_execution=now.isoformat(),
+                   next_eligible_execution=next_execution(now).isoformat(), production_phase=phase())
     if not cycle and (journal.get("preparing") or journal.get("pending")):
         return "resume" if journal.get("pending") else "new"  # Drain pre-cycle work without relabeling it.
     if not cycle or cycle["publishing_status"] == "COMPLETE":
         index = cycle["cycle_index"] + 1 if cycle else 0
-        slot = cycle["next_bundle"] if cycle else "A"
+        slot = next_slot(cycle["current_slot"] if cycle else None, slots)
+        destinations = [d for d in BUNDLES[slot] if d in active]
         cycle = journal["cycle"] = dict(cycle_index=index, current_slot=slot, next_bundle=slot,
             cycle_id=f"slot-{index}-{day}", scheduled_date=day, publishing_status="PENDING",
-            completed_platforms=[], pending_platforms=list(BUNDLES[slot]), production_status="QUEUED",
+            completed_platforms=[], pending_platforms=destinations, destinations=destinations, production_status="QUEUED",
             last_successful_publication=(cycle or {}).get("last_successful_publication"))
-    cycle.update(workflow_id=run, daily_run_id=f"{day}:{run}", next_scheduled_execution=next_execution(day),
+    if cycle.get("inventory_mode"):
+        # Older journals persisted the per-platform receipt before the aggregate report.
+        receipts = cycle.setdefault("receipts", {})
+        receipts.update(journal.get("publication_log", {}).get(cycle["scheduled_date"], {}))
+        cycle["completed_platforms"] = [d for d in cycle["destinations"] if receipts.get(d, {}).get("id")]
+        cycle["pending_platforms"] = [d for d in cycle["destinations"] if d not in cycle["completed_platforms"]]
+    cycle.update(workflow_id=run, daily_run_id=f"{day}:{run}", next_scheduled_execution=journal["next_eligible_execution"],
                  quota_reservation_id=None)
     return "resume" if journal.get("pending") else "new"
 
@@ -58,7 +177,7 @@ def progress(journal, pending):
     cycle = journal.get("cycle")
     if not cycle:
         return
-    if set(pending["destinations"]) != set(BUNDLES[cycle["current_slot"]]):
+    if set(pending["destinations"]) != set(cycle.get("destinations", BUNDLES[cycle["current_slot"]])):
         raise ValueError("Frozen destinations differ from the active cycle")
     receipts = pending["receipts"]
     done = [dest for dest in pending["destinations"] if receipts.get(dest, {}).get("id")]
@@ -74,25 +193,58 @@ def complete(journal, pending):
     if c["pending_platforms"]:
         raise ValueError("Cannot advance without every required platform ID")
     c.update(publishing_status="COMPLETE", production_status="APPROVED",
-             next_bundle="B" if c["current_slot"] == "A" else "A",
+             next_bundle=next_slot(c["current_slot"], enabled_slots()),
              last_successful_publication=dict(cycle_id=c["cycle_id"], at=datetime.now(IST).isoformat(),
                  ids={d: r["id"] for d, r in pending["receipts"].items()}))
 
 
 def cli():
     path = STATE_DIR / "delivery.json"
-    journal = json.loads(path.read_text()) if path.exists() else {}
     action = sys.argv[1]
+    if action == "check":
+        encrypted = sys.stdin.buffer.read()
+        journal = json.loads(_cipher().decrypt(encrypted)) if encrypted else {}
+        created = datetime.fromisoformat(os.environ["RUN_CREATED_AT"].replace("Z", "+00:00")).astimezone(IST)
+        ready = check_schedule(journal, datetime.now(IST), created, os.environ["DRY_RUN"] == "true")
+        with Path(os.environ["GITHUB_OUTPUT"]).open("a") as out:
+            print("ready=" + str(ready).lower(), file=out)
+            if not ready:
+                deadline = eligible_at(journal)
+                print(f"summary=No production due. Next eligible: {deadline or '15:30 IST'}.", file=out)
+        return
+    journal = json.loads(path.read_text()) if path.exists() else {}
     if action == "plan":
         when = datetime.fromisoformat(os.environ["RUN_CREATED_AT"].replace("Z", "+00:00"))
         day = when.astimezone(IST).date().isoformat()
         if os.environ["DRY_RUN"] == "true":
-            mode = "new"
-            if path.exists():
+            ready = check_schedule(journal, datetime.now(IST), when.astimezone(IST), True)
+            mode = "new" if ready and enabled_slots() else "done"
+            if mode == "new" and path.exists():
                 path.write_text(json.dumps({k:v for k,v in journal.items() if k not in
                                            ("pending", "preparing", "completed_day", "cycle", "last_daily_slot")}))
         else:
-            mode = claim(journal, day, os.environ["GITHUB_RUN_ID"])
+            now = datetime.now(IST)
+            deadline = eligible_at(journal)
+            # Actions start jitter must neither shorten 48 hours nor cost a whole extra day.
+            if deadline and now < deadline <= now + timedelta(minutes=15):
+                clock.sleep((deadline - now).total_seconds())
+                now = datetime.now(IST)
+            if day != now.date().isoformat() or not due(journal, now):
+                with Path(os.environ["GITHUB_OUTPUT"]).open("a") as out:
+                    print("mode=done", file=out)
+                return
+            if "youtube" in enabled_formats():
+                from production_budget import documentary_ready
+                if not documentary_ready():
+                    print("::warning::Documentary readiness not confirmed; retaining short-form schedule")
+                    os.environ["ENABLE_YOUTUBE_LONG_VIDEO"] = "false"
+                    with open(os.environ["GITHUB_ENV"], "a") as env:
+                        print("ENABLE_YOUTUBE_LONG_VIDEO=false", file=env)
+            mode = claim(journal, day, os.environ["GITHUB_RUN_ID"], now=now)
+            if (mode == "new" and not journal.get("preparing")
+                    and journal.get("cycle", {}).get("current_slot") == "A"):
+                mode = "inventory"
+                journal["cycle"]["inventory_mode"] = True
             save(path, journal)
         with Path(os.environ["GITHUB_OUTPUT"]).open("a") as out:
             print(f"mode={mode}", file=out)
@@ -114,15 +266,17 @@ def cli():
         c["work"] = dict(run=c["workflow_id"], name=os.environ["WORK_NAME"])
     elif action == "report":
         data = STATE_DIR / "budget-production.json"
-        jobs = json.loads(data.read_text())["jobs"] if data.exists() else {}
-        prefix = os.environ["RESERVATION"] + ":"
+        ledger = json.loads(data.read_text()) if data.exists() else {}
+        jobs = ledger.get("jobs", {})
+        prefix = os.environ["RESERVATION"] + ("-" if c.get("inventory_mode") else ":")
         usage = {k[len(prefix):]: {f:j.get(f) for f in ("verified_at", "allocated", "used", "status")}
                  for k,j in jobs.items() if k.startswith(prefix)}
         if usage:
             c["quota_reservation_id"] = prefix[:-1]
+            c.setdefault("quota_by_execution", {})[c["daily_run_id"]] = usage
         if journal.get("pending"):
             progress(journal, journal["pending"])
-        if c["publishing_status"] != "COMPLETE":
+        if c["publishing_status"] != "COMPLETE" and not c.get("inventory_mode"):
             c["production_status"] = (os.getenv("BUDGET_REASON") if os.getenv("ADMITTED") != "true" else
                                       {d:j["status"] for d,j in usage.items()})
             if os.getenv("JOB_RESULT") == "failure" and c.get("last_failure_run") != c["workflow_id"]:
@@ -136,7 +290,9 @@ def cli():
                       confirmed=c["completed_platforms"], pending=c["pending_platforms"],
                       recovery=os.getenv("PLAN_MODE"), next_bundle=c["next_bundle"],
                       next_execution=c["next_scheduled_execution"], approved_inventory=inventory(journal),
-                      inventory_targets=TARGETS)
+                      inventory_targets=TARGETS, paused_jobs=len(journal.get("paused_jobs", [])),
+                      stock_status=journal.get("stock_status", {}),
+                      capacity_before_last_admission=ledger.get("capacity", {}) if usage else {})
         with Path(os.environ["GITHUB_OUTPUT"]).open("a") as out:
             print("summary="+json.dumps(report, separators=(",", ":")), file=out)
     else:

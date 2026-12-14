@@ -11,6 +11,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import model_routing
+from daily_cycle import BUNDLES, enabled_formats, generation_enabled
 from daily_state import checkpoint
 from resilience import Manager, WaitingForProvider
 
@@ -60,6 +61,10 @@ def snapshot(now):
                        and all(os.getenv(k, "false") == "false" for k in PAID_SWITCHES))
         if not assert_free:
             raise ValueError
+        if os.getenv("GITHUB_ACTIONS") == "true":
+            project = os.getenv("GEMINI_PROJECT_ID", "").strip()
+            if not project or d.get("project_id") != project:
+                raise ValueError
         for model in (CREATIVE, STRUCTURED, VOICE):
             m = d["models"][model]
             if (m["free"] is not True or not all(type(m[k]) is int and m[k] > 0 for k in
@@ -107,7 +112,9 @@ def ledger():
                 raise
 
 
-def admit(destinations, *, require_all=False, now=None, cycle=False):
+def admit(destinations, *, require_all=False, now=None, cycle=False, preview=False):
+    if not set(destinations) <= set(enabled_formats()):
+        raise BudgetHold("Cannot reserve disabled formats")
     now = time.time() if now is None else now
     d = snapshot(now)
     day, reset = day_bounds(now)
@@ -126,6 +133,8 @@ def admit(destinations, *, require_all=False, now=None, cycle=False):
         # Each namespace belongs to one dedicated project. Never silently reuse another balance.
         if state.setdefault("key_sha256", d["key_sha256"]) != d["key_sha256"]:
             raise BudgetHold("Project key changed; reconcile the quota ledger")
+        if d.get("project_id") and state.setdefault("project_id", d["project_id"]) != d["project_id"]:
+            raise BudgetHold("Project identity changed; reconcile the quota ledger")
         jobs = state["jobs"]
         for j in jobs.values():
             if j.get("reserved") and j["lease_until"] <= now:
@@ -135,16 +144,21 @@ def admit(destinations, *, require_all=False, now=None, cycle=False):
         chosen = []
         allocation = {}
         if cycle:
-            headroom = int(os.getenv("TTS_RECOVERY_HEADROOM", "1"))
-            if headroom < 1:
-                raise BudgetHold("Invalid TTS recovery allowance")
-            free[VOICE] = max(0, free[VOICE] - headroom)
+            for model in free:
+                headroom = int(os.getenv("TTS_RECOVERY_HEADROOM" if model == VOICE else "LLM_RECOVERY_HEADROOM", "1"))
+                if headroom < 1:
+                    raise BudgetHold("Invalid recovery allowance")
+                free[model] = max(0, free[model] - headroom)
+        state["capacity"] = {dest: min(free[m] // n for m, n in COSTS[dest].items())
+                             for dest in enabled_formats()}
         prior = {dest: max((j.get("approved_at", 0) for j in jobs.values() if j["format"] == dest), default=0)
                  for dest in destinations}
         for dest in sorted(destinations, key=lambda dest: (prior[dest], list(COSTS).index(dest))):
             essential = {f"text/{CREATIVE}", f"av_review/{CREATIVE}", f"seo_review/{CREATIVE}",
                          f"seo/{STRUCTURED}", f"spoken_captions/{STRUCTURED}", f"speech/{VOICE}"}
-            if dest != "instagram":
+            if dest == "instagram":
+                essential.update({f"story_outline/{CREATIVE}", f"story_script/{CREATIVE}"})
+            else:
                 essential.add(f"reference_selection/{STRUCTURED}")
             if essential & held:
                 continue
@@ -157,10 +171,12 @@ def admit(destinations, *, require_all=False, now=None, cycle=False):
                 allocation[dest] = envelope
                 for m, n in envelope.items():
                     free[m] -= n
-                if not require_all:
+                if not require_all and not cycle:
                     break
         if require_all and len(chosen) != len(destinations):
             chosen = []
+        if preview:
+            return chosen
         for dest in destinations:
             ident = f"{worker()}:{dest}"
             if ident in jobs:
@@ -177,6 +193,8 @@ def admit(destinations, *, require_all=False, now=None, cycle=False):
 def charge(model, tokens=None):
     """Debit before network I/O; failed or ambiguous calls are never refunded."""
     ident = f"{worker()}:{os.getenv('PRODUCTION_FORMAT', '')}"
+    if os.getenv("PRODUCTION_FORMAT") not in enabled_formats():
+        raise BudgetHold("Disabled production format")
     while True:
         now = time.time()
         d = snapshot(now)
@@ -225,21 +243,27 @@ def before_upload(model):
 
 def action_plan(mode, needed):
     dry = os.getenv("DRY_RUN") == "true"
+    enabled = enabled_formats()
+    if not enabled:
+        raise BudgetHold("All formats disabled")
     sha = os.getenv("GITHUB_SHA")
     day = day_bounds(time.time())[0]
     with ledger() as state:
         if not dry:
             # Staging validation markers are separate from production receipts.
             proof = model_routing.STATE_DIR / "staging-validation.json"
-            if not os.getenv("GITHUB_SHA") or not proof.exists() or json.loads(proof.read_text()).get("sha") != os.getenv("GITHUB_SHA"):
-                raise BudgetHold("Production blocked until this revision passes controlled staging")
+            marker = json.loads(proof.read_text()) if proof.exists() else {}
+            if not sha or marker.get("sha") != sha or not set(enabled) <= marker.get("artifacts", {}).keys():
+                raise BudgetHold("Production blocked until all enabled formats pass staging for this revision")
+            if not set(needed) <= set(enabled):
+                raise BudgetHold("Reservation includes disabled formats")
         if dry:
             if not sha:
                 raise BudgetHold("Staging requires a revision")
             campaign = state.get("campaigns", {}).get(sha, {})
             if campaign.get("day") == day:
                 raise BudgetHold("Staging already attempted this Pacific quota day")
-            missing = [d for d in ("instagram", "shorts", "youtube") if d not in campaign.get("approved", {})]
+            missing = [d for d in enabled if d not in campaign.get("approved", {})]
             if not missing:
                 raise BudgetHold("Staging already complete for this revision")
             needed = [d for d in missing if d != "youtube"] or ["youtube"]
@@ -247,13 +271,27 @@ def action_plan(mode, needed):
         return []
     if not needed:
         return []  # Already frozen and reviewed: upload requires no generation reservation.
+    if not generation_enabled():
+        raise BudgetHold("Generation or a mandatory quality stage is paused")
     snapshot(time.time())
     cycle = bool(os.getenv("PRODUCTION_CYCLE_ID")) and not dry
-    selected = admit(needed, require_all=dry or cycle or mode == "resume", cycle=cycle or dry)
+    selected = admit(needed, require_all=cycle or mode == "resume", cycle=cycle or dry)
     if selected and dry:
         with ledger() as state:
             state.setdefault("campaigns", {}).setdefault(sha, {}).update(day=day, worker=worker(), selected=selected)
     return selected
+
+
+def documentary_ready():
+    """A flag expresses intent; re-enter the calendar only after a staged, viable tranche."""
+    if (not generation_enabled() or not zero_mode() or os.getenv("TTS_PROVIDER") != "gemini"
+            or os.getenv("GEMINI_TTS_MODEL") != VOICE):
+        return False
+    try:
+        action_plan("resume", [])
+        return bool(admit(["youtube"], cycle=True, preview=True))
+    except WaitingForProvider:
+        return False
 
 
 def staging_checkpoint(action):
@@ -283,7 +321,7 @@ def staging_checkpoint(action):
                 approved[dest] = dict(hash=approved_hash(plan, roles[dest]), artifact=worker(),
                                       run=os.environ["GITHUB_RUN_ID"])
         hashes = {roles[d]: item["hash"] for d, item in approved.items()}
-        complete = set(approved) == set(roles) and not plan["errors"]
+        complete = set(enabled_formats()) <= approved.keys() and not plan["errors"]
     if complete:
         path = model_routing.STATE_DIR / "staging-validation.json"
         path.write_text(json.dumps(dict(sha=sha, run=worker(), hashes=hashes, artifacts=approved)))
@@ -313,16 +351,15 @@ def cli():
             finish(dest, "INTERRUPTED")
         return
     mode = sys.argv[2]
-    needed = list(COSTS)
+    needed = enabled_formats()
     if mode == "new" and os.getenv("DRY_RUN") != "true":
         journal = model_routing.STATE_DIR / "delivery.json"
         if journal.exists():
             saved = json.loads(journal.read_text())
             if saved.get("cycle"):
-                from daily_cycle import BUNDLES
                 if saved["cycle"]["cycle_id"] != os.getenv("PRODUCTION_CYCLE_ID"):
                     raise BudgetHold("Cannot admit a different production cycle")
-                needed = BUNDLES[saved["cycle"]["current_slot"]]
+                needed = saved["cycle"].get("destinations", BUNDLES[saved["cycle"]["current_slot"]])
             needed = saved.get("preparing", {}).get("destinations", needed)
     if mode == "resume":
         from daily_delivery import BUNDLE, JOURNAL, _role, read

@@ -1,10 +1,17 @@
 # Tamil Video Generator
 
-The production GitHub Actions workflow is scheduled **daily at 15:30 Asia/Kolkata**,
-alternating a serialized Instagram Reel plus a standalone fact Short (A)
-with one 6–10 minute YouTube documentary (B). This is an orchestration target
+GitHub Actions checks the schedule daily at **15:30 Asia/Kolkata**.
+The default `PHASE_1` produces and publishes **one Instagram Reel and one
+YouTube Short every other day**, with at least 48 hours between starts.
+Long-form documentaries are paused by default. This is an orchestration target
 time, not a guaranteed public release time. Pushing code runs a names-only
 credential check, **not** a public upload. Manual dispatch defaults to dry-run.
+
+The default mode is `SHORT_FORM_ONLY`. GitHub Actions variables
+`ENABLE_INSTAGRAM_REELS` and `ENABLE_YOUTUBE_SHORTS` default to true;
+`ENABLE_YOUTUBE_LONG_VIDEO` defaults to false. Staging and a verified
+production quota observation are required before generation.
+See [activation and recovery instructions](ZERO_BUDGET.md).
 
 **Production needs no local machine.** Your computer can be switched off.
 Stop `cloudflared` and the local HTTP server if you used them only for this
@@ -61,10 +68,11 @@ and artifact storage within your included allowance and **block paid overages**
 in the account's billing settings. Use Gmail or an unbilled plan for alerts.
 This policy does not apply to separately deployed legacy Cloud Run services.
 
-There is only **one daily production trigger**. It resumes the unfinished
-slot before creating another. A generation checkpoint
-lets it retry even when neither render finished; after upload has started it
-restores the frozen bundle and only repairs missing formats. The schedule cannot
+There is only **one daily scheduler check**. Off-days skip generation, speech
+and uploads. Phase 1 uses existing approved items before generating replacements
+and does not pre-generate extra inventory. An unfinished cycle keeps its ID
+and retries only missing destinations at the next eligible execution.
+The public series cursor advances only on a confirmed Meta ID. The schedule cannot
 override an exhausted provider quota, revoked credential, unavailable
 runner, expired required artifact or ambiguous upload receipt. Such cases
 remain visible rather than silently publishing incomplete or duplicate work.
@@ -123,12 +131,12 @@ not establish quota, validity or platform permissions.
 The first directed season, **The Third Bell**, has eight linked parts. The
 original bible and first shooting script live in `first_season.py`. An active
 older season finishes first. Each subsequent episode receives the season bible
-and confirmed handoff from encrypted state; a pending draft is reused on retry.
+and the preceding approved or published handoff from encrypted state.
 Daily delivery artifacts include the production sheets. Detailed camera, cast
 and sound directions are creative assets, not a claim that a generative video
 service has executed them. The installed renderer uses narrated illustrative
-motion footage, a scored mix and editor-composited captions. Search-grounded
-fact production requires a Gemini model with Google Search grounding/quota;
+motion footage, a scored mix and editor-composited captions. Free-tier fact
+production uses retrieved references rather than paid Search grounding;
 missing evidence blocks that factual output, not the fictional production.
 
 **Export release check:** New scheduled bundles review the actual finished MP4

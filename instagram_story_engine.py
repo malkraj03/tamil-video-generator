@@ -11,6 +11,7 @@ Design goals:
 
 import json
 import logging
+import os
 import random
 import re
 from datetime import datetime
@@ -25,6 +26,8 @@ from config import (
     INSTAGRAM_STORY_THEMES,
 )
 from gemini_engine import _clean_json, _generate_with_retry
+from natural_speech import select_narration_profile
+from production_budget import VOICE
 
 logger = logging.getLogger(__name__)
 
@@ -67,8 +70,9 @@ def _check_directed_episode(raw, number):
     _check_episode(raw, number)
     episode = json.loads(_clean_json(raw))
     handoff = episode.get("continuity_state")
-    if not isinstance(handoff, dict) or not all(k in handoff for k in
-            ("characters_introduced", "character_status", "events", "resolved", "pending", "clues", "next_start")):
+    if (not isinstance(handoff, dict) or not all(isinstance(handoff.get(k), list) for k in
+            ("characters_introduced", "events", "resolved", "pending", "clues"))
+            or not handoff["events"] or not handoff.get("character_status") or not handoff.get("next_start")):
         raise ValueError("Episode lacks continuity handoff")
     for i, scene in enumerate(episode["scenes"], 1):
         if scene.get("scene_number") != i or not all(scene.get(k) for k in
@@ -108,7 +112,8 @@ class InstagramStoryEngine:
         temporary.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
         temporary.replace(self.state_file)
         from daily_state import checkpoint
-        checkpoint(self.state_file)
+        if self.state_file == INSTAGRAM_SERIES_FILE:
+            checkpoint(self.state_file)
 
     def ensure_active_series(self) -> Dict:
         """Return the active series state, generating a new one if needed."""
@@ -163,7 +168,7 @@ Return ONLY valid JSON:
   "one_line_hook": "1 sentence hook",
   "overall_summary": "3-5 sentence summary of the full arc",
   "main_characters": ["name - role", "name - role"],
-  "series_bible": {{"cast":"named reusable character reference prompts: face, age, wardrobe, voice, behaviour",
+  "series_bible": {{"cast":{{"lead name":"face, age, wardrobe, voice, behaviour","second name":"same fields"}},
   "relationships":"conflicting motivations", "locations":"layout and visual geography",
   "secret":"truth and planted clues", "arc":"beginning, midpoint reversal and final resolution"}},
   "parts": [
@@ -209,10 +214,15 @@ Return ONLY valid JSON:
         if idx >= len(parts):
             raise ValueError("No remaining Instagram story parts")
         part = parts[idx]
+        voice = select_narration_profile("story", voice_override=os.getenv("INSTAGRAM_GEMINI_TTS_VOICE")).voice
+        state.setdefault("casting", {"voice": voice, "model": VOICE})
+        if state["casting"]["model"] != os.getenv("GEMINI_TTS_MODEL", VOICE):
+            raise ValueError("Resume this season with its original voice model")
         pending = state.get("pending_episode")
         if (pending and pending.get("series_id") == state["series_id"]
                 and pending.get("part_number") == part.get("part_number")):
             logger.info("Reusing pending Instagram part %s", pending["part_number"])
+            pending["casting"] = state["casting"]
             return pending
         previous_summary = "\n".join(
             f"Part {p.get('part_number')}: {p.get('summary')}"
@@ -239,7 +249,7 @@ Overall summary: {state.get('overall_summary')}
 Main characters: {', '.join(state.get('main_characters', []))}
 Fixed character and location references: {json.dumps(state.get('series_bible', {}), ensure_ascii=False)}
 Last confirmed continuity: {json.dumps(state.get('continuity_state', {}), ensure_ascii=False)}
-Earlier confirmed handoffs: {json.dumps([p.get('continuity_state') for p in state.get('published', [])[:-1]], ensure_ascii=False)}
+Earlier handoffs: {json.dumps([p.get('continuity_state') for p in state.get('published', [])] + state.get('approved_handoffs', []), ensure_ascii=False)}
 Recent context:
 {previous_summary}
 
@@ -275,6 +285,11 @@ STRICT REQUIREMENTS:
     later reveal so a viewer could recognize the clue without the narrator naming
     the emotion. Vary wide, reaction, and detail shots for a reason, not at random.
     Keep wardrobe, geography and prop details consistent across cuts.
+    Use distinct cues across the episode. For one pivotal reply, make an entire scene
+    direct dialogue from the second lead alone, with speaker equal to that exact
+    cast name. Otherwise use speaker "narrator". Never read the speaker label.
+    For a clear single-character close-up set portrait_of to that exact cast name;
+    otherwise null. Do not identify an unrelated stock actor as a recurring character.
 11. Editorial lens, only where it fits the existing outline: {lens}
     Introduce the person and their immediate goal in one line, even midway through a series.
     Let a child follow the visible action without knowing a meme; give adults a second
@@ -304,7 +319,7 @@ Return ONLY valid JSON:
   "scenes": [
     {{
       "overlay_text": "short English text",
-      "narration": "conversational Tamil-English narration and dialogue",
+      "narration": "conversational Tamil-English narration and dialogue", "speaker":"narrator", "portrait_of":null,
       "shot_direction": "framing, a visible action, and what changes in this shot; never spoken",
       "scene_number":1, "duration_seconds":8, "location":"specific environment", "characters":["name"],
       "emotion":"subtext", "camera":"angle and movement", "lighting":"colour and motivated light",
@@ -324,7 +339,9 @@ Return ONLY valid JSON:
             episode = json.loads(_clean_json(text))
         episode["continuity_state"].update(season_id=state["series_id"], episode_number=part["part_number"])
         episode["series_bible"] = state.get("series_bible", {})
+        episode["casting"] = state["casting"]
         episode["series_id"] = state["series_id"]
+        episode["season_number"] = state.get("season_number", 1)
         episode["series_title"] = state.get("series_title")
         episode["series_tamil_title"] = state.get("series_tamil_title")
         episode["theme"] = state.get("theme")

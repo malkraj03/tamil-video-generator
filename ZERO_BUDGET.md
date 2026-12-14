@@ -4,6 +4,74 @@ The scheduled and manually dispatched Actions delivery path is in scope. Legacy
 Cloud Run deployments are not controlled by an Actions flag. Do not deploy
 those services or link billing. No local inference server is required by CI.
 
+## Production schedule
+
+Set repository variables under Settings > Secrets and variables > Actions >
+Variables. One daily **15:30 Asia/Kolkata** trigger checks the encrypted
+production deadline. It does not guarantee a public release at that exact time.
+
+```properties
+PRODUCTION_PHASE=PHASE_1
+CONTENT_MODE=SHORT_FORM_ONLY
+ENABLE_INSTAGRAM_REELS=true
+ENABLE_YOUTUBE_SHORTS=true
+ENABLE_YOUTUBE_LONG_VIDEO=false
+ENABLE_AUTONOMOUS_CONTENT_DISCOVERY=true
+ENABLE_AUTONOMOUS_PRODUCTION=true
+ENABLE_AUTONOMOUS_QUALITY_REVIEW=true
+ENABLE_AUTONOMOUS_SEO=true
+ENABLE_AUTONOMOUS_PUBLISHING=true
+```
+
+| Explicit phase | Schedule |
+| --- | --- |
+| `PHASE_1` (default) | At least 48 hours between production starts. One Reel and one Short per completed cycle; no extra buffer renders. |
+| `PHASE_2` | Daily at 15:30 IST, short-form only. Enable manually after validating capacity and quality. |
+| `PHASE_3` | Daily calendar with optional alternating documentary slots, subject to the additional flags and readiness checks below. |
+
+There is no automatic promotion. A phase change cannot shorten an already
+recorded deadline. The first production claim establishes the cadence; a
+legacy journal with just `last_daily_slot` uses 15:30 IST on that date.
+For example, a January 31 start at 15:36 IST permits the next start no
+earlier than February 2 at 15:36 IST. The daily check tolerates up to 15
+minutes of early runner jitter, waiting for the actual deadline before
+claiming. Larger delays defer work to the next eligible trigger. No catch-up
+batch is created.
+
+The read-only check precedes rendering dependencies, provider admission and
+generation. Off-days skip production, TTS, staging renders and publication;
+the scheduled email may still report the next deadline. Production dispatches
+and reruns share the same lock. A dry run does not advance the production clock.
+`last_production_execution`, `next_eligible_execution`, `cycle`, `last_completed`
+and `publication_log` live in the encrypted delivery journal. The quota ledger
+retains individual worker debits; cycle reports record usage per execution.
+
+The workflow fixes `COST_MODE=ZERO_BUDGET`, `FREE_TIER_ONLY=true` and paid
+switches to false. Disabling discovery, production, review or SEO stops new
+generation, never skips a gate. Publishing can be paused separately. The
+older `ENABLE_SHORTS_REELS` and `ENABLE_YOUTUBE_LONG` are fallbacks only if
+the corresponding individual flags are unset. Explicit `SHORT_FORM_ONLY`
+overrides the documentary switch. If mode is unset it follows the long flag.
+The legacy local runner is not the Actions queue worker. Do not run both.
+
+### Reactivate documentaries
+
+1. Pause `ENABLE_VALIDATED_PRODUCTION`. Check the encrypted journal's
+   `paused_jobs` and archive needed work before GitHub artifact expiry.
+   `PAUSED_BY_FEATURE_FLAG` preserves the original cycle, checkpoint and
+   upload receipts, **not** an extension of GitHub's 14-day retention.
+2. Set `PRODUCTION_PHASE=PHASE_3`, `CONTENT_MODE=MIXED` and
+   `ENABLE_YOUTUBE_LONG_VIDEO=true`. Leave the
+   vertical flags enabled to alternate short-form and documentary days.
+3. Supply a fresh staging observation, dispatch dry runs on the same revision
+   until the missing formats pass, and inspect the actual exports. A
+   Shorts/Reels-only approval cannot authorize a documentary.
+4. After review, supply a production observation and enable validated
+   production. The worker checks the staged formats, TTS configuration,
+   provider holds and available quota before scheduling the documentary.
+   Eligible paused work takes priority. Missing required artifacts or uncertain
+   uploads require operator reconciliation; never erase receipts to retry.
+
 ## Before a controlled run
 
 Keep `ENABLE_VALIDATED_PRODUCTION` unset. Use a dedicated **unbilled staging
@@ -13,7 +81,8 @@ as an Actions secret. Never paste the key into a workflow variable or a log.
 The staging worker uses the existing state encryption secret to persist **only**
 its quota ledger and success marker; it never checkpoints its episode cursor.
 
-Set `STAGING_QUOTA_OBSERVATION` (and later `PRODUCTION_QUOTA_OBSERVATION`)
+Set `STAGING_GEMINI_PROJECT_ID` and `PRODUCTION_GEMINI_PROJECT_ID` to the
+respective verified project IDs. Set `STAGING_QUOTA_OBSERVATION` (and later `PRODUCTION_QUOTA_OBSERVATION`)
 as JSON repository variables. An operator or trusted monitoring integration
 must supply real values from the project. The following is a **deliberately
 invalid template**. Repeat the model object for each of the three models.
@@ -27,6 +96,7 @@ a conservative upper bound, not an average. Times must include a UTC offset.
 ```json
 {
   "environment": "staging",
+  "project_id": null,
   "source": "Google AI Studio",
   "billing": "unbilled",
   "dedicated_project": true,
@@ -50,10 +120,10 @@ Refresh after each midnight Pacific; no automatic assumption of a full refill.
 Updating remaining capacity within a day conservatively also subtracts the
 worker's recorded use. Shared use outside this worker invalidates the forecast.
 
-The production planner claims one daily IST invocation under Actions concurrency.
-It starts at A (Reel + separate Short, 16/22/6), then B (one documentary,
-10/18/10). A date change never advances the bundle. All its publication IDs
-must be confirmed. Pre-existing pending deliveries drain before cycle activation.
+The production planner claims one eligible IST invocation under Actions concurrency.
+It repeats A (Reel + separate Short, 16/22/6) by default. B (one documentary,
+10/18/10) uses no quota while disabled. A date change never consumes a queued
+asset. Pending legacy releases retain their original transaction boundaries.
 Reservations estimate calls, not
 confirmed provider consumption. Model columns below: creative Flash,
 structured Lite, approved expressive TTS. Budgets are **planning estimates**.
@@ -65,8 +135,9 @@ structured Lite, approved expressive TTS. Budgets are **planning estimates**.
 | Documentary | 10 | 18 | 10 |
 | Staging total across quota windows (not a single reservation) | 26 | 40 | 16 |
 
-`TTS_RECOVERY_HEADROOM` (default/minimum 1) is held out of the daily
-production balance, not treated as a provider limit. Day A is admitted together.
+`TTS_RECOVERY_HEADROOM` and `LLM_RECOVERY_HEADROOM` (default/minimum 1 per
+model) are held out of the daily balance. Admission subtracts existing use
+and live reservations. The individual capacity estimates are not additive.
 Day B may reserve a smaller positive speech tranche; no partial film is
 published. On a normal quota stop, a separate 14-day artifact carries the
 approved draft, hash-named source media, pinned voice/model and synthesized
@@ -75,19 +146,34 @@ upload. An unavailable required artifact stops recovery. A hard runner loss
 before artifact upload can lose work since the last checkpoint. Completed
 final exports and platform receipts remain separate from work artifacts.
 
-The job tracks approved inventory against targets of 5-7 Reels, 5 Shorts and 2
-documentaries. Within a slot the lowest relative inventory is served first.
-It does not pre-generate unpublished future episodes, advance the series
-cursor before a publishing receipt, or launch extra jobs to fill buffers.
-Three unsuccessful non-quota invocations hold the slot for operator review.
+The job fills empty queues independently and checkpoints each release before
+starting the other. It verifies the oldest approved item per pending destination.
+If one platform fails, the next eligible invocation resumes the same cycle,
+without regenerating or reposting its confirmed counterpart. Quota holds
+also respect the interval. Only later phases can replenish towards **5-7
+Reels and 5 Shorts** after publication. Lowest relative inventory goes first, with the least
+recently published destination winning ties. Inventory is not a guarantee:
+Actions time, storage, provider quota or a quality veto can limit it.
+Disable billable Actions overages before bootstrapping. Do not let the queue
+sit beyond the artifact retention window.
+
+The encrypted journal records pending drafts, approved future handoffs,
+approved portrait frames when designated, artifact pointers and receipts.
+Only a confirmed Instagram media ID advances the public series state.
+Stock motion clips must be distinct with recorded sources and licensing;
+this is not a generative actor system or proof of copyright clearance.
+Short covers and suggested pinned comments are packaged for editorial use;
+the uploader does not automatically pin comments or set a Shorts thumbnail.
+Three non-quota generation failures hold that destination for operator review.
 Reconcile uncertain uploads with the platform before any manual recovery;
 do not reset receipts. Current-day observation and same-revision staging
 approval rules still apply. Independent frozen-asset publication does not
 require a fresh **generation** allowance.
 
-Staging first reserves the Reel and Short together (16/22/6 plus speech
-headroom). Only after both are approved does a new Pacific quota day admit
-the documentary (10/18 plus a positive speech tranche after headroom).
+Default staging attempts both but can reserve just one when capacity is
+limited; it finishes when both are approved. With documentaries enabled, a new
+Pacific quota day can then admit the documentary (10/18 plus a positive
+speech tranche after headroom). Documentary-only staging starts with B.
 Approved formats are tied to the SHA, stage worker, artifact and media hash.
 An incomplete documentary resumes from its staging-only work artifact.
 Do not lower estimates, change the voice or rotate keys to force admission.
@@ -120,5 +206,5 @@ Audio candidates require separate blind listening and recorded-caption checks;
 text scores alone cannot qualify a voice. No benchmark auto-enables a model.
 
 Not yet validated: provider-backed quotas, all-format E2E, human voice parity,
-project billing telemetry, provider-measured tokens, future episode buffers,
+project billing telemetry, provider-measured tokens, live buffer durability,
 or cross-host operation outside Actions concurrency. Keep production held.

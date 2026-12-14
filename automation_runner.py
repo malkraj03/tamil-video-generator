@@ -16,6 +16,7 @@ import sys
 from datetime import datetime
 from pathlib import Path
 
+from daily_cycle import enabled_formats
 from generate_once import run_pipeline
 from editorial_review import review_vertical
 from instagram_reel_engine import render_instagram_reel, ReelDurationError
@@ -29,7 +30,7 @@ logging.basicConfig(
 logger = logging.getLogger("automation")
 
 
-def run_instagram_pipeline(skip_upload: bool = False) -> dict:
+def run_instagram_pipeline(skip_upload: bool = False, *, draft_file=None) -> dict:
     result = {
         "success": False,
         "series_id": None,
@@ -44,12 +45,15 @@ def run_instagram_pipeline(skip_upload: bool = False) -> dict:
         from visual_engine import require_motion_source
         require_motion_source()
         engine = InstagramStoryEngine()
+        if draft_file:
+            engine.state_file = draft_file
         state = engine.ensure_active_series()
         episode = engine.expand_next_part(state)
         def review(candidate):
             validate = _check_directed_episode if candidate.get("continuity_state") else _check_episode
             approved = review_vertical(engine, candidate, {"series_bible": state.get("series_bible"),
                 "previous": state.get("continuity_state"), "outline": candidate.get("outline"),
+                "season_number": state.get("season_number", 1),
                 "handoff": candidate.get("continuity_state")},
                 lambda s: validate(json.dumps(s), candidate["part_number"]), factual=False)
             state["pending_episode"] = approved
@@ -122,7 +126,7 @@ def run_daily(skip_youtube: bool = False, skip_youtube_upload: bool = False,
         "instagram": None,
     }
 
-    if not skip_youtube:
+    if not skip_youtube and "youtube" in enabled_formats():
         logger.info("Running YouTube pipeline...")
         yt = run_pipeline(
             skip_upload=skip_youtube_upload,
@@ -133,7 +137,7 @@ def run_daily(skip_youtube: bool = False, skip_youtube_upload: bool = False,
         if not yt.get("success"):
             summary["success"] = False
 
-    if not skip_instagram:
+    if not skip_instagram and "instagram" in enabled_formats():
         logger.info("Running Instagram pipeline...")
         ig = run_instagram_pipeline(skip_upload=skip_instagram_upload)
         summary["instagram"] = ig

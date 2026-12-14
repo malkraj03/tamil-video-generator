@@ -106,7 +106,8 @@ def _schema(role, series):
                     caption_keywords=["phrases in caption"], location_suggestion=None,
                     hashtag_roles=["one classification per tag: topic, niche, audience, regional or series"])
         if series:
-            spec.update(mystery="current episode conflict", teaser="spoiler-free question for the next episode",
+            spec.update(caption_angles=["five distinct spoiler-free openings: " + a for a in ANGLES],
+                        mystery="current episode conflict", teaser="spoiler-free question for the next episode",
                         navigation="find previous episodes on the profile")
     return spec
 
@@ -155,6 +156,8 @@ def _validate(draft, role, series, starts):
             _text(draft["location_suggestion"])
         if series and series["hashtag"] not in tags:
             raise ValueError("Missing stable series hashtag")
+        if series:
+            _list(draft["caption_angles"], 5, 5)
 
 
 def _series(production):
@@ -241,7 +244,9 @@ def make_package(path, role, production, report, captions, *, engine=None, previ
         "hashtags, keyword stuffing, spoiler, artificial engagement, invented cast details or unsupported claims. "
         "Use a short natural CTA in the copy. YouTube: important terms first, five different title angles, clear "
         "value in first two lines, verified educational payoff; documentary gets fuller context, Short is concise. "
-        "Present YouTube concepts as 16:9 with one focal point. Instagram: story-first opening, a genuine question, "
+        "Use 16:9 documentary concepts and 9:16 Shorts concepts, each with one focal point. "
+        "Instagram: propose five different caption openings, choose the strongest for the public caption, "
+        "use a story-first opening, a genuine question, "
         "a follow CTA, vertical covers with central grid-safe text; use only episode facts and the supplied stable "
         "series hashtag; don't claim a future event. For a fictional place set location_suggestion to null. "
         "Schema strings describe fields, not literal values. Supply only applicable fields in this JSON schema: "

@@ -12,6 +12,9 @@ def main():
     env = parser.parse_args().environment
     if input(f"Dedicated unbilled {env} project, all three models free, paid overages blocked? [yes/no] ") != "yes":
         raise SystemExit("Stop: verify the project before admission.")
+    project = input(f"Verified project ID matching {env.upper()}_GEMINI_PROJECT_ID and key: ").strip()
+    if not project:
+        raise SystemExit("A verified project ID is required.")
     key = getpass.getpass("Matching Gemini key (hidden, used only to compute its fingerprint): ")
     if not key:
         raise SystemExit("A key fingerprint is required.")
@@ -29,7 +32,7 @@ def main():
             raise SystemExit("Invalid or unknown limits: do not dispatch.") from None
         models[name] = dict(free=True, rpm=rpm, rpd=rpd, tpm=tpm, remaining=remaining, max_input_tokens=bound)
     print(f"\nCopy the JSON below into {env.upper()}_QUOTA_OBSERVATION (Actions variable):")
-    print(json.dumps(dict(environment=env, source="Google AI Studio", billing="unbilled",
+    print(json.dumps(dict(environment=env, project_id=project, source="Google AI Studio", billing="unbilled",
         dedicated_project=True, no_paid_overages=True, key_sha256=fingerprint, models=models,
         verified_at=datetime.now(timezone.utc).isoformat())))
 

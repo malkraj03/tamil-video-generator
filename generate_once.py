@@ -20,6 +20,8 @@ import sys
 from datetime import datetime
 from pathlib import Path
 
+from daily_cycle import enabled_formats
+
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
@@ -126,6 +128,8 @@ def run_pipeline(skip_upload: bool = False, resolution: str = "1920x1080",
         "success": False, "video_path": None, "video_id": None,
         "title": None, "error": None,
     }
+    if "youtube" not in enabled_formats():
+        return {**result, "failure_stage": "configuration", "error": "PAUSED_BY_FEATURE_FLAG"}
     run_id = datetime.now().strftime("%Y%m%d_%H%M%S")
     stage = "configuration or motion sources"
 

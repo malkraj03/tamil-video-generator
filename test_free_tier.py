@@ -17,7 +17,12 @@ from resilience import Manager, RejectedOutput
 class FreeTierTests(unittest.TestCase):
     def setUp(self):
         self.enterContext(patch.dict(os.environ, FREE_TIER_ONLY="true", AUTOMATION_STATE_GIT="",
+                                     ENABLE_SHORTS_REELS="true", ENABLE_YOUTUBE_LONG="true", PRODUCTION_PHASE="PHASE_3",
                                      MODEL_FALLBACK_DAYS="0", PIPELINE_FALLBACK_DAYS="0"))
+        for key in list(os.environ):
+            if key.startswith("ENABLE_AUTONOMOUS_") or key in (
+                    "ENABLE_INSTAGRAM_REELS", "ENABLE_YOUTUBE_SHORTS", "ENABLE_YOUTUBE_LONG_VIDEO", "CONTENT_MODE"):
+                os.environ.pop(key)
         root = self.enterContext(tempfile.TemporaryDirectory())
         self.enterContext(patch("model_routing.STATE_DIR", Path(root)))
         # Serialize and replay the same instant without rounding a float into the future.
@@ -109,6 +114,23 @@ class FreeTierTests(unittest.TestCase):
                     budget.staging_checkpoint("validated")
                     marker = json.loads(persist.call_args.args[0].read_text())
                     self.assertEqual(set(marker["hashes"]), {"vertical", "short", "long"})
+
+    def test_vertical_staging_needs_no_documentary_and_cannot_unlock_one(self):
+        self.enterContext(patch.dict(os.environ, ENABLE_SHORTS_REELS="true", ENABLE_YOUTUBE_LONG="false",
+                                     GITHUB_SHA="fixture", GITHUB_RUN_ID="1"))
+        selected = budget.action_plan("new", list(budget.COSTS))
+        self.assertEqual(set(selected), {"instagram", "shorts"})
+        for dest in selected:
+            budget.finish(dest, "APPROVED")
+        plan = dict(destinations=selected, errors=[], short={}, vertical={}, brand_version=2,
+                    render_review_version=1, seo_version=1)
+        with patch("daily_delivery.read", return_value=plan), patch("daily_delivery.approved_hash", return_value="hash"):
+            budget.staging_checkpoint("validated")
+        os.environ["DRY_RUN"] = "false"
+        self.assertEqual(budget.action_plan("resume", []), [])
+        os.environ["ENABLE_YOUTUBE_LONG"] = "true"
+        with self.assertRaisesRegex(budget.BudgetHold, "Production blocked"):
+            budget.action_plan("resume", [])
 
     def test_front_door_quota_response_waits_instead_of_switching_models(self):
         err = RuntimeError("daily quota exceeded")

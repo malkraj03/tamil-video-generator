@@ -15,6 +15,7 @@ Returns a list of SentenceAudio dicts:
 """
 
 import asyncio
+import copy
 import logging
 import os
 import time
@@ -113,6 +114,7 @@ class SentenceAudio:
     natural_delivery: bool = False
     shot_weights: tuple = ()
     spoken_cues: tuple = ()
+    reply: bool = False
 
     @property
     def clip_duration_s(self) -> float:
@@ -265,7 +267,8 @@ class TTSEngine:
             words = len(text.split())
             new_section = (current and section != current[-1][1]
                            and self._narrator.purpose != "story")
-            if current and (new_section or count + words > 220):
+            change_voice = current and bool(scene.get("reply")) != bool(scenes[current[-1][0]].get("reply"))
+            if current and (new_section or change_voice or count + words > 220):
                 groups.append(current)
                 current, count = [], 0
             current.append((idx, section, text, words))
@@ -279,22 +282,30 @@ class TTSEngine:
             text = " ".join(row[2] for row in group)
             section = "Story" if self._narrator.purpose == "story" else group[0][1]
             path = self.output_dir / f"{run_id}_s{group[0][0]:02d}_chapter.wav"
-            self._narrator.synthesize(text, path, section)
+            reply = bool(scenes[group[0][0]].get("reply"))
+            self._speaker(reply).synthesize(text, path, section)
             duration = self._duration(path)
             if duration <= 0:
                 raise RuntimeError("Expressive narration returned empty audio")
             results.append(SentenceAudio(
                 sentence=text, audio_path=path, duration_s=duration,
-                scene_idx=group[0][0], section=section, natural_delivery=True,
+                scene_idx=group[0][0], section=section, natural_delivery=True, reply=reply,
                 shot_weights=tuple((idx, words) for idx, _, _, words in group),
             ))
         set_audio_timeline(results)
         return results
 
+    def _speaker(self, reply):
+        if not reply:
+            return self._narrator
+        actor = copy.copy(self._narrator)
+        actor.voice = "Charon" if actor.voice == "Sulafat" else "Sulafat"
+        return actor
+
     def repair_chapter(self, sa):
         if not self._narrator:
             raise ValueError("Recorded speech did not match; expressive chapter repair unavailable")
-        self._narrator.synthesize(sa.sentence, sa.audio_path, sa.section + " / pronunciation pickup")
+        self._speaker(sa.reply).synthesize(sa.sentence, sa.audio_path, sa.section + " / pronunciation pickup")
         sa.duration_s = self._duration(sa.audio_path)
 
     def combine_audio(

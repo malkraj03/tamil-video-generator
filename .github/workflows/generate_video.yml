@@ -49,7 +49,7 @@ jobs:
     timeout-minutes: 240
     outputs:
       diagnostic: ${{ steps.diagnose.outputs.summary }}
-      cycle_report: ${{ steps.cycle_report.outputs.summary }}
+      cycle_report: ${{ steps.cycle_report.outputs.summary || steps.schedule.outputs.summary }}
       budget_notice: ${{ steps.admit.outputs.notice || (steps.prepare.outputs.waiting == 'true' && 'WAITING_FOR_QUOTA during production; no media was published') }}
       failed_stage: ${{ steps.repair.outcome == 'failure' && 'Missing media repair' || steps.prepare.outcome == 'failure' && 'Generation or quality checks' || steps.publish.outcome == 'failure' && 'Platform delivery (check individual receipts)' || 'Runner setup, recovery, or artifact handling' }}
     permissions:
@@ -57,6 +57,19 @@ jobs:
       actions: read
     env:
       DRY_RUN: ${{ inputs.dry_run || false }}
+      PRODUCTION_PHASE: ${{ vars.PRODUCTION_PHASE || 'PHASE_1' }}
+      ENABLE_SHORTS_REELS: ${{ vars.ENABLE_SHORTS_REELS || 'true' }}
+      ENABLE_YOUTUBE_LONG: ${{ vars.ENABLE_YOUTUBE_LONG || 'false' }}
+      CONTENT_MODE: ${{ vars.CONTENT_MODE }}
+      ENABLE_INSTAGRAM_REELS: ${{ vars.ENABLE_INSTAGRAM_REELS }}
+      ENABLE_YOUTUBE_SHORTS: ${{ vars.ENABLE_YOUTUBE_SHORTS }}
+      ENABLE_YOUTUBE_LONG_VIDEO: ${{ vars.ENABLE_YOUTUBE_LONG_VIDEO }}
+      ENABLE_AUTONOMOUS_CONTENT_DISCOVERY: ${{ vars.ENABLE_AUTONOMOUS_CONTENT_DISCOVERY || 'true' }}
+      ENABLE_AUTONOMOUS_PRODUCTION: ${{ vars.ENABLE_AUTONOMOUS_PRODUCTION || 'true' }}
+      ENABLE_AUTONOMOUS_QUALITY_REVIEW: ${{ vars.ENABLE_AUTONOMOUS_QUALITY_REVIEW || 'true' }}
+      ENABLE_AUTONOMOUS_SEO: ${{ vars.ENABLE_AUTONOMOUS_SEO || 'true' }}
+      ENABLE_AUTONOMOUS_PUBLISHING: ${{ vars.ENABLE_AUTONOMOUS_PUBLISHING || 'true' }}
+      LLM_RECOVERY_HEADROOM: ${{ vars.LLM_RECOVERY_HEADROOM || '1' }}
       DELIVERY_ARTIFACT: delivery-${{ github.run_id }}-${{ github.run_attempt }}
       BUDGET_WORKER_ID: delivery-${{ github.run_id }}-${{ github.run_attempt }}
       TTS_RECOVERY_HEADROOM: ${{ vars.TTS_RECOVERY_HEADROOM || '1' }}
@@ -71,6 +84,7 @@ jobs:
       ALLOW_PAID_CLOUD_RENDERING: 'false'
       ALLOW_PAID_GPU: 'false'
       ZERO_BUDGET_SNAPSHOT: ${{ vars[inputs.dry_run && 'STAGING_QUOTA_OBSERVATION' || 'PRODUCTION_QUOTA_OBSERVATION'] }}
+      GEMINI_PROJECT_ID: ${{ vars[inputs.dry_run && 'STAGING_GEMINI_PROJECT_ID' || 'PRODUCTION_GEMINI_PROJECT_ID'] }}
       MODEL_FALLBACK_DAYS: ${{ vars.MODEL_FALLBACK_DAYS || '2' }}
       PIPELINE_FALLBACK_DAYS: ${{ vars.PIPELINE_FALLBACK_DAYS || '2' }}
       GEMINI_TTS_MODEL: gemini-3.8-flash-tts
@@ -87,16 +101,42 @@ jobs:
         with:
           python-version: '3.12'
           cache: pip
+      - name: Check encrypted production deadline
+        id: schedule
+        env:
+          GH_TOKEN: ${{ github.token }}
+          YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
+          STATE_ENCRYPTION_KEY: ${{ secrets.STATE_ENCRYPTION_KEY }}
+        run: |
+          python -m pip install -q 'cryptography>=42'
+          RUN_CREATED_AT=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" --jq .created_at)
+          export RUN_CREATED_AT
+          echo "RUN_CREATED_AT=$RUN_CREATED_AT" >> "$GITHUB_ENV"
+          existing=$(git ls-remote --heads origin refs/heads/automation-state)
+          if [[ -n "$existing" ]]; then
+            git fetch --depth=1 origin refs/heads/automation-state
+            file=$(git ls-tree --name-only FETCH_HEAD -- delivery.json.enc)
+            if [[ -n "$file" ]]; then
+              git show FETCH_HEAD:delivery.json.enc > "$RUNNER_TEMP/deadline.enc"
+              test -s "$RUNNER_TEMP/deadline.enc"
+              python daily_cycle.py check < "$RUNNER_TEMP/deadline.enc"
+              exit 0
+            fi
+          fi
+          python daily_cycle.py check < /dev/null
       - uses: actions/setup-node@v4
+        if: steps.schedule.outputs.ready == 'true'
         continue-on-error: true # Only the optional 3D template needs Node.
         with:
           node-version: '22'
       - name: Install rendering dependencies
+        if: steps.schedule.outputs.ready == 'true'
         run: |
           sudo apt-get -o Acquire::Retries=3 update -qq
           sudo apt-get -o Acquire::Retries=3 install -y ffmpeg fonts-noto-core fonts-noto-extra
           pip install --retries 3 -r requirements.txt
       - name: Install optional 3D renderer
+        if: steps.schedule.outputs.ready == 'true'
         id: animation
         continue-on-error: true
         run: |
@@ -104,15 +144,28 @@ jobs:
           animation/node_modules/.bin/playwright install --with-deps chromium
 
       - name: Offline release checks
+        if: steps.schedule.outputs.ready == 'true'
         env:
           FREE_TIER_ONLY: 'false' # Test both policies with mocked providers.
           COST_MODE: offline
+          CONTENT_MODE: MIXED
+          ENABLE_INSTAGRAM_REELS: 'true'
+          ENABLE_YOUTUBE_SHORTS: 'true'
+          ENABLE_YOUTUBE_LONG_VIDEO: 'true'
+          ENABLE_AUTONOMOUS_CONTENT_DISCOVERY: 'true'
+          ENABLE_AUTONOMOUS_PRODUCTION: 'true'
+          ENABLE_AUTONOMOUS_QUALITY_REVIEW: 'true'
+          ENABLE_AUTONOMOUS_SEO: 'true'
+          ENABLE_AUTONOMOUS_PUBLISHING: 'true'
+          LLM_RECOVERY_HEADROOM: '1'
+          TTS_RECOVERY_HEADROOM: '1'
           BUDGET_WORKER_ID: ''
           MODEL_FALLBACK_DAYS: '0'
           PIPELINE_FALLBACK_DAYS: '0'
-        run: python -m unittest test_daily_cycle test_free_tier test_seo test_audit test_resilience test_render_contracts test_daily_delivery -q
+        run: python -m unittest test_short_inventory test_daily_cycle test_free_tier test_seo test_audit test_resilience test_render_contracts test_daily_delivery -q
 
       - name: Look for the previous scheduler's series cursor (migration only)
+        if: steps.schedule.outputs.ready == 'true'
         uses: actions/cache/restore@v4
         continue-on-error: true
         with:
@@ -123,6 +176,7 @@ jobs:
           key: migration-${{ github.run_id }}
           restore-keys: automation-state-
       - name: Restore encrypted publication state
+        if: steps.schedule.outputs.ready == 'true'
         env:
           YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
           STATE_ENCRYPTION_KEY: ${{ secrets.STATE_ENCRYPTION_KEY }}
@@ -150,15 +204,14 @@ jobs:
 
       - name: Select a fresh or interrupted delivery
         id: plan
+        if: steps.schedule.outputs.ready == 'true'
         env:
-          GH_TOKEN: ${{ github.token }}
+          GEMINI_API_KEY: ${{ secrets[inputs.dry_run && 'STAGING_GEMINI_API_KEY' || 'GEMINI_API_KEY'] }}
           YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
           STATE_ENCRYPTION_KEY: ${{ secrets.STATE_ENCRYPTION_KEY }}
-        run: |
-          RUN_CREATED_AT=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" --jq .created_at)
-          export RUN_CREATED_AT
-          python daily_cycle.py plan
+        run: python daily_cycle.py plan
       - name: Bind worker to claimed cycle
+        if: steps.schedule.outputs.ready == 'true'
         env:
           CYCLE: ${{ steps.plan.outputs.cycle_id }}
           SLOT: ${{ steps.plan.outputs.slot }}
@@ -176,7 +229,7 @@ jobs:
           echo "RECOVERED_ARTIFACT=$PREVIOUS_ARTIFACT" >> "$GITHUB_ENV"
       - name: Admit work against verified project quota
         id: admit
-        if: steps.plan.outputs.mode != 'done'
+        if: steps.plan.outputs.mode == 'new' || steps.plan.outputs.mode == 'resume'
         env:
           GEMINI_API_KEY: ${{ secrets[inputs.dry_run && 'STAGING_GEMINI_API_KEY' || 'GEMINI_API_KEY'] }}
           STATE_ENCRYPTION_KEY: ${{ secrets.STATE_ENCRYPTION_KEY }}
@@ -184,7 +237,7 @@ jobs:
           MODE: ${{ steps.plan.outputs.mode }}
         run: python production_budget.py admit "$MODE"
       - name: Restore generation caches
-        if: steps.admit.outputs.ready == 'true'
+        if: steps.admit.outputs.ready == 'true' || steps.plan.outputs.mode == 'inventory'
         continue-on-error: true
         uses: actions/cache/restore@v4
         with:
@@ -293,9 +346,58 @@ jobs:
           STATE_ENCRYPTION_KEY: ${{ secrets.STATE_ENCRYPTION_KEY }}
           YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
         run: python production_budget.py validated
+      - name: Produce the highest priority missing release
+        id: fill
+        if: steps.plan.outputs.mode == 'inventory'
+        env: &stock_generation
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          YOUTUBE_DATA_API_KEY: ${{ secrets.YOUTUBE_DATA_API_KEY }}
+          PEXELS_API_KEY: ${{ secrets.PEXELS_API_KEY }}
+          PIXABAY_API_KEY: ${{ secrets.PIXABAY_API_KEY }}
+          STATE_ENCRYPTION_KEY: ${{ secrets.STATE_ENCRYPTION_KEY }}
+          YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
+        run: python short_inventory.py fill
+      - name: Freeze the first approved release
+        if: steps.fill.outputs.created == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.DELIVERY_ARTIFACT }}-fill
+          path: temp/fill/
+          retention-days: 14
+          compression-level: 0
+          if-no-files-found: error
+      - name: Checkpoint first release before starting the other platform
+        if: steps.plan.outputs.mode == 'inventory'
+        env:
+          STATE_ENCRYPTION_KEY: ${{ secrets.STATE_ENCRYPTION_KEY }}
+          YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
+        run: python short_inventory.py commit fill
+      - name: Produce the other missing release with an independent reservation
+        id: second
+        if: steps.plan.outputs.mode == 'inventory'
+        env: *stock_generation
+        run: python short_inventory.py second
+      - name: Freeze the second approved release
+        if: steps.second.outputs.created == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.DELIVERY_ARTIFACT }}-second
+          path: temp/second/
+          retention-days: 14
+          compression-level: 0
+          if-no-files-found: error
+      - name: Commit second checkpoint and select approved heads
+        if: steps.plan.outputs.mode == 'inventory'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          STATE_ENCRYPTION_KEY: ${{ secrets.STATE_ENCRYPTION_KEY }}
+          YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
+        run: |
+          python short_inventory.py commit second
+          python short_inventory.py select
       - name: Prepare raw Reel for this attempt
         id: reel_file
-        if: steps.admit.outputs.ready == 'true' && steps.prepare.outputs.waiting != 'true' && env.DRY_RUN != 'true' && hashFiles('temp/delivery/vertical.mp4') != ''
+        if: (steps.plan.outputs.mode == 'inventory' || steps.admit.outputs.ready == 'true') && steps.prepare.outputs.waiting != 'true' && env.DRY_RUN != 'true' && env.ENABLE_AUTONOMOUS_PUBLISHING == 'true' && hashFiles('temp/delivery/vertical.mp4') != ''
         continue-on-error: true
         run: |
           python - <<'PY'
@@ -321,9 +423,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           REEL_ARTIFACT_ID: ${{ steps.reel_asset.outputs.artifact-id }}
         run: python scripts/resolve_reel_url.py
-      - name: Publish to YouTube, Shorts and Instagram
+      - name: Publish enabled releases
         id: publish
-        if: steps.admit.outputs.ready == 'true' && steps.prepare.outputs.waiting != 'true' && env.DRY_RUN != 'true'
+        if: (steps.plan.outputs.mode == 'inventory' || steps.admit.outputs.ready == 'true') && steps.prepare.outputs.waiting != 'true' && env.DRY_RUN != 'true'
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           YOUTUBE_CLIENT_ID: ${{ secrets.YOUTUBE_CLIENT_ID }}
@@ -332,7 +434,44 @@ jobs:
           INSTAGRAM_IG_USER_ID: ${{ secrets.INSTAGRAM_IG_USER_ID }}
           INSTAGRAM_ACCESS_TOKEN: ${{ secrets.INSTAGRAM_ACCESS_TOKEN }}
           STATE_ENCRYPTION_KEY: ${{ secrets.STATE_ENCRYPTION_KEY }}
-        run: python daily_delivery.py publish
+          PLAN_MODE: ${{ steps.plan.outputs.mode }}
+        run: |
+          if [[ "$PLAN_MODE" == inventory ]]; then
+            python short_inventory.py publish
+          else
+            python daily_delivery.py publish
+          fi
+      - name: Replenish low inventory with remaining verified quota
+        id: refill
+        if: ${{ !cancelled() && env.PRODUCTION_PHASE != 'PHASE_1' && steps.plan.outputs.mode == 'inventory' && steps.publish.outcome == 'success' }}
+        env: *stock_generation
+        run: python short_inventory.py refill
+      - name: Freeze approved buffer additions
+        id: stock_upload
+        if: ${{ !cancelled() && steps.refill.outcome == 'success' && steps.refill.outputs.created == 'true' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.DELIVERY_ARTIFACT }}-refill
+          path: temp/refill/
+          retention-days: 14
+          compression-level: 0
+          if-no-files-found: error
+      - name: Checkpoint future releases after artifact confirmation
+        if: ${{ !cancelled() && steps.refill.outcome == 'success' && (steps.refill.outputs.created != 'true' || steps.stock_upload.outcome == 'success') }}
+        env:
+          STATE_ENCRYPTION_KEY: ${{ secrets.STATE_ENCRYPTION_KEY }}
+          YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
+        run: python short_inventory.py commit refill
+      - name: Retain short-form recovery caches
+        if: ${{ !cancelled() && steps.plan.outputs.mode == 'inventory' }}
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            audio_output/speech_cache
+            temp/caption_cache
+            used_topics.json
+          key: generation-false-${{ github.run_id }}-${{ github.run_attempt }}
       - name: Release unused reservations and report per-format usage
         if: always() && steps.admit.outputs.ready == 'true'
         env:
@@ -343,7 +482,7 @@ jobs:
           python production_budget.py report >> "$GITHUB_STEP_SUMMARY"
       - name: Collect redacted checkpoint context for the alert
         id: diagnose
-        if: ${{ !cancelled() && env.DRY_RUN != 'true' && steps.plan.outputs.mode != 'done' }}
+        if: ${{ !cancelled() && steps.schedule.outputs.ready == 'true' && env.DRY_RUN != 'true' && steps.plan.outputs.mode != 'done' }}
         continue-on-error: true
         env:
           JOB_STATUS: ${{ job.status }}

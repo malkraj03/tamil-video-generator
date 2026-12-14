@@ -192,7 +192,9 @@ def score_cues(audios, scenes, default):
             cue = str(sc.get("music", "")).lower()
             if any(w in cue for w in ("silence", "room tone only", "no music")):
                 mood = "silence"
-            elif any(w in cue for w in ("suspense", "ominous", "dread", "drone")):
+            elif any(w in cue for w in ("percussion", "thriller", "heartbeat", "tension")):
+                mood = "tension"
+            elif any(w in cue for w in ("suspense", "ominous", "dread", "drone", "horror", "mystery")):
                 mood = "mystery"
             elif any(w in cue for w in ("playful", "plucked", "light pulse")):
                 mood = "playful"

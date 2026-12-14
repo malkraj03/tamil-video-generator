@@ -267,6 +267,9 @@ def _fetch_pexels_video(query: str, width: int, height: int,
             out_path = STOCK_VIDEO_DIR / f"pexels_{vid}.mp4"
             if not out_path.exists():
                 out_path.write_bytes(vresp.content)
+            out_path.with_suffix(".json").write_text(json.dumps({
+                "source": video.get("url"), "creator": video.get("user", {}).get("name"),
+                "license": "https://www.pexels.com/license/", "query": query}))
             logger.info(f"Stock video for '{query}': {out_path.name} "
                         f"({len(vresp.content) / 1e6:.1f} MB)")
             return str(out_path)
@@ -343,11 +346,12 @@ def fetch_scene_videos(
         q_hash = hashlib.md5(f"{query}:{width}x{height}".encode()).hexdigest()[:10]
         # Check cache by query hash (any matching cached clip)
         cached = sorted(STOCK_VIDEO_DIR.glob(f"scene_{i:03d}_{q_hash}*.mp4"))
-        if cached:
+        if cached and cached[0].with_suffix(".json").is_file():
             paths.append(cached[0])
             logger.debug(f"Scene {i}: cached video {cached[0].name}")
             continue
         video_path = _local_video(query)
+        local = bool(video_path)
         providers = {name: fetch for name, key, fetch in
                      (("pexels", PEXELS_API_KEY, _fetch_pexels_video),
                       ("pixabay", PIXABAY_API_KEY, _fetch_pixabay_video)) if key}
@@ -374,6 +378,12 @@ def fetch_scene_videos(
             named = STOCK_VIDEO_DIR / f"scene_{i:03d}_{q_hash}.mp4"
             if Path(video_path) != named:
                 shutil.copyfile(video_path, named)
+            if local:
+                library = json.loads((STOCK_VIDEO_DIR / "library.json").read_text())
+                record = next(item for item in library if (STOCK_VIDEO_DIR / item["file"]).resolve() == Path(video_path))
+                named.with_suffix(".json").write_text(json.dumps(record))
+            elif Path(video_path).with_suffix(".json").exists():
+                shutil.copyfile(Path(video_path).with_suffix(".json"), named.with_suffix(".json"))
             paths.append(named)
         else:
             paths.append(None)

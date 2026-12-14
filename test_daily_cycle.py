@@ -2,6 +2,7 @@
 import base64
 import json
 import os
+import sys
 import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
@@ -17,7 +18,118 @@ from natural_speech import GeminiNarrator
 import daily_delivery as delivery
 
 
+class AlternateDayTests(unittest.TestCase):
+    def setUp(self):
+        self.enterContext(patch.dict(os.environ, ENABLE_INSTAGRAM_REELS="true", ENABLE_YOUTUBE_SHORTS="true",
+                                    ENABLE_YOUTUBE_LONG_VIDEO="true", CONTENT_MODE="MIXED"))
+        os.environ.pop("PRODUCTION_PHASE", None)
+
+    def test_default_interval_across_month_leap_day_and_year_boundaries(self):
+        for first, next_day in (("2026-01-31", "2026-02-02"), ("2028-02-28", "2028-03-01"),
+                                ("2026-12-31", "2027-01-02")):
+            with self.subTest(first=first):
+                state = {}
+                start = cycle.scheduled_time(first)
+                self.assertEqual(cycle.claim(state, first, "1"), "new")
+                self.assertEqual(state["next_eligible_execution"], f"{next_day}T15:30:00+05:30")
+                self.assertEqual(state["cycle"]["destinations"], ["instagram", "shorts"])
+                cycle.complete(state, {"destinations": cycle.BUNDLES["A"],
+                                       "receipts": {d: {"id": d} for d in cycle.BUNDLES["A"]}})
+                restarted = json.loads(json.dumps(state))
+                self.assertEqual(cycle.claim(restarted, first, "duplicate"), "done")
+                self.assertEqual(cycle.claim(restarted, (start + timedelta(days=1)).date().isoformat(), "2"), "done")
+                self.assertEqual(state, restarted)
+                self.assertEqual(cycle.claim(restarted, next_day, "3"), "new")
+                self.assertNotEqual(state["cycle"]["cycle_id"], restarted["cycle"]["cycle_id"])
+
+    def test_runner_delay_does_not_shorten_interval_or_reset_on_duplicate(self):
+        start = datetime.fromisoformat("2026-04-30T10:06:10+00:00")
+        state = {}
+        cycle.claim(state, "2026-04-30", "1", now=start)
+        self.assertEqual(state["last_production_execution"], "2026-04-30T15:36:10+05:30")
+        self.assertEqual(state["next_eligible_execution"], "2026-05-02T15:36:10+05:30")
+        self.assertEqual(cycle.claim(state, "2026-05-02", "2", now=start+timedelta(hours=48, seconds=-1)), "done")
+        self.assertEqual(cycle.claim(state, "2026-05-02", "3", now=start+timedelta(hours=48)), "new")
+        self.assertEqual(state["cycle"]["cycle_id"], "slot-0-2026-04-30")
+
+    def test_off_day_stops_before_providers_or_state_writes(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        journal = {}
+        cycle.claim(journal, "2026-12-01", "first")
+        path = root/"delivery.json"
+        path.write_text(json.dumps(journal))
+        now = cycle.scheduled_time("2026-12-02")
+        self.assertFalse(cycle.check_schedule(journal, now, now, False))
+        self.assertFalse(cycle.check_schedule(journal, now, now, True))
+        with patch.object(cycle, "STATE_DIR", root), patch.object(sys, "argv", ["daily_cycle.py", "plan"]), \
+                patch.dict(os.environ, RUN_CREATED_AT=now.isoformat(), DRY_RUN="false",
+                           GITHUB_OUTPUT=str(root/"out"), PRODUCTION_PHASE="PHASE_3"), \
+                patch.object(cycle, "datetime", wraps=datetime) as dt, patch.object(cycle, "save") as save, \
+                patch.object(budget, "documentary_ready") as check, patch.object(budget, "admit") as reserve, \
+                patch.object(GeminiNarrator, "synthesize") as speech, patch("gemini_engine._generate_with_retry") as llm:
+            dt.now.return_value = now
+            cycle.cli()
+            self.assertEqual((root/"out").read_text(), "mode=done\n")
+            for action in (save, check, reserve, speech, llm):
+                action.assert_not_called()
+
+    def test_legacy_state_and_explicit_phase_changes(self):
+        self.assertFalse(cycle.due({"last_daily_slot":"2026-12-01"}, cycle.scheduled_time("2026-12-02")))
+        state = {}
+        cycle.claim(state, "2026-12-01", "1")
+        os.environ["PRODUCTION_PHASE"] = "PHASE_2"
+        self.assertNotIn("youtube", cycle.enabled_formats())
+        self.assertEqual(cycle.claim(state, "2026-12-02", "2"), "done")
+        self.assertEqual(cycle.claim(state, "2026-12-03", "3"), "new")
+        self.assertEqual(cycle.claim(state, "2026-12-04", "4"), "new")
+        os.environ["PRODUCTION_PHASE"] = "PHASE_3"
+        self.assertIn("youtube", cycle.enabled_formats())
+        os.environ["PRODUCTION_PHASE"] = "automatic"
+        with self.assertRaises(ValueError):
+            cycle.enabled_formats()
+
+
 class CycleTests(unittest.TestCase):
+    def setUp(self):
+        self.enterContext(patch.dict(os.environ, ENABLE_SHORTS_REELS="true", ENABLE_YOUTUBE_LONG="true",
+                                     PRODUCTION_PHASE="PHASE_3"))
+        for key in ("ENABLE_INSTAGRAM_REELS", "ENABLE_YOUTUBE_SHORTS", "ENABLE_YOUTUBE_LONG_VIDEO", "CONTENT_MODE"):
+            os.environ.pop(key, None)
+
+    def test_phase_three_repeats_vertical_pair_then_resumes_alternation(self):
+        del os.environ["ENABLE_SHORTS_REELS"], os.environ["ENABLE_YOUTUBE_LONG"]
+        state = {}
+        for day in ("2026-12-01", "2026-12-02"):
+            self.assertEqual(cycle.claim(state, day, day), "new")
+            self.assertEqual(state["cycle"]["pending_platforms"], ["instagram", "shorts"])
+            cycle.complete(state, {"destinations": cycle.BUNDLES["A"],
+                                   "receipts": {d: {"id": d + day} for d in cycle.BUNDLES["A"]}})
+            self.assertEqual(state["cycle"]["next_bundle"], "A")
+        os.environ["ENABLE_YOUTUBE_LONG"] = "true"
+        cycle.claim(state, "2026-12-03", "3")
+        self.assertEqual(state["cycle"]["current_slot"], "B")
+
+    def test_long_only_pause_and_disabled_pending_receipts(self):
+        state = {}
+        os.environ["ENABLE_SHORTS_REELS"] = "false"
+        cycle.claim(state, "2026-12-01", "1")
+        self.assertEqual(state["cycle"]["pending_platforms"], ["youtube"])
+        state["pending"] = {"destinations": ["youtube"], "receipts": {"youtube": {"status": "publishing"}}}
+        saved = json.loads(json.dumps(state))
+        os.environ["ENABLE_YOUTUBE_LONG"] = "false"
+        self.assertEqual(cycle.claim(state, "2026-12-02", "2"), "done")
+        os.environ["ENABLE_SHORTS_REELS"] = "true"
+        self.assertEqual(cycle.claim(state, "2026-12-02", "3"), "new")
+        self.assertEqual(state["paused_jobs"][0]["status"], "PAUSED_BY_FEATURE_FLAG")
+        self.assertEqual(state["paused_jobs"][0]["state"]["pending"], saved["pending"])
+        self.assertEqual(state["cycle"]["current_slot"], "A")
+        cycle.complete(state, {"destinations": cycle.BUNDLES["A"],
+                               "receipts": {d: {"id": d} for d in cycle.BUNDLES["A"]}})
+        os.environ["ENABLE_YOUTUBE_LONG_VIDEO"] = "true"
+        self.assertEqual(cycle.claim(state, "2026-12-03", "4"), "resume")
+        self.assertEqual(state["pending"], saved["pending"])
+        self.assertEqual(state["cycle"]["cycle_id"], saved["cycle"]["cycle_id"])
+
     def test_frozen_day_a_partial_publish_restart_never_reposts_confirmed_platform(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.enterContext(patch("model_routing.STATE_DIR", root))

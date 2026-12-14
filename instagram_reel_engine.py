@@ -10,7 +10,8 @@ Creates a 1080x1920 vertical reel with:
 
 import logging
 import os
-import random
+import hashlib
+import json
 import re
 from pathlib import Path
 from typing import Dict, List, Optional
@@ -21,7 +22,8 @@ from config import DELIVERY_VIDEO_PARAMS, INSTAGRAM_REEL_MAX_SECS, INSTAGRAM_REE
 from shorts_engine import SHORT_HEIGHT, SHORT_WIDTH, _THEMES, _vertical_narration_clip
 from video_engine import dialogue_mix, _infer_music_mood, score_cues, sound_accents
 from tts_engine import TTSEngine
-from visual_engine import fetch_scene_images, fetch_scene_videos, require_motion_coverage
+from visual_engine import fetch_scene_videos, require_motion_coverage
+from render_review import digest
 from caption_engine import transcribe_voice, write_srt
 
 logger = logging.getLogger(__name__)
@@ -39,12 +41,15 @@ def _split_sentences(text: str) -> List[str]:
 
 def _episode_to_tts_scenes(episode: Dict) -> List[Dict]:
     scenes = []
+    cast = episode.get("series_bible", {}).get("cast", {})
+    second = list(cast)[1] if isinstance(cast, dict) and len(cast) > 1 else None
     for sc in episode.get("scenes", []):
         narration = (sc.get("narration") or "").strip()
         if not narration:
             continue
         scenes.append({
             "section": sc.get("overlay_text") or episode.get("part_title", "Episode"),
+            "reply": bool(second and sc.get("speaker") == second),
             "narration": narration,
             "sentences": _split_sentences(narration),
         })
@@ -57,6 +62,9 @@ def render_instagram_reel(episode: Dict, run_id: str, *, purpose="story") -> Opt
     Returns the local path to the mp4, or None if the episode is too short.
     """
     scenes = _episode_to_tts_scenes(episode)
+    if purpose == "facts":
+        for index, scene in enumerate(scenes):
+            scene["section"] = "Hook" if index == 0 else "Explanation"
     if not scenes:
         logger.warning("Instagram reel render skipped: no scenes")
         return None
@@ -65,12 +73,19 @@ def render_instagram_reel(episode: Dict, run_id: str, *, purpose="story") -> Opt
                for sc in episode.get("scenes", []) if (sc.get("narration") or "").strip()]
     scene_videos = fetch_scene_videos(queries, width=SHORT_WIDTH, height=SHORT_HEIGHT)
     require_motion_coverage(scene_videos, len(queries))
-    # Thumbnail/preview fallback only; all narrated shots require footage.
-    scene_images = []
+    sources = []
+    for path in scene_videos:
+        source = json.loads(path.with_suffix(".json").read_text())
+        if not source.get("license") or not source.get("source"):
+            raise ValueError("Missing footage provenance")
+        sources.append(dict(source=source["source"], license=source["license"], sha256=digest(path)))
+    if len({s["sha256"] for s in sources}) != len(scenes):
+        raise ValueError("Repeated footage cannot substitute for a new shot")
+    episode["footage"] = sources
 
     tts = TTSEngine(voice=os.getenv("INSTAGRAM_TTS_VOICE", "ta-IN-PallaviNeural"),
                     purpose="story" if purpose == "story" else "short",
-                    expressive_voice=os.getenv("INSTAGRAM_GEMINI_TTS_VOICE" if purpose == "story"
+                    expressive_voice=episode.get("casting", {}).get("voice") or os.getenv("INSTAGRAM_GEMINI_TTS_VOICE" if purpose == "story"
                                                else "GEMINI_TTS_VOICE", "auto"))
     sentence_audios = tts.generate_scene_audio(scenes, run_id)
     if not sentence_audios:
@@ -84,17 +99,19 @@ def render_instagram_reel(episode: Dict, run_id: str, *, purpose="story") -> Opt
     min_secs, max_secs = (INSTAGRAM_REEL_MIN_SECS, INSTAGRAM_REEL_MAX_SECS) if purpose == "story" else (35, 60)
     if not min_secs <= total <= max_secs:
         raise ReelDurationError(total)
-    if purpose == "facts":
-        elapsed = 0.0
-        for audio in sentence_audios:
-            for idx, duration in audio.visual_shots:
-                episode["scenes"][idx].update(start_seconds=round(elapsed, 3), rendered_duration_seconds=round(duration, 3))
-                elapsed += duration
+    if purpose == "facts" and not 1 <= sentence_audios[0].duration_s <= 2:
+        raise ValueError("Recorded Short hook must last one to two seconds")
+    elapsed = 0.0
+    for audio in sentence_audios:
+        for idx, duration in audio.visual_shots:
+            episode["scenes"][idx].update(start_seconds=round(elapsed, 3), rendered_duration_seconds=round(duration, 3))
+            elapsed += duration
     write_srt(sentence_audios, VIDEO_DIR / f"instagram_reel_{run_id}.ta.srt")
     write_srt(sentence_audios, VIDEO_DIR / f"instagram_reel_{run_id}.en.srt")
 
     clips = []
-    theme = random.choice(_THEMES)
+    identity = episode.get("series_id") or episode["part_title"]
+    theme = _THEMES[int(hashlib.sha256(identity.encode()).hexdigest(), 16) % len(_THEMES)]
     for sa in sentence_audios:
         clips.append(_vertical_narration_clip(scene_videos, sa, theme, SHORT_WIDTH, SHORT_HEIGHT))
 
@@ -103,7 +120,12 @@ def render_instagram_reel(episode: Dict, run_id: str, *, purpose="story") -> Opt
     mood = _infer_music_mood(mood_text)
     if purpose != "story" and mood == "cinematic":
         mood = "playful"
-    mix = dialogue_mix(combined_audio, video.duration, mood, run_id, score_cues(sentence_audios, episode["scenes"], mood),
+    cues = score_cues(sentence_audios, episode["scenes"], mood)
+    if purpose == "story" and len(cues) == 1:
+        duration, color = cues[0]
+        ending = sentence_audios[-1].visual_shots[-1][1]
+        cues = [(duration - ending, color), (ending, "silence" if color != "silence" else mood)]
+    mix = dialogue_mix(combined_audio, video.duration, mood, run_id, cues,
                        sound_accents(sentence_audios, episode["scenes"]))
     narration = AudioFileClip(str(mix))
     video = video.set_audio(CompositeAudioClip([narration]).set_duration(video.duration))
