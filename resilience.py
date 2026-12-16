@@ -187,6 +187,23 @@ class Manager:
             p["history"] = (p["history"] + [[now, kind, p["circuit"]]])[-32:]
             return False
 
+    def _gemini_overload_delay(self, key, ticket, attempt, retry):
+        if retry:
+            # Full jitter near zero can spend both editorial calls in one outage.
+            floor = min(240, 60 * 2**(attempt-1))
+            return random.uniform(floor, floor * 1.5)
+        # Retry-After or the failure threshold opened the circuit. Wait only
+        # for our own transition; admit() still owns the exclusive probe.
+        with self.transaction() as state:
+            p = state["providers"][key]
+            if (state["flags"]["automatic_recovery"] and p["enabled"]
+                    and p["circuit"] == "OPEN" and p["generation"] == ticket[0]+1
+                    and p["status_code"] == 503):
+                delay = max(0, p["next_attempt"] - self.clock())
+                if delay <= 600:
+                    return delay
+        return None
+
     def run(self, stage, routes, primary, operation, attempts=3, base_delay=1, prefer=None, health=None):
         last, failures = None, []
         with self.transaction() as state:
@@ -225,9 +242,19 @@ class Manager:
                                     os.getenv("GITHUB_RUN_ID", "local"), stage, route, attempt, *failure[:2], time.monotonic()-started)
                     if isinstance(exc, RejectedOutput):
                         logging.warning("Rejected %s response: %s", stage, exc)
-                    if not retry or attempt >= min(ticket[2], attempts):
+                    if attempt >= min(ticket[2], attempts, 5):
                         break
-                    self.sleep(random.uniform(0, min(60, base_delay * 2**(attempt-1))))
+                    if failure[1] == 503 and route.startswith("gemini-"):
+                        delay = self._gemini_overload_delay(key, ticket, attempt, retry)
+                        if delay is None:
+                            break
+                        logging.warning("Gemini 503: rechecking %s in %.1fs before attempt %d",
+                                        key, delay, attempt+1)
+                        self.sleep(delay)
+                    elif retry:
+                        self.sleep(random.uniform(0, min(60, base_delay * 2**(attempt-1))))
+                    else:
+                        break
                 else:
                     self.finish(key, ticket)
                     if prefer:

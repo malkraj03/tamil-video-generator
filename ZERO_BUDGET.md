@@ -201,6 +201,10 @@ the uploader does not automatically pin comments or set a Shorts thumbnail.
 Three review failures hold that destination for operator review. A provider
 hold (`WAITING_FOR_PROVIDER`) does not count as a rejected draft. Editorial
 Flash calls allow up to 300 seconds per attempt and one transient retry.
+For Gemini 503 overload, an eligible retry waits 60-90 seconds, then
+120-180 seconds if a third attempt is allowed. If `Retry-After` opens
+the circuit, the worker can wait up to 10 minutes for the existing
+cooldown and recheck probe eligibility within the same attempt budget.
 Failed attempts still consume quota. A waiting run is not staging approval.
 Reconcile uncertain uploads with the platform before any manual recovery;
 do not reset receipts. Current-day observation and same-revision staging

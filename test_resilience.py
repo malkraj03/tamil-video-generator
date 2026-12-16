@@ -47,6 +47,26 @@ class CircuitTests(unittest.TestCase):
         self.run_routes(Mock(return_value="recovered"))
         self.assertEqual(self.record()["circuit"], "CLOSED")
 
+    def test_gemini_retry_after_reenters_through_probe(self):
+        model = "gemini-flash"
+        def advance(seconds):
+            self.clock.return_value += seconds
+        self.manager.sleep.side_effect = advance
+        op = Mock(side_effect=[http(503, {"Retry-After": "420"}), "approved"])
+        self.assertEqual(self.manager.run("text", [model], model, op, attempts=2), "approved")
+        self.manager.sleep.assert_called_once_with(420)
+        with self.manager.transaction() as state:
+            self.assertEqual(state["providers"]["text/"+model]["circuit"], "HALF_OPEN")
+
+    def test_gemini_long_cooldown_stays_open(self):
+        model = "gemini-flash"
+        op = Mock(side_effect=http(503, {"Retry-After": "900"}))
+        with self.assertRaises(WaitingForProvider):
+            self.manager.run("text", [model], model, op)
+        self.manager.sleep.assert_not_called()
+        op.assert_called_once_with(model)
+        self.assertIsNone(self.manager.admit("text/"+model, True))
+
     def test_expired_worker_lease_cannot_close_failed_probe(self):
         self.run_routes(Mock(side_effect=[http(429), "backup"]))
         self.clock.return_value = self.record()["next_attempt"] + 1

@@ -10,7 +10,7 @@ from unittest.mock import Mock, patch
 
 import free_tier
 import production_budget as budget
-from editorial_review import approve
+from editorial_review import CRITERIA, approve
 from gemini_engine import GeminiEngine, _generate_with_retry
 from resilience import Manager, RejectedOutput, RoutesExhausted
 
@@ -132,6 +132,25 @@ class FreeTierTests(unittest.TestCase):
         os.environ["ENABLE_YOUTUBE_LONG"] = "true"
         with self.assertRaisesRegex(budget.BudgetHold, "Production blocked"):
             budget.action_plan("resume", [])
+
+    def test_editorial_overload_waits_and_charges_both_flash_calls(self):
+        budget.admit(["instagram"])
+        os.environ["PRODUCTION_FORMAT"] = "instagram"
+        engine = Mock(model_name=budget.CREATIVE, fallback_models=[budget.STRUCTURED])
+        overload = RuntimeError("temporarily unavailable")
+        overload.code = 503
+        card = dict(scores=dict.fromkeys(CRITERIA, 10), unsupported_claims=[], fixes=[], warnings=[])
+        send = engine.client.models.generate_content
+        send.side_effect = [overload, Mock(text=json.dumps(card))]
+        sleep, revise = Mock(), Mock()
+        with patch("gemini_engine.Manager", return_value=Manager(sleep=sleep)):
+            approve(engine, "serialized fiction", {"script": "draft"}, {}, revise, factual=False)
+        sleep.assert_called_once()
+        self.assertTrue(60 <= sleep.call_args.args[0] <= 90)
+        self.assertEqual([call.kwargs["model"] for call in send.call_args_list], [budget.CREATIVE] * 2)
+        revise.assert_not_called()
+        with budget.ledger() as state:
+            self.assertEqual(state["jobs"]["fixture:instagram"]["used"][budget.CREATIVE], 2)
 
     def test_editorial_deadlines_leave_short_a_real_flash_attempt(self):
         budget.admit(["instagram", "shorts"], require_all=True)
