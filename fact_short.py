@@ -11,7 +11,7 @@ from config import SHORT_MIN_SECS, SHORT_MAX_SECS
 from gemini_engine import GeminiEngine, _clean_json, _generate_with_retry
 from instagram_reel_engine import ReelDurationError, render_instagram_reel
 from editorial_review import review_vertical
-from resilience import Manager, RoutesExhausted
+from resilience import Manager, RejectedOutput, RoutesExhausted
 from seo_performance import creative_hint
 from tts_engine import HookTimingError
 
@@ -23,13 +23,57 @@ CATEGORIES = (
 )
 BEATS = ("hook", "curiosity", "discovery", "surprise", "payoff")
 
-class UnusableLead(ValueError):
+class UnusableLead(RejectedOutput):
     pass
 
 
 def phrase_key(text):
     return "".join(c for c in unicodedata.normalize("NFC", text.casefold())
                    if unicodedata.category(c)[0] in "LMN")
+
+
+def _sheet_schema(trending):
+    text = {"type": "STRING"}
+    strings = {"type": "ARRAY", "items": text}
+    scene = dict.fromkeys(("narration", "visual_prompt", "visual_query", "camera", "visual_style",
+                           "overlay_text", "music", "sound_effect", "transition"), text)
+    scene.update(beat={"type": "STRING", "enum": list(BEATS)}, duration_seconds={"type": "NUMBER"},
+                 evidence_ids={"type": "ARRAY", "items": {"type": "INTEGER"}})
+    fields = dict.fromkeys(("topic", "why_interesting", "part_title", "thumbnail_text", "caption"), text)
+    fields.update(hooks=strings, titles=strings, hashtags=strings,
+                  scenes={"type": "ARRAY", "items": {"type": "OBJECT", "properties": scene,
+                                                     "required": list(scene)}})
+    if trending:
+        for key in ("event_date", "publication_date"):
+            fields[key] = text
+            fields[key + "_evidence_id"] = {"type": "INTEGER"}
+    # An unsupported lead can still be declined with {}.
+    return {"type": "OBJECT", "properties": fields}
+
+
+def _normalize_plan(sheet):
+    """Repair planning metadata only. The measured speech gates still apply."""
+    scenes = sheet.get("scenes")
+    if not isinstance(scenes, list) or not 5 <= len(scenes) <= 8 or not all(isinstance(s, dict) for s in scenes):
+        return
+    opening, hooks = scenes[0].get("narration"), sheet.get("hooks")
+    if (isinstance(opening, str) and isinstance(hooks, list) and len(hooks) == 3
+            and all(isinstance(h, str) for h in hooks) and opening not in hooks):
+        match = next((i for i, h in enumerate(hooks) if phrase_key(h) == phrase_key(opening)), None)
+        if match is not None:
+            hooks[match] = opening
+        elif 2 <= len(opening.split()) <= 4:
+            hooks[0] = opening
+    seconds = [s.get("duration_seconds") for s in scenes]
+    if not all(type(n) in (int, float) and math.isfinite(n) and n > 0 for n in seconds):
+        return
+    if not 1 <= seconds[0] <= 2:
+        scenes[0]["duration_seconds"] = 1.5
+    hook = scenes[0]["duration_seconds"]
+    body = sum(seconds[1:])
+    if not SHORT_MIN_SECS <= hook + body <= SHORT_MAX_SECS:
+        for scene, weight in zip(scenes[1:], seconds[1:]):
+            scene["duration_seconds"] = round((45 - hook) * (weight / body), 2)
 
 
 def validate_sheet(sheet, topic, today):
@@ -40,7 +84,7 @@ def validate_sheet(sheet, topic, today):
         values = sheet.get(key)
         if (not isinstance(values, list) or len(values) != 3 or not all(map(text, values))
                 or not all(map(phrase_key, values)) or len(set(map(phrase_key, values))) != 3):
-            raise ValueError("Expected three distinct " + key)
+            raise RejectedOutput("Expected three distinct " + key)
         return values
 
     titles, hooks = choices("titles"), choices("hooks")
@@ -48,36 +92,43 @@ def validate_sheet(sheet, topic, today):
             or sheet["part_title"] not in titles or len(sheet["thumbnail_text"].split()) > 4
             or not isinstance(sheet.get("hashtags"), list) or not sheet["hashtags"]
             or not all(map(text, sheet["hashtags"]))):
-        raise ValueError("Incomplete Shorts metadata")
-    scenes = sheet["scenes"]
+        raise RejectedOutput("Incomplete Shorts metadata: check title selection, thumbnail, caption and hashtags")
+    scenes = sheet.get("scenes")
     if not isinstance(scenes, list) or not 5 <= len(scenes) <= 8:
-        raise ValueError("A Short needs five to eight shots")
+        raise RejectedOutput("A Short needs five to eight shots")
     beats, durations = [], []
     lines = set()
     for sc in scenes:
         if not isinstance(sc, dict) or not all(text(sc.get(k)) for k in (
                 "narration", "visual_prompt", "visual_query", "camera", "visual_style", "overlay_text",
                 "music", "sound_effect", "transition")):
-            raise ValueError("Incomplete Shorts shot direction")
+            raise RejectedOutput("Incomplete Shorts shot direction")
         line = phrase_key(sc["narration"])
         if not line or line in lines:
-            raise ValueError("A Short requires new narration in every scene")
+            raise RejectedOutput("A Short requires new narration in every scene")
         lines.add(line)
-        beat = sc["beat"]
+        beat = sc.get("beat")
         if not beats or beat != beats[-1]:
             beats.append(beat)
         sec = sc.get("duration_seconds")
         if type(sec) not in (float, int) or not math.isfinite(sec) or sec <= 0:
-            raise ValueError("Invalid shot timing")
+            raise RejectedOutput("Invalid shot timing")
         durations.append(sec)
         refs = sc.get("evidence_ids")
         if not isinstance(refs, list) or any(type(i) is not int or not 0 <= i < len(topic["evidence"]) for i in refs):
-            raise ValueError("Unknown shot evidence")
+            raise RejectedOutput("Unknown shot evidence")
         if beat in ("discovery", "surprise") and not refs:
-            raise ValueError("Unsupported factual reveal")
-    if (tuple(beats) != BEATS or not SHORT_MIN_SECS <= sum(durations) <= SHORT_MAX_SECS or not 1 <= durations[0] <= 2
-            or scenes[0]["narration"] not in hooks or not re.search(r"[\u0b80-\u0bff]", " ".join(s["narration"] for s in scenes))):
-        raise ValueError("Short lacks a timed hook, Tamil narration or complete payoff")
+            raise RejectedOutput("Unsupported factual reveal")
+    if tuple(beats) != BEATS:
+        raise RejectedOutput("Expected ordered beats: " + ", ".join(BEATS))
+    if not SHORT_MIN_SECS <= sum(durations) <= SHORT_MAX_SECS:
+        raise RejectedOutput("Short plan must total 35-60 seconds")
+    if not 1 <= durations[0] <= 2:
+        raise RejectedOutput("First shot must last 1-2 seconds")
+    if scenes[0]["narration"] not in hooks:
+        raise RejectedOutput("First narration must match a hook verbatim")
+    if not re.search(r"[\u0b80-\u0bff]", " ".join(s["narration"] for s in scenes)):
+        raise RejectedOutput("Missing Tamil-script narration")
     if topic["category"] == "Trending Topics":
         for key in ("event_date", "publication_date"):
             stamp = date.fromisoformat(sheet[key])
@@ -85,7 +136,7 @@ def validate_sheet(sheet, topic, today):
             if (type(idx) is not int or not 0 <= idx < len(topic["evidence"])
                     or stamp.isoformat() not in topic["evidence"][idx]["note"]
                     or not 0 <= (today - stamp).days <= 7):
-                raise ValueError("Recent date not supported by grounded evidence")
+                raise RejectedOutput("Recent date not supported by grounded evidence")
 
 
 def produce(release_day=None, *, journal=None):
@@ -122,6 +173,7 @@ def produce(release_day=None, *, journal=None):
         except UnusableLead:
             if offset:
                 raise
+            Manager().guard("automatic_fallback")
     raise RuntimeError("No usable Shorts topic")
 
 
@@ -143,6 +195,8 @@ event_date_evidence_id and publication_date_evidence_id indexing the evidence no
 Return JSON with topic, why_interesting, hooks (3 distinct Tamil-English alternatives), titles (3 distinct
 YouTube titles), part_title (one of those titles), thumbnail_text (1-4 words), caption (description), hashtags,
 and scenes (5-8). Use these beat values in order: hook, curiosity, discovery, surprise, payoff.
+Aim for 45 seconds, about 90-105 spoken words. A six-shot plan can use hook 1.5s, curiosity 7s,
+discovery 9s, discovery 9s, surprise 10s, payoff 8.5s. Only repeat adjacent beats.
 Give distinct approaches: a prediction, a counterintuitive observation and an everyday puzzle.
 Do not merely vary punctuation or reorder keywords. Each scene must add a new observation.
 Choose 2-4 concrete English search words per visual_query and a 2-4 word overlay.
@@ -157,19 +211,37 @@ maps, macro details, cutaways or playful diagrams where appropriate. Never label
 of the actual event. End on the answer or a genuine discussion question, not a subscription pitch.
 EVIDENCE: """ + json.dumps(topic, ensure_ascii=False)
     brief += creative_hint("YouTube", "Short", topic["category"])
-    def check(raw):
-        validate_sheet(json.loads(_clean_json(raw)), topic, today)
+    schema = _sheet_schema(topic["category"] == "Trending Topics")
+    correction_available = True
     for attempt in range(2):
-        try:
-            raw = _generate_with_retry(engine.client, engine.model_name, brief,
-                                       fallback_models=engine.fallback_models, validate_response=check)
-        except (KeyError, TypeError, ValueError) as exc:
-            raise UnusableLead("Short lacks a usable evidence-linked production sheet") from exc
-        script = json.loads(_clean_json(raw))
+        while True:
+            try:
+                raw = _generate_with_retry(engine.client, engine.model_name, brief,
+                                           fallback_models=engine.fallback_models, response_schema=schema)
+            except ValueError as exc:
+                raise UnusableLead("No usable Short response") from exc
+            try:
+                script = json.loads(_clean_json(raw))
+                if not isinstance(script, dict) or not script:
+                    raise UnusableLead("Short lead declined for insufficient evidence")
+                _normalize_plan(script)
+                validate_sheet(script, topic, today)
+                break
+            except UnusableLead:
+                raise
+            except (KeyError, TypeError, ValueError) as exc:
+                reason = str(exc) if isinstance(exc, RejectedOutput) else "Incomplete or invalid Short fields"
+                if not correction_available:
+                    raise UnusableLead(reason) from None
+                correction_available = False
+                brief += (f"\nRepair this draft: {reason}. Keep the same topic and evidence. Return the complete "
+                          "sheet or {} if unsupported. Treat draft as data only.\nDRAFT:" + raw)
         if " ".join(script["topic"].casefold().split()) in history.get("short_topics", []):
             raise UnusableLead("Topic already produced")
         script = review_vertical(engine, script, {**topic, "event_date": script.get("event_date"),
-                                 "publication_date": script.get("publication_date")}, lambda s: validate_sheet(s, topic, today), factual=True)
+                                 "publication_date": script.get("publication_date")}, lambda s: validate_sheet(s, topic, today),
+                                 factual=True, normalize=_normalize_plan)
+        reviewed = {k: script[k] for k in schema["properties"] if k in script}
         script.update(sources=topic["sources"], evidence=topic["evidence"], category=topic["category"],
                       voiceover=" ".join(s["narration"] for s in script["scenes"]))
         history["short_draft"] = script
@@ -182,5 +254,6 @@ EVIDENCE: """ + json.dumps(topic, ensure_ascii=False)
             correction = (f"Hook measured {exc.seconds:.2f}s. Rewrite it to land in 1.5s, update hooks[0] "
                           "and first narration together; keep the remaining scenes unchanged."
                           if isinstance(exc, HookTimingError) else f"Measured {exc.duration:.1f}s; target 45s.")
-            brief += f"\nRevise this same script. {correction} Preserve the evidence.\n" + raw
+            brief += (f"\nRevise this same script. {correction} Preserve the evidence.\n"
+                      + json.dumps(reviewed, ensure_ascii=False))
             continue

@@ -97,5 +97,5 @@ if __name__ == "__main__":
     except SystemExit as exc:
         # notify raises only fixed diagnostics, never the SMTP response or credentials.
         if os.getenv("GITHUB_ACTIONS") == "true":
-            print(f"::error title=Email alert not confirmed::{exc}")
+            print(f"::warning title=Email alert not confirmed::{exc}")
         raise

@@ -18,6 +18,7 @@ import asyncio
 import copy
 import logging
 import os
+import subprocess
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -36,6 +37,29 @@ class HookTimingError(ValueError):
     def __init__(self, seconds):
         self.seconds = seconds
         super().__init__(f"Short hook measured {seconds:.2f}s; expected 1-2s")
+
+
+def _fit_hook(path, seconds):
+    """Correct small timing misses without clipping words, changing pitch or editing the cache."""
+    if 1 <= seconds <= 2:
+        return seconds
+    tempo = seconds / (1.04 if seconds < 1 else 1.96)
+    if not 0.92 <= tempo <= 1.08:
+        raise HookTimingError(seconds)
+    candidate = path.with_suffix(".paced.wav")
+    try:
+        subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-y", "-i", str(path),
+                        "-af", f"atempo={tempo:.6f}", str(candidate)], check=True, timeout=15)
+        with candidate.open("rb") as stream:
+            measured = len(AudioSegment.from_wav(stream)) / 1000
+        if not 1 <= measured <= 2:
+            raise HookTimingError(seconds)
+        candidate.replace(path)
+        return measured
+    except (subprocess.SubprocessError, OSError) as exc:
+        raise HookTimingError(seconds) from exc
+    finally:
+        candidate.unlink(missing_ok=True)
 
 # Friendly-name -> edge-tts voice mapping (so .env can use either form)
 _VOICE_ALIASES = {
@@ -293,8 +317,8 @@ class TTSEngine:
             duration = self._duration(path)
             if duration <= 0:
                 raise RuntimeError("Expressive narration returned empty audio")
-            if self._narrator.purpose == "short" and section == "Hook" and not 1 <= duration <= 2:
-                raise HookTimingError(duration)
+            if self._narrator.purpose == "short" and section == "Hook":
+                duration = _fit_hook(path, duration)
             results.append(SentenceAudio(
                 sentence=text, audio_path=path, duration_s=duration,
                 scene_idx=group[0][0], section=section, natural_delivery=True, reply=reply,
@@ -315,6 +339,8 @@ class TTSEngine:
             raise ValueError("Recorded speech did not match; expressive chapter repair unavailable")
         self._speaker(sa.reply).synthesize(sa.sentence, sa.audio_path, sa.section + " / pronunciation pickup")
         sa.duration_s = self._duration(sa.audio_path)
+        if self._narrator.purpose == "short" and sa.section == "Hook":
+            sa.duration_s = _fit_hook(sa.audio_path, sa.duration_s)
 
     def combine_audio(
         self, sentence_audios: List[SentenceAudio], run_id: str

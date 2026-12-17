@@ -252,6 +252,15 @@ def admit(destinations, *, require_all=False, now=None, cycle=False, preview=Fal
     return chosen
 
 
+def can_revise_vertical():
+    """Leave one creative call each for final media and SEO review."""
+    if not zero_mode():
+        return True
+    with ledger() as state:
+        job = state["jobs"].get(f"{worker()}:{os.getenv('PRODUCTION_FORMAT', '')}", {})
+        return job.get("reserved", {}).get(CREATIVE, 0) >= 4
+
+
 def charge(model, tokens=None):
     """Debit before network I/O; failed or ambiguous calls are never refunded."""
     ident = f"{worker()}:{os.getenv('PRODUCTION_FORMAT', '')}"

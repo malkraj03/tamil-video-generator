@@ -111,6 +111,80 @@ class RenderContracts(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "did not change"):
                 approve(*args, lambda old, _: old, factual=True)
 
+    def test_short_repairs_bad_beats_then_fixes_planning_metadata_before_review(self):
+        from datetime import date
+        from editorial_review import CRITERIA
+        from fact_short import BEATS, _produce_topic
+        topic = dict(category="Science", evidence=[{"note": "fixture"}], sources=["https://example.org"])
+        scenes = []
+        for i, beat in enumerate(BEATS):
+            scene = dict.fromkeys(("visual_prompt", "camera", "visual_style", "visual_query",
+                                   "overlay_text", "music", "sound_effect", "transition"), "direction")
+            scenes.append(dict(scene, beat=beat, duration_seconds=3, narration=f"எப்படி {i}?", evidence_ids=[0]))
+        sheet = dict(topic="Example", why_interesting="Puzzle", hooks=["எப்படி 0!", "Why?", "Which?"],
+                     titles=["A", "B", "C"], part_title="B", thumbnail_text="A clue", caption="Example",
+                     hashtags=["Science"], scenes=scenes)
+        bad = dict(sheet, scenes=[*scenes[:-1], dict(scenes[-1], beat="surprise")])
+        good = dict(scores=dict.fromkeys(CRITERIA, 9), fixes=[], warnings=[], unsupported_claims=[])
+        engine = SimpleNamespace(client=None, model_name="fixture", fallback_models=[])
+        with patch("fact_short._generate_with_retry", side_effect=[json.dumps(bad), json.dumps(sheet)]) as ask, \
+                patch("editorial_review.request", return_value=json.dumps(good)) as audit, \
+                patch("fact_short._render", side_effect=lambda script: script):
+            result = _produce_topic(engine, topic, date.today(), {})
+        self.assertIn("Expected ordered beats", ask.call_args.args[2])
+        reviewed = json.loads(audit.call_args.args[1].split("\nDATA:")[1])[-1]
+        self.assertEqual(reviewed["scenes"], result["scenes"])
+        self.assertEqual(reviewed["hooks"][0], scenes[0]["narration"])
+        self.assertEqual(reviewed["scenes"][0]["duration_seconds"], 1.5)
+        self.assertAlmostEqual(sum(s["duration_seconds"] for s in reviewed["scenes"]), 45, places=1)
+
+    def test_pilot_second_revision_preserves_direction_and_never_overrides_veto(self):
+        import first_season
+        import pilot_motion
+        from editorial_review import CRITERIA, review_vertical
+        from instagram_story_engine import _check_directed_episode
+        pilot = pilot_motion.direct(dict(first_season.pilot(), series_id="third-bell-s1"))
+        good = dict(scores=dict.fromkeys(CRITERIA, 9), fixes=[], warnings=[], unsupported_claims=[])
+        weak = json.dumps(dict(good, fixes=["Strengthen scene one"]))
+        def edit(prefix):
+            fields = {k: pilot[k] for k in ("part_title", "caption", "hashtags", "thumbnail_text", "teaser", "hook")}
+            fields["scenes"] = [dict(narration=s["narration"], overlay_text=s["overlay_text"]) for s in pilot["scenes"]]
+            fields["scenes"][0]["narration"] = prefix + fields["scenes"][0]["narration"]
+            return json.dumps(fields)
+        def review():
+            return review_vertical(None, pilot, {"handoff": pilot["continuity_state"]},
+                                   lambda s: _check_directed_episode(json.dumps(s), 1), factual=False)
+        replies = [weak, edit("One "), weak, edit("Two ")]
+        with patch("editorial_review.can_revise_vertical", return_value=True):
+            with patch("editorial_review.request", side_effect=replies + [json.dumps(good)]):
+                result = review()
+            self.assertTrue(pilot_motion.matches(result))
+            self.assertEqual(result["scenes"][0]["camera"], pilot["scenes"][0]["camera"])
+            self.assertEqual(result["continuity_state"], pilot["continuity_state"])
+            self.assertTrue(result["hook"].startswith("Two "))
+            with patch("editorial_review.request", side_effect=replies + [weak]), self.assertRaisesRegex(ValueError, "withheld"):
+                review()
+
+    def test_hook_pacing_preserves_pitch_and_rejects_large_misses(self):
+        from tts_engine import HookTimingError, _fit_hook
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "hook.wav"
+            for ms in (970, 2080, 2700):
+                with path.open("wb") as f:
+                    Sine(440).to_audio_segment(duration=ms).export(f, format="wav")
+                if ms == 2700:
+                    with self.assertRaises(HookTimingError):
+                        _fit_hook(path, ms / 1000)
+                    continue
+                seconds = _fit_hook(path, ms / 1000)
+                with path.open("rb") as f:
+                    audio = AudioSegment.from_wav(f)
+                self.assertTrue(1 <= seconds <= 2)
+                self.assertEqual(len(audio), round(seconds * 1000))
+                samples = audio.get_array_of_samples()
+                cycles = sum(a < 0 <= b for a, b in zip(samples, samples[1:]))
+                self.assertAlmostEqual(cycles / seconds, 440, delta=4)
+
     def test_short_requires_supported_recent_event_not_just_recent_article(self):
         from datetime import date
         from fact_short import BEATS, validate_sheet

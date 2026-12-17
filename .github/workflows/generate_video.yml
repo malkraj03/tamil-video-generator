@@ -546,6 +546,7 @@ jobs:
           persist-credentials: false
       - name: Email the monitoring inbox
         id: email
+        continue-on-error: true
         env:
           ALERT_GMAIL_ADDRESS: ${{ secrets.ALERT_GMAIL_ADDRESS }}
           ALERT_GMAIL_APP_PASSWORD: ${{ secrets.ALERT_GMAIL_APP_PASSWORD }}
@@ -563,11 +564,23 @@ jobs:
         env:
           OUTCOME: ${{ steps.email.outcome }}
           STAGE: ${{ needs.deliver.outputs.failed_stage }}
+          DELIVERY_RESULT: ${{ needs.deliver.result }}
+          REPORT: ${{ needs.deliver.outputs.cycle_report || needs.deliver.outputs.budget_notice }}
         run: |
           python3 - <<'PY'
           import json, os
           from pathlib import Path
-          event = {k: os.getenv(k) for k in ("GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT", "STAGE", "OUTCOME")}
+          event = {k: os.getenv(k) for k in ("GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT", "STAGE", "OUTCOME", "DELIVERY_RESULT")}
+          if event["OUTCOME"] != "success":
+              print("::warning::Email unconfirmed. Check the Actions summary and delivery receipts before retrying.")
+              with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
+                  print("### Email not confirmed", file=summary)
+                  print("Delivery job:", event["DELIVERY_RESULT"], file=summary)
+                  if event["DELIVERY_RESULT"] == "failure":
+                      print("\nFailed stage:", event["STAGE"], file=summary)
+                  for line in os.environ["REPORT"].splitlines():
+                      print("\n    " + line, file=summary)
+                  print("\nCheck platform receipts before retrying. Email was not resent.", file=summary)
           # Transport success means submission, not confirmed inbox delivery.
           Path("notification-event.json").write_text(json.dumps(event))
           PY

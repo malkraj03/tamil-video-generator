@@ -16,7 +16,7 @@ import production_budget as budget
 from daily_state import save
 from instagram_story_engine import InstagramStoryEngine
 from publish_prepared import _fingerprint, _publish_once
-from resilience import Manager
+from resilience import Manager, RejectedOutput, RoutesExhausted
 
 ROLES = {"instagram": "vertical", "shorts": "short"}
 
@@ -180,7 +180,8 @@ def build(journal, phase, root):
             status[dest] = budget.failure_status(exc)
             if status[dest] == "REQUIRES_REVIEW":
                 failures[dest] = failures.get(dest, 0) + 1
-            logging.warning("%s: %s (%s)", dest, status[dest], type(exc).__name__)
+            reason = str(exc) if isinstance(exc, (RejectedOutput, RoutesExhausted)) else type(exc).__name__
+            logging.warning("%s: %s (%s)", dest, status[dest], reason)
         finally:
             if reserved:
                 budget.finish(dest, status[dest])

@@ -133,6 +133,19 @@ class FreeTierTests(unittest.TestCase):
         with self.assertRaisesRegex(budget.BudgetHold, "Production blocked"):
             budget.action_plan("resume", [])
 
+    def test_vertical_revision_keeps_capacity_for_export_and_seo(self):
+        budget.admit(["instagram"])
+        os.environ["PRODUCTION_FORMAT"] = "instagram"
+        with budget.ledger() as state:
+            state["jobs"]["fixture:instagram"]["reserved"][budget.CREATIVE] = 4
+        self.assertTrue(budget.can_revise_vertical())
+        free_tier.reserve(budget.CREATIVE, 100)
+        weak = dict(scores=dict.fromkeys(CRITERIA, 8), unsupported_claims=[], fixes=["Rewrite"], warnings=[])
+        revise = Mock()
+        with patch("editorial_review.request", return_value=json.dumps(weak)), self.assertRaisesRegex(RejectedOutput, "withheld"):
+            approve(None, "serialized fiction", {"script": "draft"}, {}, revise, factual=False, vertical=True)
+        revise.assert_not_called()
+
     def test_editorial_overload_waits_and_charges_both_flash_calls(self):
         budget.admit(["instagram"])
         os.environ["PRODUCTION_FORMAT"] = "instagram"

@@ -142,6 +142,8 @@ def pack(path, role, title, description, keywords=(), production=None, journal=N
 def story(draft_file=None, journal=None):
     result = run_instagram_pipeline(skip_upload=True, draft_file=draft_file)
     if not result.get("success"):
+        if result.get("rejected"):
+            raise RejectedOutput(result["error"])
         if os.getenv("GITHUB_ACTIONS") == "true":
             print(f"::error title=Reel not generated::Failed at {result.get('failure_stage', 'preparation')}")
         raise RuntimeError("Story could not be rendered")

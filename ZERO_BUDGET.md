@@ -232,6 +232,22 @@ Only then set `ENABLE_VALIDATED_PRODUCTION=true`; Git also must contain an
 encrypted staging success marker for the current SHA. A green push check
 or an admission delay is not that marker.
 
+## Automatic recovery
+
+Shorts correct planned timing and hook metadata before editorial review. A
+malformed plan gets one targeted rewrite on the same evidence before switching
+leads. FFmpeg can adjust a near-miss spoken hook by up to 8% in tempo without
+cutting words. The measured 1-2 second gate and caption checks still apply.
+
+Vertical editorial review allows up to two copy revisions, with a fresh verdict
+on each changed draft. Each revision requires at least four remaining creative
+calls: rewrite, recheck, final video review and SEO review. Provider retries
+consume the same reservation. A veto never becomes an approval on timeout.
+
+If email submission fails, check the Actions run summary and notification
+artifact. An email failure no longer changes the delivery result. A successful
+job alone is not a publication receipt; check the platform IDs in the journal.
+
 ## Benchmark and acceptance
 
 Creative, final audiovisual and final SEO review stay on the previous Flash
