@@ -34,8 +34,32 @@ def tokens(text):
     return result
 
 
-def comparison(expected, heard):
-    left, right = tokens(expected), tokens(heard)
+# Fiction only. Never strip Tamil suffixes or fold similar letters globally.
+STORY_FORMS = {
+    "பால்கனி": "balcony", "ஃபியூஸ்": "fuse", "இன்டர்வல்": "interval",
+    "அடிச்சுது": "அடிச்சது", "சொல்லாம": "சொல்லாமல்", "தடவ": "தடவை",
+    "ஃபியூஸை": "fuse ஐ", "ஃபியூஸைக்": "fuse ஐக்", "பேர்தானே": "பேர் தானே",
+}
+LINKED_FORMS = {"மணியைப்": "ப", "நாற்காலியைத்": "த", "கடிகாரத்தைக்": "க"}
+
+
+def spoken_tokens(text, story=False):
+    words = tokens(text)
+    if not story:
+        return words
+    result = []
+    for i, word in enumerate(words):
+        following = words[i+1] if i+1 < len(words) else ""
+        if word in LINKED_FORMS and following.startswith(LINKED_FORMS[word]):
+            word = word[:-2]
+        if word == "பேரு" and following == "தானே":
+            word = "பேர்"
+        result.extend(STORY_FORMS.get(word, word).split())
+    return result
+
+
+def comparison(expected, heard, *, story=False):
+    left, right = spoken_tokens(expected, story), spoken_tokens(heard, story)
     matcher = SequenceMatcher(None, left, right, autojunk=False)
     missing, added, repeated, substitutions = [], [], [], []
     for change, a, b, c, d in matcher.get_opcodes():

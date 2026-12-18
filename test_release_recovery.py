@@ -158,6 +158,33 @@ class SpeechRecovery(unittest.TestCase):
                 self.sa.sentence = script
                 self.assertEqual(_aligned_cues(cue(heard), self.sa)[0]["text"], heard)
 
+    def test_story_spoken_variants_keep_actual_cues(self):
+        for script, heard in [
+                ("fuse balcony interval", "ஃபியூஸ் பால்கனி இன்டர்வல்"),
+                ("fuse ஐக் கண்டேன்", "ஃபியூஸைக் கண்டேன்"),
+                ("அடிச்சுது சொல்லாம தடவை", "அடிச்சது சொல்லாமல் தடவ"),
+                ("பேர்தானே", "பேரு தானே"),
+                ("மணியைப் பார்த்தேன்", "மணியை பார்த்தேன்"),
+                ("நாற்காலியைத் தள்ளினாள்", "நாற்காலியை தள்ளினாள்"),
+                ("கடிகாரத்தைக் கண்டேன்", "கடிகாரத்தை கண்டேன்")]:
+            with self.subTest(script=script):
+                self.sa.sentence = script
+                self.assertEqual(_aligned_cues(cue(heard), self.sa)[0]["text"], heard)
+                with patch.object(self.sa, "section", "Hook"), self.assertRaises(TranscriptMismatch):
+                    _aligned_cues(cue(heard), self.sa)
+
+    def test_story_variants_do_not_hide_missing_or_changed_speech(self):
+        for script, heard in [
+                ("காலி balcony", "காளி பால்கனி"),
+                ("fuse ஐக் கண்டேன்", "ஃபியூஸ் கண்டேன்"),
+                ("balcony interval", "பால்கனி"),
+                ("மணியைப் அடித்தாள்", "மணியை அடித்தாள்"),
+                ("பேர்தானே", "பேரு"),
+                ("fuse இல்லை", "ஃபியூஸ் இருக்கு")]:
+            with self.subTest(script=script), self.assertRaises(TranscriptMismatch):
+                self.sa.sentence = script
+                _aligned_cues(cue(heard), self.sa)
+
     def test_no_fuzzy_exceptions(self):
         self.sa.sentence = "மீரா இன்று 24 battery cells வாங்கவில்லை"
         for text in ("மீரா 24 battery cells வாங்கவில்லை", "மீரா இன்று 24 புதிய battery cells வாங்கவில்லை",

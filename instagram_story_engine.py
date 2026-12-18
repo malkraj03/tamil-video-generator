@@ -281,6 +281,9 @@ STRICT REQUIREMENTS:
    and 30% natural English phrases. Include short quoted dialogue, reactions and
    subtext. Do not narrate stage directions or speaker labels. No fake crying or
    arbitrary shouting. Each sentence should be at most 22 words.
+   Use complete English phrases rather than attaching Tamil case endings to
+   Latin words. For a borrowed noun with a Tamil ending, spell the entire
+   inflected word in Tamil. Keep spoken forms consistent across scenes.
 5. Each scene must have a SHORT English overlay (2-5 words) and a concrete
    English stock-video query (2-4 words, visible action, no cinematic adjectives).
 6. {ending}

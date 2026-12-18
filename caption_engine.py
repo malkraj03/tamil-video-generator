@@ -20,7 +20,7 @@ from gemini_engine import GeminiEngine, _clean_json, _generate_with_retry
 from release_diagnostics import record
 from production_budget import BudgetHold
 from resilience import RejectedOutput, WaitingForProvider
-from speech_verification import comparison, independent_transcript, tokens
+from speech_verification import comparison, independent_transcript, spoken_tokens, tokens
 
 
 def _checked_texts(output, source):
@@ -114,7 +114,8 @@ def _timed_cues(raw, duration):
 def _aligned_cues(raw, sa):
     cues = _timed_cues(raw, sa.duration_s)
     heard = " ".join(c["text"] for c in cues)
-    if not tokens(heard) or tokens(sa.sentence) != tokens(heard):
+    story = sa.section == "Story"
+    if not tokens(heard) or spoken_tokens(sa.sentence, story) != spoken_tokens(heard, story):
         raise TranscriptMismatch("Recorded speech disagrees with approved narration", heard)
     return cues
 
@@ -128,8 +129,9 @@ def _verify_independent(sa, heard):
     except Exception:
         record("ASR_UNAVAILABLE", segment=sa.scene_idx)
         raise ASRDisagreement("Independent ASR unavailable; review required") from None
-    if not tokens(other) or tokens(other) != tokens(heard):
-        record("ASR_DISAGREEMENT", segment=sa.scene_idx, **comparison(heard, other))
+    story = sa.section == "Story"
+    if not tokens(other) or spoken_tokens(other, story) != spoken_tokens(heard, story):
+        record("ASR_DISAGREEMENT", segment=sa.scene_idx, **comparison(heard, other, story=story))
         raise ASRDisagreement("Independent recognition disagrees; review required")
 
 
@@ -143,7 +145,7 @@ def transcribe_voice(audios, engine=None, cache_dir=None, repair=None):
             except TranscriptMismatch as exc:
                 if exc.heard is not None:
                     record("TRANSCRIPT_MISMATCH", segment=sa.scene_idx, duration=sa.duration_s,
-                           attempt=attempt + 1, **comparison(sa.sentence, exc.heard))
+                           attempt=attempt + 1, **comparison(sa.sentence, exc.heard, story=sa.section == "Story"))
                     _verify_independent(sa, exc.heard)
                 if sa.speech_cache_path:
                     sa.speech_cache_path.unlink(missing_ok=True)
