@@ -17,7 +17,9 @@ from typing import Dict, List, Optional
 
 from moviepy.editor import AudioFileClip, CompositeAudioClip, concatenate_videoclips
 
+import campaign
 import pilot_motion
+from production_budget import STRUCTURED
 from config import (DELIVERY_VIDEO_PARAMS, INSTAGRAM_REEL_MAX_SECS, INSTAGRAM_REEL_MIN_SECS,
                     SHORT_MIN_SECS, SHORT_MAX_SECS, VIDEO_DIR, TEMP_DIR)
 from shorts_engine import SHORT_HEIGHT, SHORT_WIDTH, _THEMES, _vertical_narration_clip
@@ -57,6 +59,22 @@ def _episode_to_tts_scenes(episode: Dict) -> List[Dict]:
 
 
 def render_instagram_reel(episode: Dict, run_id: str, *, purpose="story") -> Optional[Path]:
+    if not campaign.active():
+        return _render(episode, run_id, purpose)
+    master = VIDEO_DIR / f"instagram_reel_{run_id}.mp4"
+
+    def render():
+        if not _render(episode, run_id, purpose):
+            raise ValueError("No rendered media")
+        return episode
+
+    restored = campaign.stage("render", [purpose, episode, os.getenv("TAMIL_ASR_MODEL_DIR", "") != ""],
+        render, lambda _: [master, master.with_suffix(".ta.srt"), master.with_suffix(".en.srt")])
+    episode.update(restored)
+    return master
+
+
+def _render(episode, run_id, purpose):
     """Render one Instagram reel episode.
 
     Returns the local path to the mp4, or None if the episode is too short.
@@ -72,12 +90,19 @@ def render_instagram_reel(episode: Dict, run_id: str, *, purpose="story") -> Opt
     queries = [sc.get("visual_query") or episode.get("theme", "cinematic drama")
                for sc in episode.get("scenes", []) if (sc.get("narration") or "").strip()]
     original = purpose == "story" and pilot_motion.matches(episode)
-    if original:
-        scene_videos = pilot_motion.render(TEMP_DIR / "third-bell-inserts")
-    else:
-        scene_videos = fetch_scene_videos(queries, width=SHORT_WIDTH, height=SHORT_HEIGHT, distinct=True)
+    def acquire():
+        videos = (pilot_motion.render(TEMP_DIR / "third-bell-inserts") if original else
+                  fetch_scene_videos(queries, width=SHORT_WIDTH, height=SHORT_HEIGHT, distinct=True))
+        require_motion_coverage(videos, len(queries))
+        return dict(paths=[str(p) for p in videos], manifest=footage_manifest(videos))
+
+    footage = campaign.stage("visuals", [original, queries], acquire,
+        lambda data: [f for p in data["paths"] for f in (Path(p), Path(p).with_suffix(".json"))])
+    scene_videos = [Path(p) for p in footage["paths"]]
     require_motion_coverage(scene_videos, len(queries))
     episode["footage"] = footage_manifest(scene_videos)
+    if episode["footage"] != footage["manifest"]:
+        raise ValueError("Restored footage provenance mismatch")
 
     tts = TTSEngine(voice=os.getenv("INSTAGRAM_TTS_VOICE", "ta-IN-PallaviNeural"),
                     purpose="story" if purpose == "story" else "short",
@@ -90,7 +115,16 @@ def render_instagram_reel(episode: Dict, run_id: str, *, purpose="story") -> Opt
         return None
 
     # Preserve the twist and ending. Never truncate a story to fit the limit.
-    transcribe_voice(sentence_audios, cache_dir=TEMP_DIR / "caption_cache", repair=tts.repair_chapter)
+    if not campaign.active():
+        transcribe_voice(sentence_audios, cache_dir=TEMP_DIR / "caption_cache", repair=tts.repair_chapter)
+    else:
+        for sa in sentence_audios:
+            def recognize(sa=sa):
+                transcribe_voice([sa], cache_dir=TEMP_DIR / "caption_cache", repair=tts.repair_chapter)
+                return dict(duration=sa.duration_s, cues=sa.spoken_cues)
+            result = campaign.stage("speech_validation", [sa.sentence, campaign.file_hash(sa.audio_path),
+                bool(os.getenv("TAMIL_ASR_MODEL_DIR"))], recognize, lambda _, sa=sa: [sa.audio_path], model=STRUCTURED)
+            sa.spoken_cues, sa.duration_s = result["cues"], result["duration"]
     combined_audio = tts.combine_audio(sentence_audios, run_id)
     total = sum(sa.clip_duration_s for sa in sentence_audios)
     min_secs, max_secs = ((INSTAGRAM_REEL_MIN_SECS, INSTAGRAM_REEL_MAX_SECS) if purpose == "story"
@@ -104,8 +138,13 @@ def render_instagram_reel(episode: Dict, run_id: str, *, purpose="story") -> Opt
         for idx, duration in audio.visual_shots:
             episode["scenes"][idx].update(start_seconds=round(elapsed, 3), rendered_duration_seconds=round(duration, 3))
             elapsed += duration
-    write_srt(sentence_audios, VIDEO_DIR / f"instagram_reel_{run_id}.ta.srt")
-    write_srt(sentence_audios, VIDEO_DIR / f"instagram_reel_{run_id}.en.srt")
+    subtitles = [VIDEO_DIR / f"instagram_reel_{run_id}.{lang}.srt" for lang in ("ta", "en")]
+    def captions():
+        for target in subtitles:
+            write_srt(sentence_audios, target)
+        return episode["scenes"]
+    campaign.stage("captions", [episode["scenes"], [sa.spoken_cues for sa in sentence_audios]],
+                   captions, lambda _: subtitles)
 
     clips = []
     identity = episode.get("series_id") or episode.get("category") or episode["part_title"]

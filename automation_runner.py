@@ -17,6 +17,8 @@ from datetime import datetime
 from pathlib import Path
 
 import pilot_motion
+import campaign
+from production_budget import CREATIVE
 from daily_cycle import enabled_formats
 from generate_once import run_pipeline
 from editorial_review import review_vertical
@@ -49,8 +51,10 @@ def run_instagram_pipeline(skip_upload: bool = False, *, draft_file=None) -> dic
         engine = InstagramStoryEngine()
         if draft_file:
             engine.state_file = draft_file
-        state = engine.ensure_active_series()
-        episode = engine.expand_next_part(state)
+        state = campaign.stage("story_bible", {}, engine.ensure_active_series, model=CREATIVE)
+        episode = campaign.stage("script", state, lambda: engine.expand_next_part(state), model=CREATIVE)
+        if campaign.active():
+            state["casting"] = episode["casting"]
         if not (episode.get("series_tamil_title") or episode.get("series_title")):
             raise ValueError("Pending episode needs a series title before SEO")
         if not episode.get("continuity_state"):
@@ -71,14 +75,22 @@ def run_instagram_pipeline(skip_upload: bool = False, *, draft_file=None) -> dic
             engine.save_state(state)
             return approved
         stage = "episode editorial review"
-        episode = review(episode)
+        episode = campaign.stage("editorial", episode, lambda: review(episode), model=CREATIVE)
+        if campaign.active():
+            state["pending_episode"] = episode
+            engine.save_state(state)
         run_id = datetime.now().strftime("ig_%Y%m%d_%H%M%S")
         try:
             stage = "narration, captions or rendering"
             reel_path = render_instagram_reel(episode, run_id)
         except ReelDurationError as exc:
             logger.info("Revising episode once using measured narration duration")
-            episode = review(engine.revise_episode_duration(episode, exc.duration))
+            duration = exc.duration
+            episode = campaign.stage("revised_editorial", [episode, duration],
+                lambda: review(engine.revise_episode_duration(episode, duration)), model=CREATIVE)
+            if campaign.active():
+                state["pending_episode"] = episode
+                engine.save_state(state)
             reel_path = render_instagram_reel(episode, run_id + "_revised")
         if not reel_path:
             result["failure_stage"] = stage

@@ -12,6 +12,10 @@ on:
         description: Generate and validate without publishing
         type: boolean
         default: true
+      resume_staging:
+        description: Resume the existing dry-run campaign (never publish)
+        type: boolean
+        default: false
 
 concurrency:
   group: daily-media-delivery
@@ -44,7 +48,7 @@ jobs:
           fi
           exit "$failed"
   deliver:
-    if: github.event_name != 'push' && github.ref_name == github.event.repository.default_branch && (inputs.dry_run || vars.ENABLE_VALIDATED_PRODUCTION == 'true')
+    if: github.event_name != 'push' && github.ref_name == github.event.repository.default_branch && (inputs.dry_run || (!inputs.resume_staging && vars.ENABLE_VALIDATED_PRODUCTION == 'true'))
     runs-on: ubuntu-latest
     timeout-minutes: 240
     outputs:
@@ -57,6 +61,10 @@ jobs:
       actions: read
     env:
       DRY_RUN: ${{ inputs.dry_run || false }}
+      STAGING_CAMPAIGN: 'true'
+      RESUME_STAGING: ${{ inputs.resume_staging || false }}
+      ENABLE_VALIDATED_PRODUCTION: ${{ vars.ENABLE_VALIDATED_PRODUCTION }}
+      AUTHORIZED_STAGING_PROOF: ${{ vars.AUTHORIZED_STAGING_PROOF }}
       PRODUCTION_PHASE: ${{ vars.PRODUCTION_PHASE || 'PHASE_1' }}
       ENABLE_SHORTS_REELS: ${{ vars.ENABLE_SHORTS_REELS || 'true' }}
       ENABLE_YOUTUBE_LONG: ${{ vars.ENABLE_YOUTUBE_LONG || 'false' }}
@@ -68,7 +76,7 @@ jobs:
       ENABLE_AUTONOMOUS_PRODUCTION: ${{ vars.ENABLE_AUTONOMOUS_PRODUCTION || 'true' }}
       ENABLE_AUTONOMOUS_QUALITY_REVIEW: ${{ vars.ENABLE_AUTONOMOUS_QUALITY_REVIEW || 'true' }}
       ENABLE_AUTONOMOUS_SEO: ${{ vars.ENABLE_AUTONOMOUS_SEO || 'true' }}
-      ENABLE_AUTONOMOUS_PUBLISHING: ${{ vars.ENABLE_AUTONOMOUS_PUBLISHING || 'true' }}
+      ENABLE_AUTONOMOUS_PUBLISHING: ${{ vars.ENABLE_AUTONOMOUS_PUBLISHING || 'false' }}
       LLM_RECOVERY_HEADROOM: ${{ vars.LLM_RECOVERY_HEADROOM || '1' }}
       DELIVERY_ARTIFACT: delivery-${{ github.run_id }}-${{ github.run_attempt }}
       BUDGET_WORKER_ID: delivery-${{ github.run_id }}-${{ github.run_attempt }}
@@ -164,8 +172,13 @@ jobs:
           PIPELINE_FALLBACK_DAYS: '0'
         run: |
           set -o pipefail
-          export GITHUB_ACTIONS=false GITHUB_STEP_SUMMARY='' GITHUB_OUTPUT='' GITHUB_ENV=''
-          python -m unittest test_readiness test_short_inventory test_daily_cycle test_free_tier test_seo test_audit test_resilience test_render_contracts test_daily_delivery test_release_recovery -q 2>&1 | sed 's/^/[offline] /'
+          export GITHUB_ACTIONS=false GITHUB_STEP_SUMMARY='' GITHUB_OUTPUT='' GITHUB_ENV='' STAGING_CAMPAIGN=false
+          python -m unittest test_readiness test_short_inventory test_daily_cycle test_free_tier test_seo test_audit test_resilience test_render_contracts test_daily_delivery test_release_recovery test_campaign -q 2>&1 | sed 's/^/[offline] /'
+      - name: Install immutable checkpoint client
+        if: env.DRY_RUN == 'true' && steps.schedule.outputs.ready == 'true'
+        run: |
+          npm install --prefix "$RUNNER_TEMP/checkpoints" --ignore-scripts --no-audit --no-fund @actions/artifact@6.3.1
+          NODE_PATH="$RUNNER_TEMP/checkpoints/node_modules" node scripts/checkpoint.mjs --check
 
       - name: Install optional CPU Tamil verification (veto only)
         if: steps.schedule.outputs.ready == 'true' && vars.ENABLE_INDEPENDENT_TAMIL_ASR == 'true'
@@ -305,7 +318,10 @@ jobs:
       - name: Generate and validate narrated releases
         id: prepare
         if: steps.plan.outputs.mode == 'new' && steps.admit.outputs.ready == 'true'
+        uses: actions/github-script@v8
         env:
+          NODE_PATH: ${{ runner.temp }}/checkpoints/node_modules
+          GH_TOKEN: ${{ github.token }}
           RESERVED_FORMATS: ${{ steps.admit.outputs.formats }}
           PERFORMANCE_SNAPSHOT: ${{ secrets.PERFORMANCE_SNAPSHOT }}
           YOUTUBE_DATA_API_KEY: ${{ secrets.YOUTUBE_DATA_API_KEY }}
@@ -315,11 +331,13 @@ jobs:
           PIXABAY_API_KEY: ${{ secrets.PIXABAY_API_KEY }}
           YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
           STATE_ENCRYPTION_KEY: ${{ secrets.STATE_ENCRYPTION_KEY }}
-        run: |
-          if [[ "$DRY_RUN" == true && "$RESERVED_FORMATS" == youtube ]]; then
-            export DOCUMENTARY_TRANCHE=true PRODUCTION_CYCLE_ID="staging-$GITHUB_SHA"
-          fi
-          python daily_delivery.py prepare
+        with:
+          script: |
+            if (process.env.DRY_RUN === 'true' && process.env.RESERVED_FORMATS === 'youtube') {
+              process.env.DOCUMENTARY_TRANCHE = 'true'
+              process.env.PRODUCTION_CYCLE_ID = `staging-${process.env.GITHUB_SHA}`
+            }
+            await exec.exec('python', ['daily_delivery.py', 'prepare'])
       - name: Preserve unfinished documentary inputs and completed speech
         id: work
         if: ${{ !cancelled() && (steps.plan.outputs.slot == 'B' || (env.DRY_RUN == 'true' && steps.admit.outputs.formats == 'youtube')) && (steps.prepare.outcome == 'failure' || steps.prepare.outputs.waiting == 'true') && hashFiles('temp/cycle-work/draft.json') != '' }}
@@ -386,12 +404,14 @@ jobs:
       - name: Record approved inventory before staging or publishing
         if: steps.frozen.outcome == 'success' && env.DRY_RUN != 'true'
         env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
           STATE_ENCRYPTION_KEY: ${{ secrets.STATE_ENCRYPTION_KEY }}
         run: python daily_delivery.py freeze
       - name: Check all outputs in dry-run mode
         if: env.DRY_RUN == 'true' && steps.admit.outputs.ready == 'true' && steps.prepare.outputs.waiting != 'true'
         env:
+          FROZEN_ID: ${{ steps.frozen.outputs.artifact-id }}
           STATE_ENCRYPTION_KEY: ${{ secrets.STATE_ENCRYPTION_KEY }}
           YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
         run: python production_budget.py validated
@@ -530,6 +550,13 @@ jobs:
         run: |
           python production_budget.py release
           python production_budget.py report >> "$GITHUB_STEP_SUMMARY"
+      - name: Verify durable staging proof or fail closed
+        if: ${{ !cancelled() && env.DRY_RUN == 'true' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          STATE_ENCRYPTION_KEY: ${{ secrets.STATE_ENCRYPTION_KEY }}
+          YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
+        run: python campaign.py
       - name: Collect redacted checkpoint context for the alert
         id: diagnose
         if: ${{ !cancelled() && steps.schedule.outputs.ready == 'true' && env.DRY_RUN != 'true' && steps.plan.outputs.mode != 'done' }}

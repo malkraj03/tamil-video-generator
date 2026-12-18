@@ -13,6 +13,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import config
+import campaign
 import free_tier
 from release_diagnostics import record
 import daily_cycle
@@ -125,10 +126,14 @@ def pack(path, role, title, description, keywords=(), production=None, journal=N
         portraits = journal.get("portraits", {}).get(production.get("series_id"), {})
         master = BUNDLE / f"{role}.mp4"
         validate_subtitles(master)
-        report = review_export(master, role, production, spoken, portraits=portraits)
+        review_input = [_fingerprint(master), _fingerprint(spoken), _fingerprint(master.with_suffix(".en.srt")),
+                        production, portraits]
+        report = campaign.stage("av_review", review_input, lambda: review_export(
+            master, role, production, spoken, portraits=portraits), model=budget.CREATIVE)
         (BUNDLE / f"{role}.review.json").write_text(json.dumps(report, ensure_ascii=False), encoding="utf-8")
         history = journal.get("seo_openings", {}).get(role, []) + journal.get("queued_openings", {}).get(role, [])
-        package = make_package(BUNDLE / f"{role}.mp4", role, production, report, spoken, previous=history)
+        package = campaign.stage("seo", [review_input, report, history], lambda: make_package(
+            master, role, production, report, spoken, previous=history), model=budget.STRUCTURED)
         destination = BUNDLE / f"{role}.seo.json"
         destination.write_text(json.dumps(package, ensure_ascii=False, indent=2), encoding="utf-8")
         copy = upload_fields(role, package)
@@ -177,8 +182,24 @@ def _brand_assets(plan, needed):
         if free_tier.enabled():
             os.environ["PRODUCTION_FORMAT"] = dest
         try:
-            plan[role] = render(plan["day"]) if dest == "shorts" else render()
+            def produce():
+                plan[role] = render(plan["day"]) if dest == "shorts" else render()
+                if campaign.active():
+                    approved_hash(plan, role)
+                return plan[role]
+
+            def masters(_):
+                sheet = "story-production.json" if role == "vertical" else "short-production.json"
+                return [BUNDLE/sheet, *(BUNDLE/f"{role}.{suffix}" for suffix in
+                                        ("mp4", "en.srt", "ta.srt", "review.json", "seo.json"))]
+
+            plan[role] = campaign.stage("approved_master", [plan["day"], role, bool(os.getenv("TAMIL_ASR_MODEL_DIR"))],
+                                        produce, masters)
+            if campaign.active():
+                approved_hash(plan, role)
         except Exception as exc:
+            plan.pop(role, None)
+            campaign.fail(dest, exc)
             if isinstance(exc, budget.BudgetHold):
                 record("QUOTA_HOLD")
             if os.getenv("DRY_RUN") == "true":
@@ -257,6 +278,12 @@ def add_long(plan, resolution):
 
 def prepare(day, journal, resolution):
     Manager().guard()
+    if campaign.active():
+        with budget.ledger() as state:
+            day = campaign.current(state)["release_day"]
+    elif os.getenv("STAGING_CAMPAIGN") == "true":
+        campaign.promote(journal, day, journal["cycle"]["destinations"], BUNDLE)
+        return
     if journal.get("pending"):
         raise RuntimeError("Restore the pending bundle before rendering another")
     BUNDLE.mkdir(exist_ok=True)
@@ -421,8 +448,11 @@ def send_reel(path, caption, remember, cover_offset_ms=None):
 
 
 def deliver(plan, journal, artifact, run_id, destinations, *, freeze_only=False):
-    if os.getenv("DRY_RUN") == "true" and os.getenv("GITHUB_ACTIONS") == "true":
+    if os.getenv("DRY_RUN") == "true" and (os.getenv("GITHUB_ACTIONS") == "true" or campaign.active()):
         raise budget.BudgetHold("Dry run cannot enter live delivery")
+    promotion = os.getenv("STAGING_CAMPAIGN") == "true"
+    if promotion:
+        campaign.authorize_delivery(journal, plan, destinations, freeze_only)
     if os.getenv("GITHUB_ACTIONS") == "true" and free_tier.enabled():
         if not set(journal.get("pending", {}).get("destinations", destinations)) <= set(daily_cycle.enabled_formats()):
             raise budget.BudgetHold("PAUSED_BY_FEATURE_FLAG")
@@ -433,6 +463,9 @@ def deliver(plan, journal, artifact, run_id, destinations, *, freeze_only=False)
         return
     pending = journal.setdefault("pending", dict(day=day, artifact=artifact, run_id=run_id,
                                                   destinations=destinations, receipts={}))
+    if promotion:
+        if pending.setdefault("campaign_id", plan["campaign_id"]) != plan["campaign_id"]:
+            raise budget.BudgetHold("Original campaign must be reconciled")
     if journal.get("cycle"):
         if plan.get("cycle_id") != journal["cycle"]["cycle_id"]:
             raise ValueError("Frozen bundle does not identify the current cycle")
@@ -542,6 +575,11 @@ def deliver(plan, journal, artifact, run_id, destinations, *, freeze_only=False)
         journal["last_vertical"] = "story" if vertical.get("series_id") else "facts"
         journal["premiere_sent"] = journal.get("premiere_sent", False) or vertical.get("premiere", False)
     journal.update(completed_day=day, last_receipts=receipts)
+    if promotion:
+        release = journal["campaign_releases"][plan["campaign_id"]]
+        release["receipts"].update(receipts)
+        if set(release["receipts"]) == set(release["formats"]):
+            campaign.move(release, "PUBLISHED")
     daily_cycle.complete(journal, pending)
     for dest in receipts:
         journal.get("approved_inventory", {}).pop(f"{plan.get('cycle_id')}:{dest}", None)

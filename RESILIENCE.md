@@ -1,4 +1,58 @@
-# Provider recovery: first rollout
+# Campaign and provider recovery
+
+The Actions workflow sets `STAGING_CAMPAIGN=true`. Start a verified dry run
+on main with `resume_staging=false`. For an interrupted campaign dispatch on
+the **same revision** with both `dry_run=true` and `resume_staging=true`.
+Do not use a second new admission or edit the ledger. Empty, stale or
+incompatible project observations fail closed. An old pre-campaign run is
+not resumable. A campaign is one release set, not an endless source of new
+posts. A completed set cannot be admitted again for the same SHA.
+
+`CREATED -> PREFLIGHTED -> QUOTA_ADMITTED -> RUNNING` leads to
+`WAITING_FOR_PROVIDER`, `WAITING_FOR_QUOTA`, `PARTIALLY_COMPLETED` or
+`READY_FOR_REVIEW`. Waiting/partial work returns through preflight after its
+deadline. Permanent quality rejections and operator holds are terminal.
+`READY_FOR_REVIEW -> STAGING_COMPLETE` requires verified artifacts for every
+format and a confirmed encrypted marker. Review the files yourself before
+authorizing anything. The production journal separately records
+`PRODUCTION_AUTHORIZED -> PUBLISHING -> PUBLISHED` using the same campaign ID.
+Published denotes platform receipts, not independently verified visibility.
+
+- `campaign.py` binds SHA, staging project/key fingerprint, formats and voice
+  and ASR policy. A single reservation spans worker leases. Within the same
+  Pacific day, used requests are never returned. A fresh observation is needed
+  after reset. The worker also tracks its own daily ceiling and rolling minute
+  window. Remaining balances must be genuine; this is not a live quota API.
+- A single Actions concurrency group, lease checks, file locks and ordinary
+  non-force state pushes serialize workers. Leases last at most four hours,
+  with per-job reservations expiring no later than Pacific midnight. Recovery
+  stops after eight admitted workers or seven days, whichever comes first.
+- Review `STAGING WAITING`, `STAGING PARTIAL` or `STAGING FAILED` in the job
+  summary. These all exit nonzero. The first two can resume if eligible.
+  Inspect the failure stage/model and timestamp; don't repeatedly dispatch.
+  A catastrophic runner loss may leave no summary; wait for lease expiry.
+- Optional `ENABLE_STAGING_RECOVERY=true` enables the lightweight half-hour
+  check in `staging_recovery.yml`. It needs Actions write permission to dispatch
+  the existing workflow. It reads encrypted state and observation metadata,
+  checks for busy workflows and sends only dry-run resume requests. No model
+  health queries. The delivery job rechecks credentials, actual reservations,
+  circuit health, production calendar and flags. The checker also caps recent
+  dispatches per SHA, including manual runs, to avoid preflight loops.
+- Small JSON stage outputs live in encrypted staging state. Binary intermediate
+  files are encrypted in chunks and uploaded with the official Actions client.
+  The encrypted ledger records content hashes and immutable artifact pointers
+  after upload. On restart, transient transfer errors wait; missing or corrupt
+  artifacts are not accepted. Valid downstream results may skip earlier stages.
+  Final review bundles are ordinary Actions artifacts as before. Retention:
+  14 days, not permanent archival storage. Keep paid overages disabled.
+- No new creative or voice fallback is approved. Add a candidate only after
+  independent quality benchmarking, model-specific accounting, and approval
+  for the task. Tests use an injected candidate, not real quality evidence.
+- Staging health is stored in `staging-resilience.json.enc`. Production
+  emergency and provider disable flags still apply. Never clear a ledger
+  to resolve an authentication, storage, or quota issue.
+
+## Existing provider controls
 
 The scheduler owns the release; the media stages own output validation. The
 manager admits **repeatable generation operations**, not publication side

@@ -174,7 +174,7 @@ def ledger():
                 raise
 
 
-def admit(destinations, *, require_all=False, now=None, cycle=False, preview=False):
+def admit(destinations, *, require_all=False, now=None, cycle=False, preview=False, campaign_id=None):
     if not set(destinations) <= set(enabled_formats()):
         raise BudgetHold("Cannot reserve disabled formats")
     now = time.time() if now is None else now
@@ -191,18 +191,34 @@ def admit(destinations, *, require_all=False, now=None, cycle=False, preview=Fal
                 held.add(route)
     with ledger() as state:
         if state.get("day") != day:
-            state.update(day=day, used={}, reset=reset, minute={})
+            state.update(day=day, used={}, reset=reset, debits={})
         # Each namespace belongs to one dedicated project. Never silently reuse another balance.
         if state.setdefault("key_sha256", d["key_sha256"]) != d["key_sha256"]:
             raise BudgetHold("Project key changed; reconcile the quota ledger")
         if d.get("project_id") and state.setdefault("project_id", d["project_id"]) != d["project_id"]:
             raise BudgetHold("Project identity changed; reconcile the quota ledger")
         jobs = state["jobs"]
+        reservation = None
+        if campaign_id:
+            campaign = state["campaigns"][os.environ["GITHUB_SHA"]]
+            if (campaign["id"] != campaign_id or campaign["worker"] != worker()
+                    or campaign["state"] != "PREFLIGHTED" or campaign["lease_until"] <= now):
+                raise BudgetHold("Campaign lease lost")
+            reservation = campaign["reservation_id"]
         for j in jobs.values():
             if j.get("reserved") and j["lease_until"] <= now:
                 j.update(reserved={}, status="WAITING_FOR_QUOTA")
-        free = {m: max(0, d["models"][m]["remaining"] - state["used"].get(m, 0)
-                       - sum(j.get("reserved", {}).get(m, 0) for j in jobs.values())) for m in COSTS["youtube"]}
+        # Only subtract post-observation charges from a fresh remaining balance.
+        # The independent local daily bound still covers all pre-observation debits.
+        observed_at = datetime.fromisoformat(d["verified_at"]).timestamp()
+        free = {}
+        for m in COSTS["youtube"]:
+            limits = d["models"][m]
+            used = state["used"].get(m, 0)
+            charges = state.get("debits", {}).get(m, [])
+            before = sum(t < observed_at for t in charges)
+            available = min(limits["remaining"] - max(0, used-before), limits["rpd"]-used)
+            free[m] = max(0, available - sum(j.get("reserved", {}).get(m, 0) for j in jobs.values()))
         chosen = []
         allocation = {}
         if cycle:
@@ -225,10 +241,28 @@ def admit(destinations, *, require_all=False, now=None, cycle=False, preview=Fal
             if essential & held:
                 continue
             envelope = COSTS[dest].copy()
+            restored = set()
+            if reservation:
+                # Move the unspent envelope, not a new full allowance per workflow run.
+                prior_jobs = [j for j in jobs.values() if j.get("reservation_id") == reservation
+                              and j["format"] == dest and j["planned_day"] == day]
+                for model in envelope:
+                    envelope[model] = max(0, envelope[model] - sum(j["used"].get(model, 0) for j in prior_jobs))
+                restored = {e["stage"] for e in campaign["stages"].values()
+                            if e["format"] == dest and e["status"] == "COMPLETE"}
+                if "approved_master" in restored:
+                    envelope = dict.fromkeys(envelope, 0)
+                elif "render" in restored:
+                    envelope[VOICE] = 0
+                    envelope[CREATIVE] = min(envelope[CREATIVE], 2 if "av_review" in restored else 4)
+                    envelope[STRUCTURED] = min(envelope[STRUCTURED], 3)
+                if "approved_master" not in restored and (not envelope[CREATIVE] or not envelope[STRUCTURED]):
+                    continue
             if cycle and dest == "youtube":
                 # A tranche is permission to produce chapters, never to publish a partial film.
                 envelope[VOICE] = min(envelope[VOICE], free[VOICE])
-            if envelope[VOICE] and all(free[m] >= n for m, n in envelope.items()):
+            if (envelope[VOICE] or restored.intersection({"render", "approved_master"})) and all(
+                    free[m] >= n for m, n in envelope.items()):
                 chosen.append(dest)
                 allocation[dest] = envelope
                 for m, n in envelope.items():
@@ -244,6 +278,7 @@ def admit(destinations, *, require_all=False, now=None, cycle=False, preview=Fal
             if ident in jobs:
                 raise BudgetHold("Duplicate worker admission")
             jobs[ident] = dict(format=dest, planned_day=day, started=now, required=COSTS[dest],
+                               reservation_id=reservation,
                                status="RESERVED" if dest in chosen else "WAITING_FOR_QUOTA",
                                allocated=allocation[dest] if dest in chosen else {},
                                reserved=allocation[dest].copy() if dest in chosen else {}, used={},
@@ -277,6 +312,11 @@ def charge(model, tokens=None):
             raise BudgetHold("Input exceeds verified minute capacity")
         with ledger() as state:
             job = state["jobs"].get(ident, {})
+            if job.get("reservation_id"):
+                campaign = state["campaigns"][os.environ["GITHUB_SHA"]]
+                if (campaign["worker"] != worker() or campaign["state"] != "RUNNING"
+                        or campaign["lease_until"] <= now or campaign["reservation_id"] != job["reservation_id"]):
+                    raise BudgetHold("Campaign no longer owns reservation")
             if (state.get("key_sha256") != d["key_sha256"] or job.get("lease_until", 0) <= now
                     or job.get("reserved", {}).get(model, 0) <= 0):
                 raise BudgetHold("WAITING_FOR_QUOTA: reservation absent, exhausted or expired")
@@ -285,6 +325,7 @@ def charge(model, tokens=None):
                 job["reserved"][model] -= 1
                 job["used"][model] = job["used"].get(model, 0)+1
                 state["used"][model] = state["used"].get(model, 0)+1
+                state.setdefault("debits", {}).setdefault(model, []).append(now)
                 state["minute"][model] = recent + [[now, estimate]]
                 return
             wait = recent[0][0]+60.1-now
@@ -317,6 +358,17 @@ def action_plan(mode, needed):
     enabled = enabled_formats()
     if not enabled:
         raise BudgetHold("All formats disabled")
+    if dry and os.getenv("STAGING_CAMPAIGN") == "true":
+        from campaign import admit as claim_campaign
+        if not generation_enabled():
+            raise BudgetHold("Generation or a mandatory quality stage is paused")
+        return claim_campaign(enabled, os.getenv("RESUME_STAGING") == "true")
+    if not dry and os.getenv("STAGING_CAMPAIGN") == "true":
+        from campaign import authorized
+        authorized()
+        if not set(needed) <= set(enabled):
+            raise BudgetHold("Disabled production format")
+        return needed  # Only exact approved artifacts, no production generation.
     sha = os.getenv("GITHUB_SHA")
     day = day_bounds(time.time())[0]
     with ledger() as state:
@@ -364,6 +416,8 @@ def documentary_ready():
         return False
     try:
         action_plan("resume", [])
+        if os.getenv("STAGING_CAMPAIGN") == "true" and os.getenv("DRY_RUN") == "false":
+            return True  # Promotion consumes no Gemini calls.
         return bool(admit(["youtube"], cycle=True, preview=True))
     except WaitingForProvider:
         return False
@@ -372,6 +426,10 @@ def documentary_ready():
 def staging_checkpoint(action):
     if os.environ.get("DRY_RUN") != "true":
         raise RuntimeError("Staging only")
+    if action == "validated" and os.getenv("STAGING_CAMPAIGN") == "true":
+        from campaign import freeze
+        freeze()
+        return
     from daily_delivery import BUNDLE, approved_hash, read
     sha = os.environ["GITHUB_SHA"]
     with ledger() as state:
@@ -443,6 +501,8 @@ def cli():
         if not plan.get("render_review_version") or not plan.get("seo_version") or plan.get("brand_version") != 2:
             raise BudgetHold("Legacy pending release requires reconciliation; retaining original receipts")
         needed = [dest for dest in pending["destinations"] if _role(plan, dest) not in plan]
+        if os.getenv("STAGING_CAMPAIGN") == "true" and needed:
+            raise BudgetHold("Incomplete frozen release; reconcile instead of regenerating approved media")
     try:
         selected = action_plan(mode, needed)
         ready = mode != "done" and (bool(selected) or not needed)
@@ -480,4 +540,5 @@ def cli():
 
 
 if __name__ == "__main__":
+    sys.modules["production_budget"] = sys.modules[__name__]
     cli()

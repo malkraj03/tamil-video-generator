@@ -261,8 +261,17 @@ def cli():
                 # Authorization is read-only; a missing proof must not start the 48-hour clock.
                 from production_budget import action_plan
                 action_plan("resume", [])
+            if os.getenv("STAGING_CAMPAIGN") == "true" and (
+                    journal.get("preparing") or any(journal.get("queues", {}).values())
+                    or journal.get("paused_jobs") or journal.get("paused_inventory")
+                    or (journal.get("cycle", {}).get("inventory_mode")
+                        and journal["cycle"]["publishing_status"] != "COMPLETE")):
+                raise ValueError("Reconcile outstanding inventory before exact-media promotion")
             mode = claim(journal, day, os.environ["GITHUB_RUN_ID"], now=now)
-            if (mode == "new" and not journal.get("preparing")
+            if os.getenv("STAGING_CAMPAIGN") == "true" and mode != "done":
+                from campaign import check_remaining
+                check_remaining(journal, journal["cycle"]["destinations"])
+            if (os.getenv("STAGING_CAMPAIGN") != "true" and mode == "new" and not journal.get("preparing")
                     and journal.get("cycle", {}).get("current_slot") == "A"):
                 mode = "inventory"
                 journal["cycle"]["inventory_mode"] = True

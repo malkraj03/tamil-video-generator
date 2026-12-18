@@ -250,6 +250,9 @@ def select(journal):
 
 
 def publish_one(journal, dest, folder):
+    if os.getenv("STAGING_CAMPAIGN") == "true" or (
+            os.getenv("DRY_RUN") == "true" and os.getenv("GITHUB_ACTIONS") == "true"):
+        raise budget.BudgetHold("Only campaign-authorized exact media may be published")
     queue = journal["queues"][dest]
     entry = queue[0]
     role = ROLES[dest]

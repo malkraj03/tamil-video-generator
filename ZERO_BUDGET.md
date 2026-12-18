@@ -112,8 +112,9 @@ Keep `ENABLE_VALIDATED_PRODUCTION` unset. Use a dedicated **unbilled staging
 project**, not a second key on the production project. Block billable Actions
 overages and storage; use standard included runners. Set `STAGING_GEMINI_API_KEY`
 as an Actions secret. Never paste the key into a workflow variable or a log.
-The staging worker uses the existing state encryption secret to persist **only**
-its quota ledger and success marker; it never checkpoints its episode cursor.
+The staging worker persists a separate encrypted campaign/usage ledger,
+provider health and validation proof. It never advances the public episode
+cursor. See `RESILIENCE.md` for recovery semantics and bounds.
 
 Set `STAGING_GEMINI_PROJECT_ID` and `PRODUCTION_GEMINI_PROJECT_ID` to the
 respective verified project IDs. Set `STAGING_QUOTA_OBSERVATION` (and later `PRODUCTION_QUOTA_OBSERVATION`)
@@ -180,14 +181,10 @@ upload. An unavailable required artifact stops recovery. A hard runner loss
 before artifact upload can lose work since the last checkpoint. Completed
 final exports and platform receipts remain separate from work artifacts.
 
-The job fills empty queues independently and checkpoints each release before
-starting the other. It verifies the oldest approved item per pending destination.
-If one platform fails, the next eligible invocation resumes the same cycle,
-without regenerating or reposting its confirmed counterpart. Quota holds
-also respect the interval. Only later phases can replenish towards **5-7
-Reels and 5 Shorts** after publication. Lowest relative inventory goes first, with the least
-recently published destination winning ties. Inventory is not a guarantee:
-Actions time, storage, provider quota or a quality veto can limit it.
+The campaign workflow promotes exact staged artifacts instead of generating
+new inventory at publication time. Reconcile legacy pending queues, paused
+jobs and uncertain uploads before enabling promotion. The legacy inventory
+builder and refill targets are not authorization to publish different files.
 Disable billable Actions overages before bootstrapping. Do not let the queue
 sit beyond the artifact retention window.
 
@@ -223,14 +220,17 @@ requests are never refunded. A crash leaves the balance conservative until
 lease expiry. The Actions concurrency group and non-force encrypted Git push
 protect this repository's worker; this is not a cross-repository quota broker.
 
-Dispatch on main with dry run checked, **only after verification**. One
-admitted attempt per SHA per Pacific day; after `STAGING INCOMPLETE`, refresh
-the staging observation after reset and start a NEW dry run on the same SHA.
-Stop after `STAGING COMPLETE`. Check each run's artifacts, listen to
-Tamil/English, inspect subtitle sync and the job summary.
-Only then set `ENABLE_VALIDATED_PRODUCTION=true`; Git also must contain an
-encrypted staging success marker for the current SHA. A green push check
-or an admission delay is not that marker.
+Dispatch on main with dry run checked, **only after verification**. Start
+once, then use `resume_staging=true` with dry run still checked on the same
+SHA. Stop after `STAGING COMPLETE`. Check every artifact, factual support,
+Tamil/English narration, subtitle sync, mix, continuity and the job summary.
+Only after human acceptance, set `AUTHORIZED_STAGING_PROOF` to the exact
+`proof` digest in the summary. Production also requires explicit
+`ENABLE_VALIDATED_PRODUCTION=true`, `ENABLE_AUTONOMOUS_PUBLISHING=true`,
+a fresh independent production observation and credentials, unchanged
+formats, a due slot and matching encrypted proof. These flags can enable
+scheduled publication; leaving them disabled is the safe default.
+Neither a green push check nor the recovery check grants approval.
 
 ## Automatic recovery
 

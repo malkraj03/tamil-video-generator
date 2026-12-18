@@ -1,5 +1,56 @@
 # Scheduled release audit - hold for real playback
 
+## 2026-12-18 - campaign recovery after run 218
+
+Base: clean checkout, `origin/main` and remote main all matched
+`30004e4cc87f66f52201935e7a4f18cf667b4370`. Identify this change with
+`git log -1 --format=%H -- test_campaign.py`. This supersedes the historical
+workflow descriptions below. No staging or publishing approval is implied.
+
+**Observed:** [218](https://github.com/malkraj03/tamil-video-generator/actions/runs/50280305743)
+was a manual dry run. The public annotation reported Instagram `text` route
+exhaustion with HTTP 503. Only the transport probe was listed. The public
+record does not identify the exact prompt, retry count, actual debit or
+whether the Short was admitted. No exact provider outage duration is known.
+
+**Failure chain at the base SHA:**
+
+1. `free_tier.routes` selected a single model per task. `RouteWindow` orders
+   eligible models; it cannot make an unapproved model eligible. `Manager.run`
+   already backed off 503s and used exclusive half-open probes. Staging set
+   `QUOTA_STATE_GIT`, not `AUTOMATION_STATE_GIT`: `daily_state.save` did not
+   push its provider health updates. No recovery trigger read a next retry.
+2. The budget journal charged before network I/O, but admission was indexed by
+   SHA/day and worker. It could not transfer the original unspent reservation.
+   The cache carried some WAVs, cues and used topics, not a verified chain of
+   scripts, research, licensed footage, reviewed media and SEO outputs.
+3. `daily_delivery.prepare` emitted `waiting=true` then returned normally.
+   Freeze and validation skipped on waiting; no final assertion checked
+   the durable proof. A green job was therefore possible with zero releases.
+4. The production marker checked SHA and format presence, not that live media
+   matched human-reviewed files. Live inventory could generate new outputs.
+   The new Actions path promotes only exact approved files. Existing queue
+   and ambiguous receipt conflicts stop promotion rather than drain silently.
+
+**Evidence:** 190 offline tests passed (173 prior, 17 campaign). Simulated
+workers used separate directories, encrypted state snapshots, a fake artifact
+transport and a fake clock. Tests covered 408/500/502/503/504, 429, retry
+delays, lost workers, expired leases, stale observations, one-time debits,
+quality holds, missing and tampered media, proof checks and promotion. In
+the 503 scenario the second worker reclaimed six of seven creative requests
+for Instagram, kept the Short pointer, and verified both fixture bundles.
+This is NOT a live Actions run or real playback. The campaign test mocks
+FFmpeg and model responses; existing release tests separately exercise FFmpeg.
+Both workflows passed actionlint; the MIT `@actions/artifact` 6.3.1 ES module
+passed a local load check, not an Actions upload. No live alternative model
+benchmark; no new route enabled. No Gemini quota spent by these tests.
+
+**Open:** validate runner artifact upload/download, scheduled dispatch permission,
+real editorial and speech review, actual playback, human authorization and
+separate production project on the new SHA. Stage persistence starts with
+this revision; old ephemeral work cannot be reconstructed. A crash between a
+provider response and a confirmed checkpoint may require a charged replay.
+
 ## 2026-12-18 - incident 216, no release approval
 
 Clean local and remote `main` matched `c071c71e2643829557830c7f30b2a1eae7ec6817`

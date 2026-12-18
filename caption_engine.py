@@ -15,6 +15,7 @@ import numpy as np
 from pydub import AudioSegment
 from pydub.silence import detect_silence
 
+import campaign
 from gemini_engine import GeminiEngine, _clean_json, _generate_with_retry
 from release_diagnostics import record
 from production_budget import BudgetHold
@@ -146,7 +147,8 @@ def transcribe_voice(audios, engine=None, cache_dir=None, repair=None):
                     _verify_independent(sa, exc.heard)
                 if sa.speech_cache_path:
                     sa.speech_cache_path.unlink(missing_ok=True)
-                if attempt or not repair:
+                campaign.rejected_take(sa.take_inputs, reject=True)
+                if attempt or not repair or sa.pickup:
                     raise
                 repair(sa)
             except BudgetHold:

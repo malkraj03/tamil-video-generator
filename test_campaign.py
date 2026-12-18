@@ -1,0 +1,404 @@
+"""Offline crash boundaries; no GitHub writes, model traffic or public uploads."""
+import hashlib
+import json
+import os
+import shutil
+import tempfile
+import unittest
+from datetime import datetime, timezone
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
+
+import campaign
+import daily_delivery as delivery
+import free_tier
+import model_routing
+import production_budget as budget
+from daily_state import _cipher
+from recovery_check import due
+from render_review import DIMENSIONS
+from resilience import Manager, RejectedOutput, RoutesExhausted
+from seo_package import upload_fields
+from test_resilience import http
+
+
+class CampaignTests(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch.dict(os.environ, STAGING_CAMPAIGN="true", RESUME_STAGING="false",
+            GITHUB_ACTIONS="false", DRY_RUN="true", COST_MODE="ZERO_BUDGET", FREE_TIER_ONLY="true",
+            ENABLE_INSTAGRAM_REELS="true", ENABLE_YOUTUBE_SHORTS="true", ENABLE_YOUTUBE_LONG_VIDEO="false",
+            GEMINI_API_KEY="fixture", GEMINI_PROJECT_ID="test", GITHUB_SHA="revision",
+            STATE_ENCRYPTION_KEY="fixture", QUOTA_STATE_GIT="fixture", AUTOMATION_STATE_GIT="",
+            PRODUCTION_FORMAT="instagram", GITHUB_STEP_SUMMARY=str(self.root/"summary"),
+            LLM_RECOVERY_HEADROOM="1", TTS_RECOVERY_HEADROOM="1", STAGING_HELD_FORMATS=""))
+        self.now = datetime(2026, 12, 18, 11, tzinfo=timezone.utc).timestamp()
+        self.enterContext(patch("time.time", side_effect=lambda: self.now))
+        self.enterContext(patch.object(model_routing, "STATE_DIR", self.root))
+        self.enterContext(patch.object(delivery, "BUNDLE", self.root/"bundle"))
+        self.saved = {}
+        def save(path, repo=None):
+            self.saved[path.name] = _cipher().encrypt(path.read_bytes())
+        self.persist = self.enterContext(patch.object(budget, "checkpoint", side_effect=save))
+        self.enterContext(patch("daily_state.checkpoint", side_effect=save))
+        self.enterContext(patch("campaign.checkpoint", side_effect=save))
+        self.enterContext(patch("campaign.download", side_effect=self.download))
+        self.enterContext(patch("campaign.subprocess.run", side_effect=self.copy_upload))
+        self.observe()
+        self.worker(1)
+
+    def copy_upload(self, args, **kwargs):
+        self.assertEqual(args[:2], ["node", "scripts/checkpoint.mjs"])
+        shutil.copytree(args[2], self.root/args[3])
+        return SimpleNamespace(stdout="42")
+
+    def download(self, ref, folder):
+        source = self.root/ref["artifact"]
+        if not source.exists():
+            return False
+        shutil.copytree(source, folder, dirs_exist_ok=True)
+        return True
+
+    def observe(self, remaining=50):
+        self.observation = dict(environment="staging", project_id="test", source="Google AI Studio",
+            billing="unbilled", dedicated_project=True, no_paid_overages=True,
+            verified_at=datetime.fromtimestamp(self.now, timezone.utc).isoformat(),
+            key_sha256=hashlib.sha256(b"fixture").hexdigest(), models={
+                m:dict(free=True, rpm=30, rpd=50, remaining=remaining, tpm=250000, max_input_tokens=10000)
+                for m in budget.COSTS["shorts"]})
+        os.environ["ZERO_BUDGET_SNAPSHOT"] = json.dumps(self.observation)
+
+    def worker(self, number):
+        worker = self.root/str(number)
+        worker.mkdir()
+        model_routing.STATE_DIR = worker
+        delivery.BUNDLE = worker/"bundle"
+        delivery.BUNDLE.mkdir()
+        for name, blob in self.saved.items():
+            (worker/name).write_bytes(_cipher().decrypt(blob))
+        os.environ.update(GITHUB_RUN_ID=str(number), BUDGET_WORKER_ID=f"worker-{number}",
+                          DELIVERY_ARTIFACT=f"release-{number}", FROZEN_ID=str(100+number),
+                          RESUME_STAGING=str(number > 1).lower())
+
+    def state(self):
+        return json.loads(budget._path().read_text())
+
+    def current(self):
+        return campaign.current(self.state(), owner=False)
+
+    def admit(self):
+        return budget.action_plan("new", ["shorts", "instagram"])
+
+    def bundle(self, dest):
+        role = campaign.ROLES[dest]
+        folder = delivery.BUNDLE
+        (folder/f"{role}.mp4").write_bytes(f"media-{dest}".encode())
+        sha = campaign.file_hash(folder/f"{role}.mp4")
+        for lang in ("ta", "en"):
+            (folder/f"{role}.{lang}.srt").write_text("fixture")
+        report = dict(role=role, status="APPROVED", sha256=sha, defects=[],
+                      scores={k:dict(score=10, observation="fixture") for k in DIMENSIONS})
+        (folder/f"{role}.review.json").write_text(json.dumps(report))
+        package = dict(series={"episode_title":"fixture"}, caption="test", recommended_title="title",
+                       video_sha256=sha, description="test", video_tags=["test"], category_id="27")
+        seo = folder/f"{role}.seo.json"
+        seo.write_text(json.dumps(package))
+        (folder/"story-production.json").write_text("{}")
+        plan = dict(destinations=self.current()["selected"], errors=[], brand_version=2,
+                    render_review_version=1, seo_version=1)
+        plan[role] = dict(**upload_fields(role, package), sha256=sha, seo_sha256=campaign.file_hash(seo),
+                          sidecars=delivery.release_sidecars(role))
+        (folder/"plan.json").write_text(json.dumps(plan))
+        budget.finish(dest, "APPROVED")
+        shutil.copytree(folder, self.root/os.environ["DELIVERY_ARTIFACT"])
+        campaign.freeze()
+
+    def finalize(self):
+        with patch.object(delivery, "validate"), patch.object(delivery, "validate_subtitles"):
+            return campaign.finalize()
+
+    def test_503_short_survives_restart_final_proof_and_production_gate(self):
+        self.assertEqual(set(self.admit()), {"instagram", "shorts"})
+        reservation = self.current()["reservation_id"]
+        campaign.stage("story_bible", {}, lambda: {"name":"original"})
+        def outage(_):
+            budget.charge(budget.CREATIVE, 100)
+            raise http(503, {"Retry-After":"901"})
+        with self.assertRaises(RoutesExhausted):
+            campaign.stage("script", {}, lambda: Manager(clock=lambda: self.now).run(
+                "text", [budget.CREATIVE], budget.CREATIVE, outage), model=budget.CREATIVE)
+        budget.finish("instagram", "WAITING_FOR_PROVIDER")
+        self.bundle("shorts")
+        first = self.finalize()
+        self.assertEqual(campaign.summary(first)[0], "STAGING PARTIAL")
+        self.assertFalse(due(self.state(), self.observation, "revision", "test", self.now))
+        self.assertNotIn("staging-validation.json", self.saved)
+        self.now += 902
+        self.assertTrue(due(self.state(), self.observation, "revision", "test", self.now))
+        self.worker(2)
+        self.assertEqual(self.admit(), ["instagram"])
+        self.assertEqual(self.current()["reservation_id"], reservation)
+        self.assertEqual(self.state()["jobs"]["worker-2:instagram"]["allocated"][budget.CREATIVE], 6)
+        self.assertEqual(campaign.stage("story_bible", {}, self.fail), {"name":"original"})
+        self.assertEqual(campaign.stage("script", {}, lambda: Manager(clock=lambda: self.now).run(
+            "text", [budget.CREATIVE], budget.CREATIVE, lambda _: "recovered")), "recovered")
+        self.bundle("instagram")
+        complete = self.finalize()
+        self.assertEqual(campaign.summary(complete)[0], "STAGING COMPLETE")
+        self.assertEqual(complete["approved"]["shorts"], first["approved"]["shorts"])
+        self.assertEqual(set(json.loads(_cipher().decrypt(self.saved["staging-validation.json"]))["hashes"]),
+                         {"short", "vertical"})
+        with patch.dict(os.environ, DRY_RUN="false", ENABLE_VALIDATED_PRODUCTION="true",
+                        ENABLE_AUTONOMOUS_PUBLISHING="true", AUTHORIZED_STAGING_PROOF="unapproved"):
+            with self.assertRaises(budget.BudgetHold):
+                campaign.authorized()
+            production = dict(self.observation, project_id="production", environment="production",
+                              key_sha256=hashlib.sha256(b"separate").hexdigest())
+            os.environ.update(GEMINI_PROJECT_ID="production", GEMINI_API_KEY="separate",
+                              ZERO_BUDGET_SNAPSHOT=json.dumps(production))
+            with self.assertRaises(budget.BudgetHold):
+                campaign.authorized()
+            os.environ["AUTHORIZED_STAGING_PROOF"] = complete["proof"]
+            journal = {"cycle":{"cycle_id":"paired", "destinations":["shorts","instagram"]}}
+            target = self.root/"production"
+            with patch.object(delivery, "validate"), patch.object(delivery, "validate_subtitles"):
+                campaign.promote(journal, "2026-12-18", ["shorts", "instagram"], target)
+            self.assertEqual((target/"short.mp4").read_bytes(), b"media-shorts")
+            self.assertEqual((target/"vertical.mp4").read_bytes(), b"media-instagram")
+            journal["pending"] = {"receipts":{"shorts":{"status":"uploading"}}}
+            with patch.object(delivery, "BUNDLE", target), patch.object(delivery, "YouTubeUploader") as uploader, \
+                    self.assertRaises(budget.BudgetHold):
+                delivery.deliver(delivery.read(target/"plan.json"), journal, "test", "3", ["shorts","instagram"])
+            uploader.assert_not_called()
+            journal.pop("pending")
+            journal["campaign_releases"][complete["id"]]["receipts"]["shorts"] = {"id":"confirmed"}
+            with self.assertRaises(budget.BudgetHold):
+                campaign.check_remaining(journal, ["shorts", "instagram"])
+            marker = model_routing.STATE_DIR/"staging-validation.json"
+            marker.write_text(json.dumps(dict(delivery.read(marker), hashes={"short":"tampered"})))
+            with self.assertRaises(budget.BudgetHold):
+                campaign.authorized()
+
+    def test_unconfirmed_upload_never_marks_stage_complete(self):
+        self.admit()
+        audio = self.root/"clip"
+        audio.write_bytes(b"audio")
+        with patch.object(campaign, "upload", side_effect=campaign.TransferHold()), \
+                self.assertRaises(campaign.TransferHold):
+            campaign.stage("narration", "test", lambda: "raw", lambda _: [audio])
+        entry = next(iter(self.current()["stages"].values()))
+        self.assertEqual(entry["status"], "WAITING_FOR_PROVIDER")
+        self.assertNotIn("artifact", entry)
+
+    def test_recovery_after_freeze_verifies_without_new_admission(self):
+        self.admit()
+        self.bundle("shorts")
+        self.now += campaign.LEASE + 1
+        self.worker(2)
+        self.assertEqual(self.admit(), ["instagram"])
+        self.bundle("instagram")
+        self.now += campaign.LEASE + 1
+        self.worker(3)
+        self.assertEqual(self.admit(), [])
+        self.assertEqual(self.finalize()["state"], "STAGING_COMPLETE")
+
+    def test_tampered_media_never_unlocks_production(self):
+        self.admit()
+        self.bundle("instagram")
+        (self.root/"release-1"/"vertical.mp4").write_bytes(b"tampered")
+        self.assertNotIn("instagram", self.finalize()["approved"])
+        self.assertNotIn("staging-validation.json", self.saved)
+
+    def test_bad_take_not_reused_after_runner_restart(self):
+        self.admit()
+        inputs = ("text", "story", "voice", "story")
+        campaign.stage("narration", inputs, lambda: "bad")
+        campaign.rejected_take(inputs, reject=True)
+        self.now += campaign.LEASE + 1
+        self.worker(2)
+        self.admit()
+        self.assertTrue(campaign.rejected_take(inputs))
+
+    def test_full_outage_exhausts_policy_not_quota(self):
+        self.admit()
+        op = Mock(side_effect=http(503))
+        manager = Manager(clock=lambda: self.now, sleep=Mock())
+        with self.assertRaises(RoutesExhausted):
+            campaign.stage("script", {}, lambda: manager.run("text", [budget.CREATIVE], budget.CREATIVE, op))
+        self.assertEqual(op.call_count, 3)
+        self.assertEqual(manager.sleep.call_count, 2)
+        c = self.finalize()
+        self.assertGreater(c["next_retry_at"], self.now)
+        self.assertEqual(c["state"], "WAITING_FOR_PROVIDER")
+
+    def test_expired_worker_and_concurrent_recovery(self):
+        self.admit()
+        original = self.current()["id"]
+        with self.assertRaises(budget.BudgetHold):
+            self.admit()
+        self.worker(2)
+        with self.assertRaises(budget.BudgetHold):
+            self.admit()
+        self.now += campaign.LEASE+1
+        self.admit()
+        self.assertEqual(self.current()["id"], original)
+        with patch.dict(os.environ, BUDGET_WORKER_ID="worker-1"), self.assertRaises(budget.BudgetHold):
+            budget.charge(budget.CREATIVE, 10)
+
+    def test_missing_and_bad_hash_rebuild_only_damaged_stage(self):
+        self.admit()
+        result = model_routing.STATE_DIR/"voice.wav"
+        def make():
+            result.write_bytes(b"verified fixture")
+            return "take"
+        producer = Mock(side_effect=make)
+        def run():
+            campaign.stage("research", {}, lambda: ["evidence"])
+            campaign.stage("narration", "approved", producer, lambda _: [result])
+        run()
+        self.now += campaign.LEASE+1
+        self.worker(2)
+        self.admit()
+        result = model_routing.STATE_DIR/"restored.wav"
+        run()
+        self.assertEqual(result.read_bytes(), b"verified fixture")
+        producer.assert_called_once()
+        for corrupt in (False, True):
+            ref = next(e["artifact"] for e in self.current()["stages"].values() if e["stage"] == "narration")
+            blob = self.root/ref["artifact"]
+            if corrupt:
+                (blob/"0").write_bytes(_cipher().encrypt(b"different"))
+            else:
+                blob.rename(blob.with_suffix(".missing"))
+            run()
+        self.assertEqual(producer.call_count, 3)
+        self.assertEqual(campaign.stage("research", {}, self.fail), ["evidence"])
+        with patch("campaign.download", side_effect=campaign.TransferHold()), self.assertRaises(campaign.TransferHold):
+            run()
+        self.assertEqual(producer.call_count, 3)
+
+    def test_abrupt_stop_after_each_stage(self):
+        self.admit()
+        for number, stage in enumerate(("research", "script", "editorial", "narration", "render"), 2):
+            campaign.stage(stage, "input", lambda: {"stage":stage})
+            self.now += campaign.LEASE+1
+            self.worker(number)
+            self.admit()
+            self.assertEqual(campaign.stage(stage, "input", self.fail), {"stage":stage})
+
+    def test_insufficient_capacity_never_charges_and_old_observation_rejected(self):
+        self.observe(1)
+        self.assertEqual(self.admit(), [])
+        self.assertEqual(self.current()["state"], "WAITING_FOR_QUOTA")
+        with self.assertRaises(budget.BudgetHold):
+            budget.charge(budget.CREATIVE, 10)
+        self.assertEqual(self.state()["used"], {})
+        self.now += 86400
+        self.worker(2)
+        with self.assertRaises(budget.BudgetHold):
+            self.admit()
+        self.observe()
+        self.assertTrue(self.admit())
+
+    def test_key_or_project_change_rejected(self):
+        self.admit()
+        self.now += campaign.LEASE+1
+        self.worker(2)
+        for field in ("project_id", "key_sha256"):
+            with patch.dict(os.environ, ZERO_BUDGET_SNAPSHOT=json.dumps(dict(self.observation, **{field:"other"}))), \
+                    self.assertRaises(budget.BudgetHold):
+                self.admit()
+
+    def test_timeout_debit_and_checkpoint_failure(self):
+        self.admit()
+        def timeout(_):
+            budget.charge(budget.CREATIVE, 10)
+            raise TimeoutError()
+        with self.assertRaises(RoutesExhausted):
+            Manager().run("text", [budget.CREATIVE], budget.CREATIVE, timeout, attempts=1)
+        self.assertEqual(self.state()["used"][budget.CREATIVE], 1)
+        def response():
+            self.persist.side_effect = OSError("state unavailable")
+            return {"answer":42}
+        with self.assertRaises(OSError):
+            campaign.stage("script", {}, response)
+        with self.assertRaises(budget.BudgetHold):
+            budget.charge(budget.CREATIVE, 10)
+        self.worker(2)
+        self.assertEqual(next(iter(self.current()["stages"].values()))["status"], "RUNNING")
+
+    def test_no_outputs_fail_closed_and_stop_after_deadline(self):
+        self.admit()
+        campaign.fail("instagram", RoutesExhausted("text", ("transient", 503, 0)))
+        with self.assertRaises(SystemExit):
+            campaign.report()
+        self.assertIn("STAGING WAITING", (self.root/"summary").read_text())
+        self.now += campaign.WINDOW+1
+        self.worker(2)
+        with self.assertRaises(budget.BudgetHold):
+            self.admit()
+        self.assertFalse(due(self.state(), self.observation, "revision", "test", self.now))
+
+    def test_rejected_output_no_provider_retry_or_auto_resume(self):
+        self.admit()
+        rejected = Mock(side_effect=RejectedOutput("quality"))
+        with self.assertRaises(RejectedOutput):
+            campaign.stage("editorial", {}, lambda: Manager().run(
+                "text", [budget.CREATIVE], budget.CREATIVE, rejected))
+        rejected.assert_called_once()
+        self.assertEqual(campaign.summary(self.finalize())[0], "STAGING FAILED")
+        self.now += 600
+        self.worker(2)
+        with self.assertRaises(budget.BudgetHold):
+            self.admit()
+
+    def test_transient_codes_recover_with_jitter_and_retry_after(self):
+        self.admit()
+        for code, failures, delay in [(408,1,0), (500,1,0), (502,1,0), (503,1,0),
+                                      (503,2,0), (504,1,0), (503,1,30), (503,1,600)]:
+            with self.subTest(code=code, failures=failures, delay=delay):
+                start = self.now
+                def sleep(seconds):
+                    self.now += seconds
+                op = Mock(side_effect=[http(code, {"Retry-After":str(delay)})]*failures + ["ok"])
+                mgr = Manager(clock=lambda: self.now, sleep=sleep)
+                self.assertEqual(mgr.run(str(start), [budget.CREATIVE], budget.CREATIVE, op), "ok")
+                self.assertGreaterEqual(self.now-start, delay)
+                self.assertEqual(op.call_count, failures+1)
+
+    def test_route_allowlist_and_429_do_not_downgrade_creative_work(self):
+        self.admit()
+        self.assertEqual(free_tier.routes("text", "paid", [budget.STRUCTURED]), [budget.CREATIVE])
+        self.assertEqual(free_tier.routes("spoken_captions", "paid", []), [budget.STRUCTURED])
+        op = Mock(side_effect=http(429))
+        with self.assertRaises(budget.BudgetHold):
+            Manager().run("text", [budget.CREATIVE], budget.CREATIVE, op)
+        op.assert_called_once()
+
+    def test_simulated_benchmark_cannot_override_reservation_or_validator(self):
+        self.admit()
+        task = "fixture_only"
+        routes = (budget.CREATIVE, budget.STRUCTURED)
+        with patch.dict(free_tier.APPROVED_ROUTES, {task:routes}):
+            self.assertEqual(free_tier.routes(task, routes[0], routes[1:]), [routes[0]])
+            with patch.dict(free_tier.BENCHMARKS, {(task, routes[1]):"offline-fixture"}):
+                eligible = free_tier.routes(task, routes[0], routes[1:])
+                self.assertEqual(eligible, list(routes))
+                calls = []
+                def provider(model):
+                    budget.charge(model, 10)
+                    calls.append(model)
+                    if model == routes[0]:
+                        raise http(503)
+                    return "candidate"
+                mgr = Manager()
+                self.assertEqual(mgr.run(task, eligible, routes[0], provider, attempts=1), "candidate")
+                self.assertEqual(calls, list(routes))
+                with budget.ledger() as state:
+                    state["jobs"]["worker-1:instagram"]["reserved"][routes[1]] = 0
+                self.assertEqual(free_tier.routes(task, routes[0], routes[1:]), [routes[0]])
+                invalid = Mock(side_effect=RejectedOutput("veto"))
+                with self.assertRaises(RejectedOutput):
+                    mgr.run(task, eligible, routes[0], invalid)
+                invalid.assert_called_once()

@@ -24,6 +24,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Dict, List
 
+import campaign
 import edge_tts
 from pydub import AudioSegment
 from pydub.effects import compress_dynamic_range, high_pass_filter, low_pass_filter
@@ -146,6 +147,8 @@ class SentenceAudio:
     spoken_cues: tuple = ()
     reply: bool = False
     speech_cache_path: Path | None = None
+    take_inputs: tuple = ()
+    pickup: bool = False
 
     @property
     def clip_duration_s(self) -> float:
@@ -320,7 +323,18 @@ class TTSEngine:
             section = "Story" if self._narrator.purpose == "story" else group[0][1]
             path = self.output_dir / f"{run_id}_s{group[0][0]:02d}_chapter.wav"
             reply = bool(scenes[group[0][0]].get("reply"))
-            speech_cache = self._speaker(reply).synthesize(text, path, section)
+            actor = self._speaker(reply)
+            take = (text, section, actor.voice, actor.purpose) if campaign.active() else ()
+            pickup = campaign.rejected_take(take)
+            if campaign.active():
+                def narrate():
+                    cache = actor.synthesize(text, path, section)
+                    return cache.name
+                name = campaign.stage("pickup" if pickup else "narration", take,
+                                      narrate, lambda _: [path], model=actor.primary_model)
+                speech_cache = actor.cache_dir / name
+            else:
+                speech_cache = actor.synthesize(text, path, section)
             duration = self._duration(path)
             if duration <= 0:
                 raise RuntimeError("Expressive narration returned empty audio")
@@ -330,6 +344,7 @@ class TTSEngine:
                 sentence=text, audio_path=path, duration_s=duration,
                 scene_idx=group[0][0], section=section, natural_delivery=True, reply=reply,
                 speech_cache_path=speech_cache,
+                take_inputs=take, pickup=pickup,
                 shot_weights=tuple((idx, words) for idx, _, _, words in group),
             ))
         set_audio_timeline(results)
@@ -346,7 +361,15 @@ class TTSEngine:
         if not self._narrator:
             raise ValueError("Recorded speech did not match; expressive chapter repair unavailable")
         # The rejected cache entry is evicted by transcription before the one retake.
-        sa.speech_cache_path = self._speaker(sa.reply).synthesize(sa.sentence, sa.audio_path, sa.section)
+        actor = self._speaker(sa.reply)
+        if campaign.active() and sa.take_inputs:
+            name = campaign.stage("pickup", sa.take_inputs,
+                lambda: actor.synthesize(sa.sentence, sa.audio_path, sa.section).name,
+                lambda _: [sa.audio_path], model=actor.primary_model)
+            sa.speech_cache_path = actor.cache_dir / name
+            sa.pickup = True
+        else:
+            sa.speech_cache_path = actor.synthesize(sa.sentence, sa.audio_path, sa.section)
         sa.duration_s = self._duration(sa.audio_path)
         if self._narrator.purpose == "short" and sa.section == "Hook":
             sa.duration_s = _fit_hook(sa.audio_path, sa.duration_s)

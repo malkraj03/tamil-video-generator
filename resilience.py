@@ -25,6 +25,7 @@ class WaitingForProvider(RuntimeError):
 class RoutesExhausted(WaitingForProvider):
     def __init__(self, stage, last):
         self.stage = stage
+        self.permanent = bool(last and last[0] in ("configuration", "billing", "request"))
         super().__init__(f"{stage}: no eligible successful route; last={last or 'held'}")
 
 
@@ -86,7 +87,8 @@ def classify(exc, now):
 
 class Manager:
     def __init__(self, root=None, clock=time.time, sleep=time.sleep):
-        self.path = (root or model_routing.STATE_DIR) / "resilience.json"
+        self.staging = os.getenv("STAGING_CAMPAIGN") == "true" and os.getenv("DRY_RUN") == "true"
+        self.path = (root or model_routing.STATE_DIR) / ("staging-resilience.json" if self.staging else "resilience.json")
         self.clock, self.sleep = clock, sleep
 
     @contextmanager
@@ -96,6 +98,14 @@ class Manager:
                 fcntl.flock(lock, fcntl.LOCK_EX)
                 state = (json.loads(self.path.read_text()) if self.path.exists() else
                          dict(version=1, flags=dict(SWITCHES), providers={}))
+                controls = self.path.with_name("resilience.json")
+                if self.staging and controls.exists():
+                    live = json.loads(controls.read_text())
+                    state["flags"] = live["flags"]
+                    for key, policy in live["providers"].items():
+                        entry = self.entry(state, key)
+                        entry.update(enabled=policy["enabled"] and policy["circuit"] != "BLOCKED",
+                                     policy=policy["policy"])
                 if state["version"] != 1 or not all(type(state["flags"][k]) is bool for k in SWITCHES):
                     raise ValueError("Invalid control state")
                 before = json.dumps(state, sort_keys=True)
@@ -103,6 +113,9 @@ class Manager:
                 if before != json.dumps(state, sort_keys=True):
                     try:
                         save(self.path, state)
+                        if self.staging:
+                            from daily_state import checkpoint
+                            checkpoint(self.path, repo=os.getenv("QUOTA_STATE_GIT"))
                     except Exception:
                         # The local rename may have succeeded while the remote
                         # checkpoint failed. Don't admit work from that copy.
@@ -198,7 +211,7 @@ class Manager:
             p = state["providers"][key]
             if (state["flags"]["automatic_recovery"] and p["enabled"]
                     and p["circuit"] == "OPEN" and p["generation"] == ticket[0]+1
-                    and p["status_code"] == 503):
+                    and p["reason"] == "transient"):
                 delay = max(0, p["next_attempt"] - self.clock())
                 if delay <= 600:
                     return delay
@@ -234,6 +247,8 @@ class Manager:
                     if failure[0] in ("rate_limit", "quota", "billing") and os.getenv("COST_MODE") == "ZERO_BUDGET":
                         from production_budget import BudgetHold
                         self.finish(key, ticket, failure)
+                        if failure[0] == "billing":
+                            raise RoutesExhausted(stage, failure) from None
                         raise BudgetHold(f"WAITING_FOR_QUOTA: {stage}/{route} {failure[0]}") from None
                     last = failure
                     failures.append(exc)
@@ -242,13 +257,15 @@ class Manager:
                                     os.getenv("GITHUB_RUN_ID", "local"), stage, route, attempt, *failure[:2], time.monotonic()-started)
                     if isinstance(exc, RejectedOutput):
                         logging.warning("Rejected %s response: %s", stage, exc)
+                        if os.getenv("COST_MODE") == "ZERO_BUDGET":
+                            raise
                     if attempt >= min(ticket[2], attempts, 5):
                         break
-                    if failure[1] == 503 and route.startswith("gemini-"):
+                    if failure[0] == "transient" and route.startswith("gemini-"):
                         delay = self._gemini_overload_delay(key, ticket, attempt, retry)
                         if delay is None:
                             break
-                        logging.warning("Gemini 503: rechecking %s in %.1fs before attempt %d",
+                        logging.warning("Gemini transient: rechecking %s in %.1fs before attempt %d",
                                         key, delay, attempt+1)
                         self.sleep(delay)
                     elif retry:
