@@ -1,5 +1,60 @@
 # Scheduled release audit - hold for real playback
 
+## 2026-12-18 - incident 216, no release approval
+
+Clean local and remote `main` matched `c071c71e2643829557830c7f30b2a1eae7ec6817`
+before this fix. Identify the fix with `git log -1 --format=%H -- test_release_recovery.py`.
+This entry supersedes earlier audit results for this incident.
+
+- [Run 216](https://github.com/malkraj03/tamil-video-generator/actions/runs/50269898032)
+  was a manual dry run. Transport preflight and quota admission passed; generation
+  failed. The only listed artifact was `probe-1.mp4` (synthetic transport test).
+  Log and artifact downloads required authentication. No rejected JSON, approved
+  script, topic, query, subtitle track or recognition result was available.
+  Cache `generation-true-50269898032-1` (12353032477) covers speech, validated
+  cues and used topics; its contents were not accessible. No release checkpoint
+  step ran. Do not attribute local December 12 material to this incident.
+- Shorts: the selector returned three IDs, not proof that only three sentences
+  existed. `RejectedOutput` was already a `ValueError` eligible for one topic
+  fallback; the public log does not identify the failing attempt. Both evergreen
+  entry points now use bounded ranked retrieval and one expanded selection on
+  sparse evidence, never an approval on abstention. Up to two searches and four
+  full extracts per round, one optional fixed NASA/NOAA source on the first.
+  Page diversity is not independent verification. A local read-only smoke check
+  for "How does a steam engine work?" returned 8 pages / 46 candidate sentences
+  using the system CA bundle; default Python trust intermittently failed TLS.
+  This was not model selection or factual approval.
+- Reel: `daily_delivery.story` surfaced a rejection, not a diagnosis of TTS vs
+  recognition. The callback was wired but cached failed original/pickup WAVs
+  could be reused. Exact normalized tokens now gate captions; a narrower number
+  vocabulary deliberately holds ambiguous/unrecognized forms. Long single-voice
+  stories can use two scene groups with a third reserved request for repair.
+  One pickup per failed group, no bypass of the format reservation. Diagnostics
+  report differences, not definitive name extraction or proof of a misreading.
+  Staging diagnostic JSON is separate from release media, retained three days.
+- Independent check: [faster-whisper 1.2.1](https://github.com/SYSTRAN/faster-whisper)
+  and [multilingual Base](https://huggingface.co/Systran/faster-whisper-base)
+  are MIT licensed. Local CPU int8, two threads, Tamil, beam 3, FFmpeg PCM
+  (PyAV 19 direct file decoding was incompatible). Model weights 145,217,532
+  bytes. On the **older** `ig_20261212_142148_combined.mp3` voice mix (84.48 s),
+  58.32 s after model load and 774 MiB peak RSS on macOS Python 3.12.
+  NFC/case/punctuation-normalized word edit distance vs the Reel manifest was
+  155/158 (98.1%); no exact English terms, unreliable names and missed `24`.
+  Script-relative error, not human-transcribed WER. Linux x86-64 dependency
+  resolution passed, not a runner benchmark. **Not suitable as a default.**
+  `ENABLE_INDEPENDENT_TAMIL_ASR=true` opts into a veto only. Locally set
+  `TAMIL_ASR_MODEL_DIR` to a provisioned model. Absence when requested or
+  disagreement holds the recording; never overrides Gemini or script checks.
+- Offline release suite: **173 passed** including 18 incident regressions.
+  This did not spend Gemini quota. No new staged MP4s, same-SHA approval,
+  human playback, production balance verification, dispatch or receipts.
+  The pre-216 observation cannot establish the post-failure balance. Both
+  formats require a combined 16 creative, 22 structured and 6 speech requests
+  plus configured headroom after ledger accounting. Verify the actual project
+  balances and controls independently before any dispatch.
+
+## Historical audit
+
 Inspected clean `main` at `6254fe7c804ab9cbbe6e7b5e5c102b8c48e51704`.
 The fixes and offline evidence below belong to the revision introducing this
 section (`git log -1 --format=%H -- AUDIT.md` for this release). Compare

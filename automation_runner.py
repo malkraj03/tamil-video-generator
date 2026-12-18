@@ -127,7 +127,7 @@ def run_instagram_pipeline(skip_upload: bool = False, *, draft_file=None) -> dic
         return result
     except Exception as e:
         result["failure_stage"] = stage
-        logger.error(f"Instagram pipeline failed: {e}", exc_info=True)
+        logger.error("Instagram pipeline failed at %s (%s)", stage, type(e).__name__)
         result["error"] = str(e)
         return result
 

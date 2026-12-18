@@ -3,7 +3,6 @@
 import base64
 import hashlib
 import json
-import logging
 import os
 import re
 import time
@@ -19,6 +18,7 @@ from config import GEMINI_API_KEY
 from model_routing import RouteWindow
 from resilience import Manager, WaitingForProvider
 from production_budget import BudgetHold
+from release_diagnostics import record
 
 
 @dataclass(frozen=True)
@@ -151,19 +151,25 @@ class GeminiNarrator:
                     cached.unlink(missing_ok=True)
                     continue
                 output.write_bytes(raw)
-                return
+                return cached
         def speak(model):
             self.model = model
             return self._synthesize(text, output, section)
         try:
             Manager().run("speech", window.routes, self.primary_model, speak, prefer=window.success,
                           health=None if free_tier.enabled() else lambda m: self.client.models.get(model=m) if not m.startswith("cloud:") else None)
+            return self._cache_path(self.model, style, text)
         except BudgetHold:
+            record("QUOTA_HOLD")
             raise
         except WaitingForProvider as exc:
+            record("TTS_PROVIDER_FAILURE")
             if free_tier.enabled():
                 raise
             raise SpeechUnavailable(f"{exc}. No automatic downgrade to Edge voice.") from None
+        except ValueError:
+            record("TTS_PROVIDER_FAILURE")
+            raise
 
     def _cache_path(self, model, style, text):
         key = hashlib.sha256(json.dumps(
@@ -209,11 +215,13 @@ class GeminiNarrator:
     @staticmethod
     def _validate(raw: bytes, text: str):
         if raw[:4] != b"RIFF" or raw[8:12] != b"WAVE":
+            record("AUDIO_STRUCTURE_FAILURE")
             raise ValueError("Expected WAV speech output")
         audio = AudioSegment.from_file(BytesIO(raw), format="wav")
         duration = len(audio) / 1000
         # Catch empty output and pathological repetitions; this is not ASR.
         if not audio.rms or duration < .3 or duration > max(30, len(text.split()) * 3):
+            record("AUDIO_STRUCTURE_FAILURE", duration=duration)
             raise ValueError("Empty or implausible speech output")
 
 

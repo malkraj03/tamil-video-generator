@@ -1,0 +1,261 @@
+"""Offline incident regressions. No production state, model requests or publication."""
+import base64
+import json
+import os
+import tempfile
+import unicodedata
+import unittest
+from pathlib import Path
+from unittest.mock import Mock, patch
+
+from pydub import AudioSegment
+from pydub.generators import Sine
+
+import fact_short
+from caption_engine import ASRDisagreement, TranscriptMismatch, _aligned_cues, transcribe_voice
+from gemini_engine import GeminiEngine
+from natural_speech import delivery_style
+from production_budget import BudgetHold
+from reference_research import (Abstained, InsufficientResearch, InvalidSelection, fetch_pages,
+                                rank_pages, select_notes)
+from speech_verification import comparison
+from tts_engine import SentenceAudio, TTSEngine
+
+
+def page(i):
+    return dict(title=f"Steam engine {i}", url=f"https://en.wikipedia.org/?curid={i}",
+                sentences=[f"Steam engine {i} powered the machinery in workshop {j}." for j in range(4)])
+
+
+def selection(n):
+    return json.dumps([[i % 2, i // 2] for i in range(n)])
+
+
+class ResearchRecovery(unittest.TestCase):
+    def setUp(self):
+        self.engine = GeminiEngine.__new__(GeminiEngine)
+        self.engine.client, self.engine.model_name, self.engine.fallback_models = Mock(), "fixture", []
+        self.pages = [page(1), page(2)]
+
+    def test_cardinality_and_provenance(self):
+        for n in (4, 8):
+            notes = select_notes(selection(n), self.pages)["evidence"]
+            self.assertEqual(len(notes), n)
+            for i, note in enumerate(notes):
+                original = self.pages[i % 2]
+                self.assertEqual(note, dict(note=original["sentences"][i // 2],
+                                            sources=[original["url"]], title=original["title"]))
+        with self.assertRaises(InsufficientResearch):
+            select_notes(selection(3), self.pages)
+        with self.assertRaises(InvalidSelection):
+            select_notes(selection(9), self.pages)
+
+    def test_bad_coordinates_repetition_and_fabrication(self):
+        for raw in ("not json", '{"note":"invented"}', '[[0,0],[0,1],[1,0],[99,2]]',
+                    '[[0,0],[0,1],[1,0],[1,0]]', '[[0,0],[0,1],[1,0],[true,1]]'):
+            with self.subTest(raw=raw), self.assertRaises(InvalidSelection):
+                select_notes(raw, self.pages)
+        self.pages[1]["sentences"][0] = self.pages[0]["sentences"][0].upper()
+        with self.assertRaises(InvalidSelection):
+            select_notes(selection(4), self.pages)
+
+    def test_duplicate_and_single_source(self):
+        for field in ("title", "url"):
+            with self.assertRaises(InsufficientResearch):
+                select_notes(selection(4), [page(1), dict(page(2), **{field: page(1)[field]})])
+        with self.assertRaises(InsufficientResearch):
+            select_notes("[[0,0],[0,1],[0,2],[0,3]]", self.pages)
+        clone = dict(page(3), sentences=page(1)["sentences"])
+        self.assertEqual(len(rank_pages([page(1), clone, page(1)], "Steam")), 1)
+
+    def test_multiple_queries_and_non_intro_passages(self):
+        calls = []
+        def lookup(**params):
+            if "gsrsearch" in params:
+                calls.append(params["gsrsearch"])
+                return [dict(ns=0, pageid=len(calls), title=f"Steam {len(calls)}", extract="Short.")]
+            return [dict(extract="== History ==\n" + page(params["pageids"])["sentences"][0])]
+        with patch("reference_research._wiki", side_effect=lookup):
+            pages = fetch_pages("How does a steam engine work?")
+            fetch_pages("How does a steam engine work?", expanded=True)
+        self.assertEqual(len(set(calls)), 4)
+        self.assertEqual(calls[0], "How does a steam engine work?")
+        self.assertEqual(pages[0]["sentences"], [page(1)["sentences"][0]])
+
+    def test_three_selected_expand_once(self):
+        with patch("gemini_engine.fetch_pages", side_effect=[self.pages, [page(3)]]) as fetch, \
+                patch("gemini_engine._generate_with_retry", side_effect=[selection(3), selection(4)]) as ask:
+            packet = self.engine._evergreen("Steam engine")
+        self.assertEqual(ask.call_count, 2)
+        self.assertTrue(fetch.call_args.kwargs["expanded"])
+        self.assertIn(page(3)["url"], packet["sources"])
+
+    def test_selection_charged_twice_then_rejected(self):
+        with tempfile.TemporaryDirectory() as directory, patch("model_routing.STATE_DIR", Path(directory)), \
+                patch.dict(os.environ, AUTOMATION_STATE_GIT=""), patch("free_tier.enabled", return_value=True), \
+                patch("free_tier.reserve") as reserve, patch("gemini_engine.record") as report, \
+                patch("gemini_engine.fetch_pages", side_effect=[self.pages, [page(3)]]):
+            self.engine.client.models.generate_content.return_value.text = selection(3)
+            with self.assertRaises(InsufficientResearch):
+                self.engine._evergreen("Steam engine")
+            self.assertEqual(reserve.call_count, 2)
+            self.assertEqual(report.call_args.kwargs["selected_passages"], 3)
+            self.assertEqual(report.call_args.args[0], "INSUFFICIENT_RESEARCH")
+
+    def test_empty_or_only_three_retrieved_never_call_selector(self):
+        for pages in ([], [dict(page(1), sentences=page(1)["sentences"][:2]),
+                           dict(page(2), sentences=page(2)["sentences"][:1])]):
+            with patch("gemini_engine.fetch_pages", return_value=pages) as fetch, \
+                    patch("gemini_engine._generate_with_retry") as ask, self.assertRaises(InsufficientResearch):
+                self.engine._evergreen("Steam")
+            self.assertEqual(fetch.call_count, 2)
+            ask.assert_not_called()
+
+    def test_explicit_abstention_and_unverified_claims(self):
+        with patch("gemini_engine.fetch_pages", return_value=self.pages), \
+                patch("gemini_engine._generate_with_retry", return_value="[]") as ask:
+            for subject in ("Steam engine", "Latest results today", "Disputed discovery"):
+                with self.assertRaises(Abstained):
+                    self.engine._evergreen(subject)
+            self.assertEqual(ask.call_count, 1)
+
+    def test_second_topic_after_exhaustion_but_not_quota_hold(self):
+        engine = Mock()
+        engine.research_topic.side_effect = InsufficientResearch("three passages")
+        engine.reference_first_short.return_value = {"topic": "Moon phases"}
+        with patch("fact_short.GeminiEngine", return_value=engine), patch("fact_short.Manager") as manager, \
+                patch("fact_short.free_tier.enabled", return_value=True), \
+                patch("fact_short._produce_topic", return_value="approved") as render:
+            self.assertEqual(fact_short.produce(), "approved")
+            manager.return_value.guard.assert_called_once_with("automatic_fallback")
+            self.assertNotEqual(engine.generate_topic.call_args.kwargs["category"],
+                                engine.reference_first_short.call_args.args[0])
+            self.assertEqual(render.call_args.args[1]["topic"], "Moon phases")
+            engine.research_topic.side_effect = BudgetHold("exhausted")
+            with self.assertRaises(BudgetHold):
+                fact_short.produce()
+            engine.reference_first_short.assert_called_once()
+
+
+def cue(text):
+    return json.dumps([dict(start=0, end=.8, text=text, en="Test")])
+
+
+class SpeechRecovery(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch.dict(os.environ, TAMIL_ASR_MODEL_DIR=""))
+        self.sa = SentenceAudio("மீரா வரவில்லை", self.root / "story.wav", 1, 3, "Story")
+
+    def test_normalized_verbatim(self):
+        for script, heard in [("மீரா சொன்னாள்", "மீரா சொன்னாள்"),
+                              ("மீரா சொன்னாள்", unicodedata.normalize("NFD", "மீரா,   சொன்னாள்!")),
+                              ("AI battery controller இங்கே", "A I Battery Controller இங்கே."),
+                              ("24 மணி நேரம்", "இருபத்து நான்கு மணி நேரம்"),
+                              ("12 நாட்கள்", "பன்னிரண்டு நாட்கள்"), ("௫ நாட்கள்", "5 நாட்கள்"),
+                              ("Thanjavur கோவில்", "தஞ்சாவூர் கோவில்")]:
+            with self.subTest(script=script):
+                self.sa.sentence = script
+                self.assertEqual(_aligned_cues(cue(heard), self.sa)[0]["text"], heard)
+
+    def test_no_fuzzy_exceptions(self):
+        self.sa.sentence = "மீரா இன்று 24 battery cells வாங்கவில்லை"
+        for text in ("மீரா 24 battery cells வாங்கவில்லை", "மீரா இன்று 24 புதிய battery cells வாங்கவில்லை",
+                     "மீரா இன்று இன்று 24 battery cells வாங்கவில்லை", "மீரா இன்று 24 battery cells வாங்கினாள்",
+                     "மீரா இன்று 25 battery cells வாங்கவில்லை", "மீரா இன்று 2.4 battery cells வாங்கவில்லை",
+                     "மீரா இன்று -24 battery cells வாங்கவில்லை", "ரீரா இன்று 24 battery cells வாங்கவில்லை",
+                     "Meera இன்று 24 battery cells வாங்கவில்லை", "மீரா இன்று 24 battery cell வாங்கவில்லை"):
+            with self.subTest(text=text), self.assertRaises(TranscriptMismatch):
+                _aligned_cues(cue(text), self.sa)
+
+    def test_disagreement_never_repairs_or_approves(self):
+        repair = Mock()
+        with patch.dict(os.environ, TAMIL_ASR_MODEL_DIR="fixture"), \
+                patch("caption_engine.independent_transcript", return_value="மீரா வந்தாள்"), \
+                patch("caption_engine._transcribe_one", side_effect=lambda sa, *_: setattr(
+                    sa, "spoken_cues", json.loads(cue(sa.sentence)))), self.assertRaises(ASRDisagreement):
+            transcribe_voice([self.sa], engine=Mock(), repair=repair)
+        repair.assert_not_called()
+
+    def test_one_pickup_removes_both_bad_cache_entries(self):
+        good = self.root / "good.wav"
+        good.touch()
+        first, second = self.root / "bad.wav", self.root / "retake.wav"
+        first.touch()
+        self.sa.speech_cache_path = first
+        def pickup(sa):
+            self.assertFalse(first.exists())
+            sa.speech_cache_path = second
+            second.touch()
+        repair = Mock(side_effect=pickup)
+        with patch("caption_engine._transcribe_one", side_effect=TranscriptMismatch("wrong", "மீரா வந்தாள்")) as check, \
+                self.assertRaises(TranscriptMismatch):
+            transcribe_voice([self.sa], engine=Mock(), repair=repair)
+        self.assertEqual(check.call_count, 2)
+        repair.assert_called_once_with(self.sa)
+        self.assertFalse(second.exists())
+        self.assertTrue(good.exists())
+
+    def test_real_reel_callback_replaces_cached_stem_and_rechecks_cues(self):
+        with patch("natural_speech.GEMINI_API_KEY", "fixture"), patch("natural_speech.genai.Client") as client, \
+                patch("model_routing.STATE_DIR", self.root), patch.dict(os.environ, AUTOMATION_STATE_GIT=""), \
+                patch("free_tier.enabled", return_value=True), patch("free_tier.reserve") as reserve, \
+                patch("caption_engine._generate_with_retry", side_effect=[cue("மீரா வந்தாள்"), cue(self.sa.sentence)]):
+            engine = TTSEngine(output_dir=self.root, purpose="story", expressive_voice="Sulafat", provider="gemini")
+            speaker = engine._narrator
+            cached = speaker._cache_path(speaker.model, delivery_style("Story", "story", self.sa.sentence), self.sa.sentence)
+            with Sine(220).to_audio_segment(duration=1000).export(cached, format="wav"):
+                pass
+            with Sine(440).to_audio_segment(duration=1500).export(format="wav") as wav:
+                replacement = wav.read()
+            request = client.return_value.interactions.create
+            request.return_value.output_audio.data = base64.b64encode(replacement)
+            tracks = engine.generate_scene_audio([{"sentences": [self.sa.sentence]}], "story")
+            request.assert_not_called()
+            transcribe_voice(tracks, engine=Mock(), repair=engine.repair_chapter)
+            reserve.assert_called_once()
+            request.assert_called_once()
+            self.assertEqual(request.call_args.kwargs["input"][0]["content"][0]["text"], self.sa.sentence)
+            self.assertEqual(cached.read_bytes(), replacement)
+            self.assertAlmostEqual(tracks[0].duration_s, 1.5)
+            self.assertEqual(tracks[0].spoken_cues[0]["text"], self.sa.sentence)
+
+    def test_only_failed_segment_retimed(self):
+        first = SentenceAudio("மீரா", self.root / "first.wav", 1, 0, "Story")
+        def pickup(sa):
+            sa.duration_s = 2
+        def recognize(sa, *_):
+            if sa is self.sa and sa.duration_s == 1:
+                raise TranscriptMismatch("wrong", "மீரா")
+            sa.spoken_cues = [dict(text=sa.sentence, start=0, end=sa.duration_s)]
+        with patch("caption_engine._transcribe_one", side_effect=recognize) as check:
+            transcribe_voice([first, self.sa], engine=Mock(), repair=pickup)
+        self.assertEqual([call.args[0].scene_idx for call in check.call_args_list], [0, 3, 3])
+        self.assertEqual(self.sa.spoken_cues[0]["end"], 2)
+
+    def test_long_monologue_uses_two_scene_groups(self):
+        scenes = [{"sentences": ["மீரா " * 35]} for _ in range(4)]
+        with patch("natural_speech.GEMINI_API_KEY", "fixture"), patch("natural_speech.genai.Client"), \
+                patch("natural_speech.GeminiNarrator.synthesize"), patch.object(TTSEngine, "_duration", return_value=20):
+            engine = TTSEngine(output_dir=self.root, purpose="story", expressive_voice="Sulafat", provider="gemini")
+            tracks = engine.generate_scene_audio(scenes, "story")
+        self.assertEqual([t.scene_idx for t in tracks], [0, 2])
+        self.assertEqual(sum(len(t.sentence.split()) for t in tracks), 140)
+
+    def test_short_silence_and_chunked_transcription(self):
+        with AudioSegment.silent(duration=1000).export(self.sa.audio_path, format="wav"), \
+                self.assertRaises(TranscriptMismatch):
+            transcribe_voice([self.sa], engine=Mock())
+        tone = Sine(400).to_audio_segment(duration=15500)
+        self.sa.duration_s = 32
+        with (tone + AudioSegment.silent(duration=1000) + tone).export(self.sa.audio_path, format="wav"), \
+                patch("caption_engine._generate_with_retry", side_effect=[
+                    cue("மீரா"), cue("மீரா"), cue("வரவில்லை")]):
+            transcribe_voice([self.sa], engine=Mock())
+        self.assertAlmostEqual(self.sa.spoken_cues[1]["start"], 16, delta=.1)
+
+    def test_redacted_diff(self):
+        diff = comparison("மீரா 20", "மீரா மீரா 21")
+        self.assertEqual(diff["expected_numbers"], ["20"])
+        self.assertEqual(diff["heard_numbers"], ["21"])
+        self.assertNotIn("sensitive", json.dumps(comparison("test", "https://sensitive.example/?token=secret")))

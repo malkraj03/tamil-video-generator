@@ -165,8 +165,23 @@ jobs:
         run: |
           set -o pipefail
           export GITHUB_ACTIONS=false GITHUB_STEP_SUMMARY='' GITHUB_OUTPUT='' GITHUB_ENV=''
-          python -m unittest test_readiness test_short_inventory test_daily_cycle test_free_tier test_seo test_audit test_resilience test_render_contracts test_daily_delivery -q 2>&1 | sed 's/^/[offline] /'
+          python -m unittest test_readiness test_short_inventory test_daily_cycle test_free_tier test_seo test_audit test_resilience test_render_contracts test_daily_delivery test_release_recovery -q 2>&1 | sed 's/^/[offline] /'
 
+      - name: Install optional CPU Tamil verification (veto only)
+        if: steps.schedule.outputs.ready == 'true' && vars.ENABLE_INDEPENDENT_TAMIL_ASR == 'true'
+        env:
+          HF_HUB_DISABLE_XET: '1'
+        run: |
+          pip install --only-binary=:all: faster-whisper==1.2.1
+          python - <<'PY'
+          import os
+          from huggingface_hub import snapshot_download
+          directory = snapshot_download("Systran/faster-whisper-base",
+              revision="ebe41f70d5b6dfa9166e2c581c45c9c0cfc57b66",
+              allow_patterns=["config.json", "model.bin", "tokenizer.json", "vocabulary.txt"])
+          with open(os.environ["GITHUB_ENV"], "a") as env:
+              print("TAMIL_ASR_MODEL_DIR=" + directory, file=env)
+          PY
       - name: Look for the previous scheduler's series cursor (migration only)
         if: steps.schedule.outputs.ready == 'true'
         uses: actions/cache/restore@v4
@@ -350,11 +365,13 @@ jobs:
             used_topics.json
           key: generation-${{ env.DRY_RUN }}-${{ github.run_id }}-${{ github.run_attempt }}
       - name: Retain redacted dry-run review diagnostics (not a release)
-        if: ${{ !cancelled() && env.DRY_RUN == 'true' && hashFiles('temp/delivery/*.rejected.json') != '' }}
+        if: ${{ !cancelled() && env.DRY_RUN == 'true' && hashFiles('temp/delivery/*.rejected.json', 'temp/staging-diagnostics/*.json') != '' }}
         uses: actions/upload-artifact@v4
         with:
           name: review-diagnostics-${{ github.run_id }}-${{ github.run_attempt }}
-          path: temp/delivery/*.rejected.json
+          path: |
+            temp/delivery/*.rejected.json
+            temp/staging-diagnostics/*.json
           retention-days: 3
       - name: Freeze validated files before any upload
         id: frozen

@@ -14,6 +14,7 @@ from zoneinfo import ZoneInfo
 
 import config
 import free_tier
+from release_diagnostics import record
 import daily_cycle
 import production_budget as budget
 from automation_runner import run_instagram_pipeline
@@ -178,6 +179,8 @@ def _brand_assets(plan, needed):
         try:
             plan[role] = render(plan["day"]) if dest == "shorts" else render()
         except Exception as exc:
+            if isinstance(exc, budget.BudgetHold):
+                record("QUOTA_HOLD")
             if os.getenv("DRY_RUN") == "true":
                 # Keep failed work out of the approved artifact, retaining redacted diagnostics.
                 quarantine = BUNDLE.parent / "withheld" / role

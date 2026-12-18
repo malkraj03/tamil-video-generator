@@ -3,11 +3,10 @@
 import json
 import hashlib
 import logging
+import os
 import re
 import subprocess
-import unicodedata
 from dataclasses import replace
-from difflib import SequenceMatcher
 
 from google.genai import types
 
@@ -17,7 +16,10 @@ from pydub import AudioSegment
 from pydub.silence import detect_silence
 
 from gemini_engine import GeminiEngine, _clean_json, _generate_with_retry
-from resilience import RejectedOutput
+from release_diagnostics import record
+from production_budget import BudgetHold
+from resilience import RejectedOutput, WaitingForProvider
+from speech_verification import comparison, independent_transcript, tokens
 
 
 def _checked_texts(output, source):
@@ -77,6 +79,12 @@ def translate_captions(audios, engine=None, cache_dir=None):
 
 
 class TranscriptMismatch(RejectedOutput):
+    def __init__(self, reason, heard=None):
+        super().__init__(reason)
+        self.heard = heard
+
+
+class ASRDisagreement(RejectedOutput):
     pass
 
 
@@ -104,36 +112,69 @@ def _timed_cues(raw, duration):
 
 def _aligned_cues(raw, sa):
     cues = _timed_cues(raw, sa.duration_s)
-    def words(s):
-        return "".join(c for c in unicodedata.normalize("NFC", s.casefold())
-                       if unicodedata.category(c)[0] in "LMN")
     heard = " ".join(c["text"] for c in cues)
-    if (not re.search(r"[\u0b80-\u0bff]", heard) and re.search(r"[\u0b80-\u0bff]", sa.sentence)
-            or re.findall(r"\d+", sa.sentence) != re.findall(r"\d+", heard)
-            or SequenceMatcher(None, words(sa.sentence), words(heard), autojunk=False).ratio() < .92):
-        raise TranscriptMismatch("Recorded speech disagrees with approved narration")
+    if not tokens(heard) or tokens(sa.sentence) != tokens(heard):
+        raise TranscriptMismatch("Recorded speech disagrees with approved narration", heard)
     return cues
+
+
+def _verify_independent(sa, heard):
+    directory = os.getenv("TAMIL_ASR_MODEL_DIR")
+    if not directory:
+        return
+    try:
+        other = independent_transcript(directory, sa.audio_path)
+    except Exception:
+        record("ASR_UNAVAILABLE", segment=sa.scene_idx)
+        raise ASRDisagreement("Independent ASR unavailable; review required") from None
+    if not tokens(other) or tokens(other) != tokens(heard):
+        record("ASR_DISAGREEMENT", segment=sa.scene_idx, **comparison(heard, other))
+        raise ASRDisagreement("Independent recognition disagrees; review required")
 
 
 def transcribe_voice(audios, engine=None, cache_dir=None, repair=None):
     engine = engine or GeminiEngine()
     for sa in audios:
-        try:
-            _transcribe_one(sa, engine, cache_dir)
-        except TranscriptMismatch:
-            if not repair:
+        for attempt in range(2):
+            sa.spoken_cues = ()
+            try:
+                _transcribe_one(sa, engine, cache_dir)
+            except TranscriptMismatch as exc:
+                if exc.heard is not None:
+                    record("TRANSCRIPT_MISMATCH", segment=sa.scene_idx, duration=sa.duration_s,
+                           attempt=attempt + 1, **comparison(sa.sentence, exc.heard))
+                    _verify_independent(sa, exc.heard)
+                if sa.speech_cache_path:
+                    sa.speech_cache_path.unlink(missing_ok=True)
+                if attempt or not repair:
+                    raise
+                repair(sa)
+            except BudgetHold:
                 raise
-            repair(sa)
-            _transcribe_one(sa, engine, cache_dir)
+            except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+                record("AUDIO_STRUCTURE_FAILURE", segment=sa.scene_idx)
+                raise
+            except (WaitingForProvider, ValueError) as exc:
+                record("ASR_UNAVAILABLE" if isinstance(exc, WaitingForProvider) else "INVALID_ASR_RESPONSE",
+                       segment=sa.scene_idx)
+                raise
+            else:
+                _verify_independent(sa, " ".join(c["text"] for c in sa.spoken_cues))
+                break
 
 
 def _transcribe_one(sa, engine, cache_dir):
     # Check the isolated voice stem; background music can hide a missing passage.
     encoded = subprocess.run(["ffmpeg", "-nostdin", "-v", "info", "-nostats", "-i", str(sa.audio_path),
-        "-vn", "-af", "silencedetect=noise=-50dB:d=5", "-ac", "1", "-ar", "24000", "-f", "mp3", "-"],
+        "-vn", "-af", "silencedetect=noise=-50dB:d=0.3", "-ac", "1", "-ar", "24000", "-f", "mp3", "-"],
         capture_output=True, check=True, timeout=120)
-    if b"silence_start:" in encoded.stderr:
-        raise TranscriptMismatch("Five seconds of silence in recorded narration")
+    intervals = [(float(a), float(b)) for a, b in re.findall(
+        rb"silence_start: ([0-9.]+).*?silence_end: ([0-9.]+)", encoded.stderr, re.S)]
+    silent = any(b-a >= 5 or b-a >= sa.duration_s-.03 for a, b in intervals)
+    record("AUDIO_STRUCTURE_FAILURE" if silent else "AUDIO_CHECK", segment=sa.scene_idx,
+           duration=sa.duration_s, silence=intervals[:30], audio_id=hashlib.sha256(encoded.stdout).hexdigest()[:16])
+    if silent:
+        raise TranscriptMismatch("Excessive silence in recorded narration")
     audio = encoded.stdout
     key = hashlib.sha256(b"spoken-cues-v1" + audio + sa.sentence.encode()).hexdigest()
     cached = cache_dir / (key + ".json") if cache_dir else None
