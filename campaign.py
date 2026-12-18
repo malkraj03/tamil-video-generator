@@ -119,6 +119,18 @@ def admit(formats, resume):
     now = time.time()
     observation = budget.snapshot(now)
     Manager().guard("automatic_recovery" if resume else None)
+    if resume:
+        # A dispatch can land just before cooldown expiry. Never sleep under the
+        # ledger lock, take over an active lease, or cross the daily reset.
+        with budget.ledger() as state:
+            prior = state.get("campaigns", {}).get(os.environ["GITHUB_SHA"], {})
+            delay = prior.get("next_retry_at", 0) - now
+        if (prior.get("state") in WAIT and prior.get("lease_until", 0) <= now
+                and 0 < delay <= 90 and now + delay + 1 < budget.day_bounds(now)[1]):
+            time.sleep(delay + 1)
+            now = time.time()
+            observation = budget.snapshot(now)
+            Manager().guard("automatic_recovery")
     with budget.ledger() as state:
         if any(state.get(field, observation[field]) != observation[field] for field in ("key_sha256", "project_id")):
             raise budget.BudgetHold("Quota project changed")
@@ -426,8 +438,25 @@ def report():
     label = "STAGING FAILED"
     details = dict(sha=os.getenv("GITHUB_SHA"), requested=enabled_formats(), production_authorized=False)
     try:
-        c = finalize()
-        label, details = summary(c)
+        # Admission holds do not transfer ownership. Report the existing campaign
+        # read-only; a different worker must never promote or fail its outputs.
+        with budget.ledger() as state:
+            previous = current(state, owner=False)
+        if previous["worker"] != budget.worker():
+            label, details = summary(previous)
+            reason = os.getenv("ADMISSION_REASON", "")
+            if reason == "Campaign leased or retry not yet eligible" and previous["state"] not in STOP and not expired(previous, time.time()):
+                label = "STAGING PARTIAL" if previous["approved"] else "STAGING WAITING"
+                details["action"] = "Resume with both dry_run and resume_staging checked after next_retry_at."
+            else:
+                label = "STAGING FAILED"
+                details["action"] = ("Use dry_run=true and resume_staging=true for the existing campaign."
+                                     if reason.startswith("Existing campaign:") else "Check the admission step.")
+            details["admission"] = reason
+            c = previous
+        else:
+            c = finalize()
+            label, details = summary(c)
         with budget.ledger() as state:
             details["quota"] = {k: v["status"] for k,v in state["jobs"].items()
                                 if v.get("reservation_id") == c["reservation_id"]}
@@ -447,7 +476,9 @@ def report():
     with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as stream:
         print(f"## {label}\n```json\n{json.dumps(details, indent=2)}\n```", file=stream)
     if label != "STAGING COMPLETE":
-        print(f"::error::{label} - see campaign summary. No publication approval.")
+        hint = details.get("admission") or details.get("error") or details.get("state", "")
+        print(f"::error::{label} - {hint}; next retry UTC: {details.get('next_retry_at') or 'not scheduled'}. "
+              "See campaign summary. No publication approval.")
         raise SystemExit(1)
 
 

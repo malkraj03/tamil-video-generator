@@ -246,6 +246,32 @@ class CampaignTests(unittest.TestCase):
         with patch.dict(os.environ, BUDGET_WORKER_ID="worker-1"), self.assertRaises(budget.BudgetHold):
             budget.charge(budget.CREATIVE, 10)
 
+    def test_early_resume_reports_wait_without_claiming_previous_worker(self):
+        self.admit()
+        campaign.fail("instagram", RoutesExhausted("text", ("transient", 503, 0)))
+        self.finalize()
+        self.worker(2)
+        before = self.state()
+        with patch("time.sleep") as sleep, self.assertRaises(budget.BudgetHold) as held:
+            self.admit()
+        sleep.assert_not_called()
+        with patch.dict(os.environ, ADMISSION_REASON=str(held.exception)), self.assertRaises(SystemExit):
+            campaign.report()
+        self.assertIn("STAGING WAITING", (self.root/"summary").read_text())
+        self.assertEqual(self.state(), before)
+
+    def test_near_expiry_resume_waits_then_rechecks_original_reservation(self):
+        self.admit()
+        campaign.fail("instagram", RoutesExhausted("text", ("transient", 503, 0)))
+        first = self.finalize()
+        self.worker(2)
+        self.now = first["next_retry_at"] - 15
+        with patch("time.sleep", side_effect=lambda delay: setattr(self, "now", self.now+delay)) as sleep:
+            self.assertTrue(self.admit())
+        sleep.assert_called_once_with(16)
+        self.assertEqual(self.current()["reservation_id"], first["reservation_id"])
+        self.assertEqual(self.current()["worker"], "worker-2")
+
     def test_missing_and_bad_hash_rebuild_only_damaged_stage(self):
         self.admit()
         result = model_routing.STATE_DIR/"voice.wav"

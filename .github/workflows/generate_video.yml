@@ -553,6 +553,7 @@ jobs:
       - name: Verify durable staging proof or fail closed
         if: ${{ !cancelled() && env.DRY_RUN == 'true' }}
         env:
+          ADMISSION_REASON: ${{ steps.admit.outputs.reason }}
           GH_TOKEN: ${{ github.token }}
           STATE_ENCRYPTION_KEY: ${{ secrets.STATE_ENCRYPTION_KEY }}
           YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
