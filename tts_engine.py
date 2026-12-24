@@ -328,7 +328,7 @@ class TTSEngine:
             pickup = campaign.rejected_take(take)
             if campaign.active():
                 def narrate():
-                    cache = actor.synthesize(text, path, section)
+                    cache = actor.synthesize(text, path, section, pickup=pickup)
                     return cache.name
                 name = campaign.stage("pickup" if pickup else "narration", take,
                                       narrate, lambda _: [path], model=actor.primary_model)
@@ -364,12 +364,12 @@ class TTSEngine:
         actor = self._speaker(sa.reply)
         if campaign.active() and sa.take_inputs:
             name = campaign.stage("pickup", sa.take_inputs,
-                lambda: actor.synthesize(sa.sentence, sa.audio_path, sa.section).name,
+                lambda: actor.synthesize(sa.sentence, sa.audio_path, sa.section, pickup=True).name,
                 lambda _: [sa.audio_path], model=actor.primary_model)
             sa.speech_cache_path = actor.cache_dir / name
             sa.pickup = True
         else:
-            sa.speech_cache_path = actor.synthesize(sa.sentence, sa.audio_path, sa.section)
+            sa.speech_cache_path = actor.synthesize(sa.sentence, sa.audio_path, sa.section, pickup=True)
         sa.duration_s = self._duration(sa.audio_path)
         if self._narrator.purpose == "short" and sa.section == "Hook":
             sa.duration_s = _fit_hook(sa.audio_path, sa.duration_s)

@@ -244,8 +244,8 @@ class InventoryTests(unittest.TestCase):
 
     def test_reply_and_pickup_keep_the_same_actor_and_model(self):
         recordings = []
-        def record(actor, text, output, section):
-            recordings.append((actor.voice, actor.model))
+        def record(actor, text, output, section, *, pickup=False):
+            recordings.append((actor.voice, actor.model, pickup))
         with patch("natural_speech.GEMINI_API_KEY", "fixture"), patch("natural_speech.genai.Client"), \
                 patch("natural_speech.GeminiNarrator.synthesize", record), \
                 patch.object(TTSEngine, "_duration", return_value=1.25), \
@@ -256,4 +256,5 @@ class InventoryTests(unittest.TestCase):
                 {"sentences": ["Was that you?"], "reply": True},
                 {"sentences": ["She looked up."]}], "story")
             engine.repair_chapter(tracks[1])
-        self.assertEqual(recordings, [(name, budget.VOICE) for name in ("Sulafat", "Charon", "Sulafat", "Charon")])
+        self.assertEqual(recordings, [("Sulafat", budget.VOICE, False), ("Charon", budget.VOICE, False),
+                                      ("Sulafat", budget.VOICE, False), ("Charon", budget.VOICE, True)])

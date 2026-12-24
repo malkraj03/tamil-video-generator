@@ -262,10 +262,24 @@ class SpeechRecovery(unittest.TestCase):
             transcribe_voice(tracks, engine=Mock(), repair=engine.repair_chapter)
             reserve.assert_called_once()
             request.assert_called_once()
-            self.assertEqual(request.call_args.kwargs["input"][0]["content"][0]["text"], self.sa.sentence)
-            self.assertEqual(cached.read_bytes(), replacement)
+            content = request.call_args.kwargs["input"][0]["content"][0]
+            self.assertEqual(content["text"], self.sa.sentence)
+            self.assertIn("Retake:", content["annotations"][0]["style"])
+            self.assertFalse(cached.exists())
+            self.assertEqual(tracks[0].speech_cache_path.read_bytes(), replacement)
             self.assertAlmostEqual(tracks[0].duration_s, 1.5)
             self.assertEqual(tracks[0].spoken_cues[0]["text"], self.sa.sentence)
+
+    def test_resumed_rejected_take_uses_pickup_style(self):
+        with patch("natural_speech.GEMINI_API_KEY", "fixture"), patch("natural_speech.genai.Client"), \
+                patch("campaign.active", return_value=True), patch("campaign.rejected_take", return_value=True), \
+                patch("campaign.stage", side_effect=lambda name, inputs, run, *args, **kwargs: run()), \
+                patch("natural_speech.GeminiNarrator.synthesize", return_value=self.root / "pickup.wav") as speak, \
+                patch.object(TTSEngine, "_duration", return_value=1):
+            engine = TTSEngine(output_dir=self.root, purpose="story", expressive_voice="Sulafat", provider="gemini")
+            track, = engine.generate_scene_audio([{"sentences": [self.sa.sentence]}], "story")
+            self.assertTrue(track.pickup)
+            speak.assert_called_once_with(self.sa.sentence, track.audio_path, "Story", pickup=True)
 
     def test_only_failed_segment_retimed(self):
         first = SentenceAudio("மீரா", self.root / "first.wav", 1, 0, "Story")

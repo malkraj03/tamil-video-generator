@@ -76,7 +76,7 @@ def select_narration_profile(purpose="facts", category="", topic="", voice_overr
     return profile
 
 
-def delivery_style(section: str, purpose: str, text: str = "") -> str:
+def delivery_style(section: str, purpose: str, text: str = "", *, pickup=False) -> str:
     base = (
         "A warm, relaxed Tamil storyteller speaking personally to one listener. "
         "Colloquial Indian Tamil and natural Indian English code-switching. "
@@ -107,7 +107,7 @@ def delivery_style(section: str, purpose: str, text: str = "") -> str:
         base += "Land the payoff with quiet satisfaction and a relaxed, complete ending. "
     elif section.lower() == "deep dive":
         base += "Explain the detail clearly without switching to a formal lecture voice. "
-    if "pronunciation pickup" in section:
+    if pickup:
         base += "Retake: articulate each name and technical term clearly; preserve every spoken word and natural phrasing. "
     guide = {"UNESCO": "you-NESS-koh", "LUFS": "luffs", "AI": "A I",
              "Thanjavur": "தஞ்சாவூர்", "Brihadisvara": "பிரகதீஸ்வரர்"}
@@ -132,7 +132,7 @@ class GeminiNarrator:
                           "retry_options": {"attempts": 1}},
         )
 
-    def synthesize(self, text: str, output: Path, section: str):
+    def synthesize(self, text: str, output: Path, section: str, *, pickup=False):
         fallback = os.getenv("GEMINI_TTS_FALLBACK_MODEL", "").strip()
         cloud = ("cloud:" + os.getenv("CLOUD_TTS_MODEL", "gemini-2.5-flash-tts")
                  if not free_tier.enabled() and os.getenv("ENABLE_CLOUD_TTS_BACKUP") == "true" else "")
@@ -140,7 +140,7 @@ class GeminiNarrator:
         if not window.days and self.model in window.routes:
             window.routes.remove(self.model)
             window.routes.insert(0, self.model)
-        style = delivery_style(section, self.purpose, text)
+        style = delivery_style(section, self.purpose, text, pickup=pickup)
         for model in window.routes:
             cached = self._cache_path(model, style, text)
             if cached.is_file():
@@ -154,7 +154,7 @@ class GeminiNarrator:
                 return cached
         def speak(model):
             self.model = model
-            return self._synthesize(text, output, section)
+            return self._synthesize(text, output, style)
         try:
             Manager().run("speech", window.routes, self.primary_model, speak, prefer=window.success,
                           health=None if free_tier.enabled() else lambda m: self.client.models.get(model=m) if not m.startswith("cloud:") else None)
@@ -177,8 +177,7 @@ class GeminiNarrator:
         ).encode()).hexdigest()
         return self.cache_dir / f"{key}.wav"
 
-    def _synthesize(self, text: str, output: Path, section: str):
-        style = delivery_style(section, self.purpose, text)
+    def _synthesize(self, text: str, output: Path, style: str):
         cached = self._cache_path(self.model, style, text)
         free_tier.reserve(self.model, len((text + style).encode()) + 64)
         if self.model.startswith("cloud:"):
