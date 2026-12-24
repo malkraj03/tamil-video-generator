@@ -90,6 +90,26 @@ class ResearchRecovery(unittest.TestCase):
         self.assertTrue(fetch.call_args.kwargs["expanded"])
         self.assertIn(page(3)["url"], packet["sources"])
 
+    def test_no_question_retries_only_with_new_evidence(self):
+        self.engine.used_topics = []
+        self.engine._save_used_topics = Mock()
+        question = "What did steam engines power?"
+        for extra in (self.pages, [page(3)]):
+            with patch("gemini_engine.fetch_pages", side_effect=[self.pages, extra]) as fetch, \
+                    patch("gemini_engine._generate_with_retry", side_effect=[
+                        "Steam engine", "NONE", question, selection(4)]) as ask:
+                if extra == self.pages:
+                    with self.assertRaises(InsufficientResearch):
+                        self.engine.reference_first_short("Science")
+                    self.assertEqual(ask.call_count, 2)
+                    self.engine._save_used_topics.assert_not_called()
+                else:
+                    result = self.engine.reference_first_short("Science")
+                    self.assertIn(page(3)["sentences"][0], ask.call_args_list[2].args[2])
+                    self.assertEqual(ask.call_args.kwargs["route_kind"], "reference_selection")
+                    self.assertEqual((result["topic"], len(result["evidence"])), (question, 4))
+                self.assertTrue(fetch.call_args.kwargs["expanded"])
+
     def test_selection_charged_twice_then_rejected(self):
         with tempfile.TemporaryDirectory() as directory, patch("model_routing.STATE_DIR", Path(directory)), \
                 patch.dict(os.environ, AUTOMATION_STATE_GIT=""), patch("free_tier.enabled", return_value=True), \
@@ -280,6 +300,28 @@ class SpeechRecovery(unittest.TestCase):
                     cue("மீரா"), cue("மீரா"), cue("வரவில்லை")]):
             transcribe_voice([self.sa], engine=Mock())
         self.assertAlmostEqual(self.sa.spoken_cues[1]["start"], 16, delta=.1)
+
+    def test_romanized_tamil_rechecks_audio_without_prompting_with_script(self):
+        self.sa.sentence = "மணி அடிச்சது மீனா வந்தாள்"
+        repair = Mock()
+        with Sine(400).to_audio_segment(duration=1000).export(self.sa.audio_path, format="wav"), \
+                patch("caption_engine._generate_with_retry", side_effect=[
+                    cue("money adichadhu meena vandhaal"), cue(self.sa.sentence)]) as ask:
+            transcribe_voice([self.sa], engine=Mock(), repair=repair)
+        repair.assert_not_called()
+        retry = ask.call_args.args[2]
+        self.assertNotIn(self.sa.sentence, retry[0])
+        self.assertEqual(retry[1].inline_data.mime_type, "audio/wav")
+        self.assertEqual(self.sa.spoken_cues[0]["text"], self.sa.sentence)
+
+    def test_script_retry_cannot_approve_changed_name(self):
+        self.sa.sentence = "மணி அடிச்சது மீனா வந்தாள்"
+        with Sine(400).to_audio_segment(duration=1000).export(self.sa.audio_path, format="wav"), \
+                patch("caption_engine._generate_with_retry", side_effect=[
+                    cue("money adichadhu meena vandhaal"), cue("மணி அடிச்சது மீரா வந்தாள்")]), \
+                self.assertRaises(TranscriptMismatch):
+            transcribe_voice([self.sa], engine=Mock())
+        self.assertFalse(self.sa.spoken_cues)
 
     def test_redacted_diff(self):
         diff = comparison("மீரா 20", "மீரா மீரா 21")

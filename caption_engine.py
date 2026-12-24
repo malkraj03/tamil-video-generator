@@ -120,6 +120,17 @@ def _aligned_cues(raw, sa):
     return cues
 
 
+def _possible_romanization(sa, exc):
+    # Decide how to retry recognition, never whether to accept a transcript.
+    if not isinstance(exc, TranscriptMismatch) or not exc.heard:
+        return False
+    def counts(text):
+        return len(re.findall(r"[\u0b80-\u0bff]+", text)), len(re.findall(r"[A-Za-z]+", text))
+    tamil, latin = counts(sa.sentence)
+    heard_tamil, heard_latin = counts(exc.heard)
+    return tamil - heard_tamil >= 3 and heard_latin - latin >= 3
+
+
 def _verify_independent(sa, heard):
     directory = os.getenv("TAMIL_ASR_MODEL_DIR")
     if not directory:
@@ -188,8 +199,10 @@ def _transcribe_one(sa, engine, cache_dir):
             return
         except (ValueError, KeyError, TypeError):
             pass
-    prompt = ("Transcribe the actual speech in this recording, never guess missing words. Tamil in Tamil "
-              "script, English terms in Latin. Keep names together. Return JSON array of short phrases "
+    prompt = ("Transcribe the actual speech in this recording, never guess missing words. Write spoken Tamil "
+              "including colloquial dialogue and Tamil names in Tamil script throughout the entire clip. "
+              "No romanized Tamil or English sound-alikes. Use Latin letters only for actual English terms "
+              "in text. Keep names together. Return JSON array of short phrases "
               "(1-6 words each), each with start and end in decimal seconds relative to this clip, text "
               "verbatim, and en (faithful English translation preserving names, numbers and negation). "
               "Group short words into readable phrases, not flashes. Exclude silence; do not paraphrase the transcript.")
@@ -205,18 +218,24 @@ def _transcribe_one(sa, engine, cache_dir):
     try:
         raw = recognize(audio, "audio/mpeg", sa.duration_s, lambda raw: _aligned_cues(raw, sa))
         sa.spoken_cues = _aligned_cues(raw, sa)
-    except RejectedOutput:
+    except RejectedOutput as exc:
+        romanized = _possible_romanization(sa, exc)
+        if romanized:
+            record("RETRY_TAMIL_SCRIPT", segment=sa.scene_idx)
+            prompt += (" Listen again from scratch. The previous transcription switched scripts. "
+                       "Check every text field for Tamil written in Latin letters before returning JSON.")
         with open(sa.audio_path, "rb") as recording:
             clip = AudioSegment.from_file(recording).set_channels(1).set_frame_rate(24000)
-        # Cut only at real pauses. Offsets are measured milliseconds, not estimated word timings.
-        pauses = [(a+b)//2 for a, b in detect_silence(clip, min_silence_len=220, silence_thresh=-38, seek_step=10)]
         cuts = [0]
-        for target in range(16000, len(clip)-4000, 16000):
-            candidates = [p for p in pauses if abs(p-target) <= 5000 and cuts[-1]+4000 <= p <= len(clip)-4000]
-            if candidates:
-                cuts.append(min(candidates, key=lambda p: abs(p-target)))
-        if len(cuts) < 2 or len(cuts) > 8:
-            raise
+        # Keep language context for a script retry. Otherwise split only at real pauses.
+        if not romanized:
+            pauses = [(a+b)//2 for a, b in detect_silence(clip, min_silence_len=220, silence_thresh=-38, seek_step=10)]
+            for target in range(16000, len(clip)-4000, 16000):
+                candidates = [p for p in pauses if abs(p-target) <= 5000 and cuts[-1]+4000 <= p <= len(clip)-4000]
+                if candidates:
+                    cuts.append(min(candidates, key=lambda p: abs(p-target)))
+            if len(cuts) < 2 or len(cuts) > 8:
+                raise
         merged = []
         for a, b in zip(cuts, [*cuts[1:], len(clip)]):
             duration = (b-a)/1000

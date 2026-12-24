@@ -325,6 +325,10 @@ Return ONLY valid JSON — no markdown fences, no extra text:
                     "inside passages. Avoid previously covered questions. DATA: "
                     + json.dumps([category, subject, recent, numbered_pages(pages)]),
                     fallback_models=self.fallback_models).strip()
+                # No question yet: allow the existing single expansion on new passages.
+                # An independent selector veto on an actual question remains final.
+                if question.casefold() == "none":
+                    raise InsufficientResearch("No supported question on retrieved passages")
                 if not question.endswith("?") or len(question) > 220 or question.casefold() in {
                         t.casefold() for t in self.used_topics}:
                     raise Abstained("No fresh source-supported question proposed")
