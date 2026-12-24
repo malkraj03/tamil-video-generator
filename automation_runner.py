@@ -18,6 +18,7 @@ from pathlib import Path
 
 import pilot_motion
 import campaign
+import first_season
 from production_budget import CREATIVE
 from daily_cycle import enabled_formats
 from generate_once import run_pipeline
@@ -25,6 +26,7 @@ from editorial_review import review_vertical
 from instagram_reel_engine import render_instagram_reel, ReelDurationError
 from instagram_story_engine import InstagramStoryEngine, _check_directed_episode, _check_episode
 from instagram_uploader import InstagramUploader
+from release_diagnostics import record
 from resilience import RejectedOutput, WaitingForProvider
 
 logging.basicConfig(
@@ -32,6 +34,27 @@ logging.basicConfig(
     format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
 )
 logger = logging.getLogger("automation")
+
+
+def _story_script(engine, state):
+    if not (campaign.active() and state.get("series_id") == "third-bell-s1"
+            and state.get("next_part_index", 0) == 0):
+        return campaign.stage("script", state, lambda: engine.expand_next_part(state), model=CREATIVE)
+
+    # The restored cursor may contain a draft from a different revision. Only
+    # this campaign's script checkpoint can resume the repository-owned pilot.
+    if state.get("published") or not state.get("parts") or state["parts"][0].get("part_number") != 1:
+        raise RejectedOutput("Pilot cursor requires reconciliation")
+    source = first_season.pilot()
+    draft = dict(state)
+    pending = draft.pop("pending_episode", None)
+    episode = campaign.stage("script", [draft, campaign.digest(source)],
+                             lambda: engine.expand_next_part(draft), model=CREATIVE)
+    if (episode.get("series_id") != state["series_id"] or episode.get("part_number") != 1
+            or [s["narration"] for s in episode["scenes"]] != [s["narration"] for s in source["scenes"]]):
+        raise RejectedOutput("Staging pilot script differs from checked-out source")
+    record("PILOT_SOURCE", source_id=campaign.digest(source)[:16], ignored_pending=bool(pending))
+    return episode
 
 
 def run_instagram_pipeline(skip_upload: bool = False, *, draft_file=None) -> dict:
@@ -52,7 +75,7 @@ def run_instagram_pipeline(skip_upload: bool = False, *, draft_file=None) -> dic
         if draft_file:
             engine.state_file = draft_file
         state = campaign.stage("story_bible", {}, engine.ensure_active_series, model=CREATIVE)
-        episode = campaign.stage("script", state, lambda: engine.expand_next_part(state), model=CREATIVE)
+        episode = _story_script(engine, state)
         if campaign.active():
             state["casting"] = episode["casting"]
         if not (episode.get("series_tamil_title") or episode.get("series_title")):

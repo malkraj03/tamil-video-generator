@@ -18,6 +18,7 @@ from typing import Dict, List, Optional
 from moviepy.editor import AudioFileClip, CompositeAudioClip, concatenate_videoclips
 
 import campaign
+import first_season
 import pilot_motion
 from production_budget import STRUCTURED
 from config import (DELIVERY_VIDEO_PARAMS, INSTAGRAM_REEL_MAX_SECS, INSTAGRAM_REEL_MIN_SECS,
@@ -27,6 +28,8 @@ from video_engine import dialogue_mix, _infer_music_mood, score_cues, sound_acce
 from tts_engine import TTSEngine, HookTimingError
 from visual_engine import fetch_scene_videos, footage_manifest, require_motion_coverage
 from caption_engine import transcribe_voice, write_srt
+from release_diagnostics import record
+from resilience import RejectedOutput
 
 logger = logging.getLogger(__name__)
 
@@ -86,6 +89,17 @@ def _render(episode, run_id, purpose):
     if not scenes:
         logger.warning("Instagram reel render skipped: no scenes")
         return None
+
+    if purpose == "story" and campaign.active():
+        approved = episode.get("FINAL_APPROVED_SCRIPT", "")
+        spoken = " ".join(sentence for scene in scenes for sentence in scene["sentences"])
+        if not approved or approved.split() != spoken.split():
+            raise RejectedOutput("Narration input differs from editorial approval")
+        if pilot_motion.matches(episode):
+            original = [s["narration"] for s in first_season.pilot()["scenes"]]
+            lines = [s["narration"] for s in scenes]
+            record("PILOT_NARRATION", script_id=campaign.digest(lines)[:16],
+                   edited_scenes=[i for i, (old, new) in enumerate(zip(original, lines)) if old != new])
 
     queries = [sc.get("visual_query") or episode.get("theme", "cinematic drama")
                for sc in episode.get("scenes", []) if (sc.get("narration") or "").strip()]

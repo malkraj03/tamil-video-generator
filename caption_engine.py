@@ -160,7 +160,7 @@ def transcribe_voice(audios, engine=None, cache_dir=None, repair=None):
                     _verify_independent(sa, exc.heard)
                 if sa.speech_cache_path:
                     sa.speech_cache_path.unlink(missing_ok=True)
-                campaign.rejected_take(sa.take_inputs, reject=True)
+                campaign.rejected_take(sa.take_inputs, reject=True, pickup=sa.pickup)
                 if attempt or not repair or sa.pickup:
                     raise
                 repair(sa)
@@ -187,6 +187,7 @@ def _transcribe_one(sa, engine, cache_dir):
         rb"silence_start: ([0-9.]+).*?silence_end: ([0-9.]+)", encoded.stderr, re.S)]
     silent = any(b-a >= 5 or b-a >= sa.duration_s-.03 for a, b in intervals)
     record("AUDIO_STRUCTURE_FAILURE" if silent else "AUDIO_CHECK", segment=sa.scene_idx,
+           script_id=campaign.digest(sa.sentence)[:16], pickup=sa.pickup,
            duration=sa.duration_s, silence=intervals[:30], audio_id=hashlib.sha256(encoded.stdout).hexdigest()[:16])
     if silent:
         raise TranscriptMismatch("Excessive silence in recorded narration")
@@ -202,7 +203,8 @@ def _transcribe_one(sa, engine, cache_dir):
     prompt = ("Transcribe the actual speech in this recording, never guess missing words. Write spoken Tamil "
               "including colloquial dialogue and Tamil names in Tamil script throughout the entire clip. "
               "No romanized Tamil or English sound-alikes. Use Latin letters only for actual English terms "
-              "in text. Keep names together. Return JSON array of short phrases "
+              "in text. Separate names from titles and kinship words. Preserve quoted dialogue, "
+              "case endings, negations and changes of speaker. Return JSON array of short phrases "
               "(1-6 words each), each with start and end in decimal seconds relative to this clip, text "
               "verbatim, and en (faithful English translation preserving names, numbers and negation). "
               "Group short words into readable phrases, not flashes. Exclude silence; do not paraphrase the transcript.")
@@ -230,12 +232,17 @@ def _transcribe_one(sa, engine, cache_dir):
         # Keep language context for a script retry. Otherwise split only at real pauses.
         if not romanized:
             pauses = [(a+b)//2 for a, b in detect_silence(clip, min_silence_len=220, silence_thresh=-38, seek_step=10)]
-            for target in range(16000, len(clip)-4000, 16000):
+            targets = range(16000, len(clip)-4000, 16000)
+            # A fixed 16s cut can miss the only natural pause in a 21s chapter.
+            if sa.section == "Story" and len(targets) == 1:
+                targets = [len(clip)//2]
+            for target in targets:
                 candidates = [p for p in pauses if abs(p-target) <= 5000 and cuts[-1]+4000 <= p <= len(clip)-4000]
                 if candidates:
                     cuts.append(min(candidates, key=lambda p: abs(p-target)))
             if len(cuts) < 2 or len(cuts) > 8:
                 raise
+            record("RETRY_AT_PAUSES", segment=sa.scene_idx, cuts_ms=cuts[1:])
         merged = []
         for a, b in zip(cuts, [*cuts[1:], len(clip)]):
             duration = (b-a)/1000

@@ -17,5 +17,6 @@ def record(decision, **fields):
         return
     path = Path("temp/staging-diagnostics")
     path.mkdir(parents=True, exist_ok=True)
-    data = dict(decision=decision, destination=os.getenv("PRODUCTION_FORMAT"), **fields)
+    data = dict(decision=decision, destination=os.getenv("PRODUCTION_FORMAT"),
+                run_id=os.getenv("GITHUB_RUN_ID"), revision=os.getenv("GITHUB_SHA", "")[:12], **fields)
     (path / f"{uuid4().hex}.json").write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")

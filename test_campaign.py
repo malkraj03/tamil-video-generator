@@ -12,10 +12,14 @@ from unittest.mock import Mock, patch
 
 import campaign
 import daily_delivery as delivery
+import first_season
 import free_tier
+import instagram_reel_engine
 import model_routing
 import production_budget as budget
+from automation_runner import _story_script
 from daily_state import _cipher
+from instagram_story_engine import InstagramStoryEngine
 from recovery_check import due
 from render_review import DIMENSIONS
 from resilience import Manager, RejectedOutput, RoutesExhausted
@@ -210,6 +214,50 @@ class CampaignTests(unittest.TestCase):
         self.assertNotIn("instagram", self.finalize()["approved"])
         self.assertNotIn("staging-validation.json", self.saved)
 
+    def test_new_campaign_uses_current_pilot_and_resume_uses_its_checkpoint(self):
+        self.admit()
+        engine = InstagramStoryEngine.__new__(InstagramStoryEngine)
+        engine.state_file = self.root / "series.json"
+        old = dict(first_season.pilot(), series_id="third-bell-s1")
+        old["scenes"][0]["narration"] = "மீனா fuse-ஐக் கழட்டி மாமா கையில வச்சா."
+        state = dict(first_season.outline(), series_id=old["series_id"], next_part_index=0,
+                     pending_episode=old, published=[], casting={"voice": "Sulafat", "model": budget.VOICE})
+        with patch.dict(os.environ, GEMINI_TTS_MODEL=budget.VOICE):
+            episode = _story_script(engine, state)
+        self.assertEqual(episode["scenes"], first_season.pilot()["scenes"])
+        self.assertEqual(episode["casting"], state["casting"])
+        self.assertIs(state["pending_episode"], old)
+        self.assertEqual(state["next_part_index"], 0)
+        self.now += campaign.LEASE + 1
+        self.worker(2)
+        self.admit()
+        with patch.object(engine, "expand_next_part", side_effect=AssertionError("checkpoint not restored")):
+            self.assertEqual(_story_script(engine, state), episode)
+        with self.assertRaisesRegex(RejectedOutput, "cursor"):
+            _story_script(engine, dict(state, published=[{"part_number": 1}]))
+
+    def test_production_and_later_staging_parts_preserve_pending_copy(self):
+        self.admit()
+        engine = InstagramStoryEngine.__new__(InstagramStoryEngine)
+        for dry, number, series in (("false", 1, "third-bell-s1"), ("true", 2, "third-bell-s1"),
+                                    ("true", 1, "other")):
+            pending = dict(series_id=series, part_number=number, scenes=[{"narration": "pending"}])
+            state = dict(first_season.outline(), series_id=series, next_part_index=number-1,
+                         pending_episode=pending)
+            with self.subTest(dry=dry, number=number, series=series), patch.dict(os.environ, DRY_RUN=dry), \
+                    patch.object(engine, "save_state") as save:
+                self.assertEqual(_story_script(engine, state)["scenes"], pending["scenes"])
+                save.assert_not_called()
+
+    def test_changed_or_missing_approval_blocks_staging_before_media(self):
+        episode = dict(first_season.pilot(), series_id="third-bell-s1")
+        with patch("instagram_reel_engine.campaign.stage") as stage:
+            for script in ("", "different narration"):
+                episode["FINAL_APPROVED_SCRIPT"] = script
+                with self.assertRaisesRegex(RejectedOutput, "editorial approval"):
+                    instagram_reel_engine._render(episode, "test", "story")
+            stage.assert_not_called()
+
     def test_bad_take_not_reused_after_runner_restart(self):
         self.admit()
         inputs = ("text", "story", "voice", "story")
@@ -219,6 +267,13 @@ class CampaignTests(unittest.TestCase):
         self.worker(2)
         self.admit()
         self.assertTrue(campaign.rejected_take(inputs))
+        campaign.stage("pickup", inputs, lambda: "bad retake")
+        campaign.rejected_take(inputs, reject=True, pickup=True)
+        self.now += campaign.LEASE + 1
+        self.worker(3)
+        self.admit()
+        with self.assertRaisesRegex(RejectedOutput, "both rejected"):
+            campaign.rejected_take(inputs)
 
     def test_full_outage_exhausts_policy_not_quota(self):
         self.admit()

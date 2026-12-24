@@ -382,7 +382,8 @@ Its current narration measured {measured_seconds:.1f} seconds; target about 60 s
 Preserve the characters, scene count, visual_query values, part number, planted clue,
 earned twist and complete ending. Preserve any recurring sound or phrase and its changed meaning.
 Keep the visible clue, all-ages language and kind humour;
-do not replace the payoff with a next-part teaser. Keep natural Tamil-English dialogue. Add meaningful
+do not replace the payoff with a next-part teaser. Keep natural Tamil-English dialogue.
+Spell inflected loanwords entirely in Tamil. Separate quoted speech from attribution. Add meaningful
 dialogue or character action if short; remove repetition if long. No filler or silence.
 Return the same JSON object with revised narration and caption only.
 {json.dumps(episode, ensure_ascii=False)}"""

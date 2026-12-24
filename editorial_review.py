@@ -116,7 +116,9 @@ def review_vertical(engine, sheet, context, validate, *, factual, normalize=None
         schema = {"type": "OBJECT", "properties": fields, "required": list(fields)}
         instructions = ("Keep the first narration identical to one of the three hooks, 2-4 short words. "
                         "Use one of the three titles as part_title. " if factual else
-                        "Keep fictional framing and the exact season events and handoff. ")
+                        "Keep fictional framing and the exact season events and handoff. "
+                        "Preserve unflagged narration. Spell inflected loanwords entirely in Tamil, "
+                        "not Latin words joined to Tamil suffixes. Separate quoted speech from attribution. ")
         raw = request(engine, "Address every mandatory issue. Rewrite only copy, preserving spoken Tamil-English, "
                       "timing, evidence and shot order. Do not add facts. Return all metadata and exactly "
                       f"{len(old['scenes'])} scenes with only narration and overlay_text in order. "

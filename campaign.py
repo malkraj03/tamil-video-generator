@@ -16,7 +16,7 @@ import model_routing
 import production_budget as budget
 from daily_cycle import IST, enabled_formats
 from daily_state import _cipher, checkpoint
-from resilience import Manager, WaitingForProvider
+from resilience import Manager, RejectedOutput, WaitingForProvider
 
 
 WINDOW = 7 * 86400
@@ -65,16 +65,19 @@ def current(state, *, owner=True):
     return c
 
 
-def rejected_take(inputs, *, reject=False):
+def rejected_take(inputs, *, reject=False, pickup=False):
     """A rejected WAV must not be replayed from a prior worker's artifact."""
     if not active() or not inputs:
         return False
-    key = digest([os.environ["GITHUB_SHA"], os.environ["PRODUCTION_FORMAT"], "narration", inputs])
+    def key(stage):
+        return digest([os.environ["GITHUB_SHA"], os.environ["PRODUCTION_FORMAT"], stage, inputs])
     with budget.ledger() as state:
-        c = current(state)
+        stages = current(state)["stages"]
         if reject:
-            c["stages"][key]["status"] = "REJECTED"
-        return c["stages"].get(key, {}).get("status") == "REJECTED"
+            stages[key("pickup" if pickup else "narration")]["status"] = "REJECTED"
+        elif stages.get(key("pickup"), {}).get("status") == "REJECTED":
+            raise RejectedOutput("Narration and its pronunciation pickup were both rejected")
+        return stages.get(key("narration"), {}).get("status") == "REJECTED"
 
 
 def expired(c, now):

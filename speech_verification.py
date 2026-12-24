@@ -36,9 +36,10 @@ def tokens(text):
 
 # Fiction only. Never strip Tamil suffixes or fold similar letters globally.
 STORY_FORMS = {
-    "பால்கனி": "balcony", "ஃபியூஸ்": "fuse", "இன்டர்வல்": "interval",
+    "பால்கனி": "balcony", "ஃபியூஸ்": "fuse", "இன்டர்வல்": "interval", "இன்டர்வெல்": "interval",
     "அடிச்சுது": "அடிச்சது", "சொல்லாம": "சொல்லாமல்", "தடவ": "தடவை",
     "ஃபியூஸை": "fuse ஐ", "ஃபியூஸைக்": "fuse ஐக்", "பேர்தானே": "பேர் தானே",
+    "பேருதானே": "பேர் தானே",
 }
 LINKED_FORMS = {"மணியைப்": "ப", "நாற்காலியைத்": "த", "கடிகாரத்தைக்": "க"}
 

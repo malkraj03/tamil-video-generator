@@ -184,6 +184,8 @@ class SpeechRecovery(unittest.TestCase):
                 ("fuse ஐக் கண்டேன்", "ஃபியூஸைக் கண்டேன்"),
                 ("அடிச்சுது சொல்லாம தடவை", "அடிச்சது சொல்லாமல் தடவ"),
                 ("பேர்தானே", "பேரு தானே"),
+                ("பேர் தானே", "பேருதானே"),
+                ("interval நேரம்", "இன்டர்வெல் நேரம்"),
                 ("மணியைப் பார்த்தேன்", "மணியை பார்த்தேன்"),
                 ("நாற்காலியைத் தள்ளினாள்", "நாற்காலியை தள்ளினாள்"),
                 ("கடிகாரத்தைக் கண்டேன்", "கடிகாரத்தை கண்டேன்")]:
@@ -196,6 +198,9 @@ class SpeechRecovery(unittest.TestCase):
     def test_story_variants_do_not_hide_missing_or_changed_speech(self):
         for script, heard in [
                 ("காலி balcony", "காளி பால்கனி"),
+                ("காட்டு ன்னார்", "காட்டினார்"),
+                ("அடிச்சது", "இடிச்சது"),
+                ("பக்கம்", "பக்கமும்"),
                 ("fuse ஐக் கண்டேன்", "ஃபியூஸ் கண்டேன்"),
                 ("balcony interval", "பால்கனி"),
                 ("மணியைப் அடித்தாள்", "மணியை அடித்தாள்"),
@@ -314,6 +319,18 @@ class SpeechRecovery(unittest.TestCase):
                     cue("மீரா"), cue("மீரா"), cue("வரவில்லை")]):
             transcribe_voice([self.sa], engine=Mock())
         self.assertAlmostEqual(self.sa.spoken_cues[1]["start"], 16, delta=.1)
+
+    def test_story_uses_midpoint_pause_before_spending_a_pickup(self):
+        self.sa.duration_s = 21
+        audio = (Sine(400).to_audio_segment(duration=8000) + AudioSegment.silent(duration=500)
+                 + Sine(400).to_audio_segment(duration=12500))
+        repair = Mock()
+        with audio.export(self.sa.audio_path, format="wav"), patch("caption_engine._generate_with_retry",
+                side_effect=[cue("மீரா வந்தாள்"), cue("மீரா"), cue("வரவில்லை")]) as calls:
+            transcribe_voice([self.sa], engine=Mock(), repair=repair)
+        self.assertEqual(calls.call_count, 3)
+        self.assertAlmostEqual(self.sa.spoken_cues[1]["start"], 8.25, delta=.1)
+        repair.assert_not_called()
 
     def test_romanized_tamil_rechecks_audio_without_prompting_with_script(self):
         self.sa.sentence = "மணி அடிச்சது மீனா வந்தாள்"
