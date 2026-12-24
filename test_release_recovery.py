@@ -186,6 +186,9 @@ class SpeechRecovery(unittest.TestCase):
                 ("பேர்தானே", "பேரு தானே"),
                 ("பேர் தானே", "பேருதானே"),
                 ("interval நேரம்", "இன்டர்வெல் நேரம்"),
+                ("மணி சத்தம் கேட்டது", "மணி சத்தம் கேட்டுது"),
+                ("திரும்பிப் பார்க்கவே இல்லை", "திரும்பி பார்க்கவே இல்லை"),
+                ("மட்டும் தானே", "மட்டும்தானே"),
                 ("மணியைப் பார்த்தேன்", "மணியை பார்த்தேன்"),
                 ("நாற்காலியைத் தள்ளினாள்", "நாற்காலியை தள்ளினாள்"),
                 ("கடிகாரத்தைக் கண்டேன்", "கடிகாரத்தை கண்டேன்")]:
@@ -201,6 +204,11 @@ class SpeechRecovery(unittest.TestCase):
                 ("காட்டு ன்னார்", "காட்டினார்"),
                 ("அடிச்சது", "இடிச்சது"),
                 ("பக்கம்", "பக்கமும்"),
+                ("வைத்தாள்", "வைத்தான்"),
+                ("மீண்டும்", "மீண்டு"),
+                ("இங்கே நாம", "நீங்க நாவ"),
+                ("உன் கடிகாரம்", "உங்க கடிகாரம்"),
+                ("திரும்பிப் வந்தாள்", "திரும்பி வந்தாள்"),
                 ("fuse ஐக் கண்டேன்", "ஃபியூஸ் கண்டேன்"),
                 ("balcony interval", "பால்கனி"),
                 ("மணியைப் அடித்தாள்", "மணியை அடித்தாள்"),
@@ -331,6 +339,39 @@ class SpeechRecovery(unittest.TestCase):
         self.assertEqual(calls.call_count, 3)
         self.assertAlmostEqual(self.sa.spoken_cues[1]["start"], 8.25, delta=.1)
         repair.assert_not_called()
+
+    def test_lossless_retry_keeps_only_the_exact_half_at_original_times(self):
+        self.sa.sentence = "மணி சத்தம் கேட்டது மீனா வைத்தாள்"
+        self.sa.duration_s = 10
+        tone = Sine(400).to_audio_segment(duration=4750)
+        left = dict(start=.1, end=4.5, text="மணி சத்தம் கேட்டுது", en="Bell\n\nrang")
+        right = dict(start=5.1, end=9.5, text="மீனா வைத்தாள்", en="She placed it")
+        with (tone + AudioSegment.silent(duration=500) + tone).export(self.sa.audio_path, format="wav"):
+            for index, wrong in enumerate(("குரல்", "மீனா வைத்தான்")):
+                first = [left, right]
+                first[index] = dict(first[index], text=wrong)
+                correction = dict((left, right)[index], start=.1, end=4.5)
+                with self.subTest(index=index), patch("caption_engine._generate_with_retry",
+                        side_effect=[json.dumps(first), json.dumps([correction])]) as calls:
+                    transcribe_voice([self.sa], engine=Mock())
+                    self.assertEqual(calls.call_count, 2)
+                    for call in calls.call_args_list:
+                        prompt, part = call.args[2]
+                        self.assertNotIn(self.sa.sentence, prompt)
+                        self.assertEqual(part.inline_data.mime_type, "audio/wav")
+                        self.assertTrue(part.inline_data.data.startswith(b"RIFF"))
+                    self.assertEqual(self.sa.spoken_cues[0]["en"], "Bell rang")
+                    self.assertAlmostEqual(self.sa.spoken_cues[1]["start"], 5.1, delta=.02)
+                    self.assertEqual(self.sa.spoken_cues[0]["text"], left["text"])
+            with patch("caption_engine._generate_with_retry", side_effect=[
+                    json.dumps(first), cue("மீனா வைத்தான்")]), self.assertRaises(TranscriptMismatch):
+                transcribe_voice([self.sa], engine=Mock())
+            # Both ends match but words are absent at the cut. Neither half is trustworthy.
+            with patch("caption_engine._generate_with_retry", side_effect=[
+                    json.dumps([dict(left, text="மணி"), right]), cue("மணி"), cue("மீனா வைத்தாள்")]) as calls, \
+                    self.assertRaises(TranscriptMismatch):
+                transcribe_voice([self.sa], engine=Mock())
+            self.assertEqual(calls.call_count, 3)
 
     def test_romanized_tamil_rechecks_audio_without_prompting_with_script(self):
         self.sa.sentence = "மணி அடிச்சது மீனா வந்தாள்"

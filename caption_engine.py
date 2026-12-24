@@ -18,7 +18,7 @@ from pydub.silence import detect_silence
 import campaign
 from gemini_engine import GeminiEngine, _clean_json, _generate_with_retry
 from release_diagnostics import record
-from production_budget import BudgetHold
+from production_budget import BudgetHold, STRUCTURED
 from resilience import RejectedOutput, WaitingForProvider
 from speech_verification import comparison, independent_transcript, spoken_tokens, tokens
 
@@ -80,9 +80,10 @@ def translate_captions(audios, engine=None, cache_dir=None):
 
 
 class TranscriptMismatch(RejectedOutput):
-    def __init__(self, reason, heard=None):
+    def __init__(self, reason, heard=None, cues=None):
         super().__init__(reason)
         self.heard = heard
+        self.cues = cues
 
 
 class ASRDisagreement(RejectedOutput):
@@ -107,6 +108,8 @@ def _timed_cues(raw, duration):
         if not (all(isinstance(cue.get(k), str) and cue[k].strip() for k in ("text", "en"))
                 and len(cue["text"].split()) <= 8 and not re.search(r"[\u0b80-\u0bff]", cue["en"])):
             raise RejectedOutput("Invalid phrase length or caption translation")
+        for field in ("text", "en"):
+            cue[field] = re.sub(r"[\r\n]+", " ", cue[field])
         cue["end"] = end = min(b, duration)
     return cues
 
@@ -116,8 +119,30 @@ def _aligned_cues(raw, sa):
     heard = " ".join(c["text"] for c in cues)
     story = sa.section == "Story"
     if not tokens(heard) or spoken_tokens(sa.sentence, story) != spoken_tokens(heard, story):
-        raise TranscriptMismatch("Recorded speech disagrees with approved narration", heard)
+        raise TranscriptMismatch("Recorded speech disagrees with approved narration", heard, cues)
     return cues
+
+
+def _confirmed_half(sa, exc, cut):
+    """Keep an already exact, time-isolated prefix or suffix, never individual guessed words."""
+    if not isinstance(exc, TranscriptMismatch) or not exc.cues:
+        return {}
+    left = [cue for cue in exc.cues if cue["end"] <= cut]
+    right = [cue for cue in exc.cues if cue["start"] >= cut]
+    if not left or not right or len(left) + len(right) != len(exc.cues):
+        return {}
+    if (left[0]["start"] > 5 or cut - left[-1]["end"] > 5 or right[0]["start"] - cut > 5
+            or sa.duration_s - right[-1]["end"] > 5):
+        return {}
+    expected = spoken_tokens(sa.sentence, story=True)
+    prefix = spoken_tokens(" ".join(c["text"] for c in left), story=True)
+    suffix = spoken_tokens(" ".join(c["text"] for c in right), story=True)
+    front = 0 < len(prefix) < len(expected) and expected[:len(prefix)] == prefix
+    back = 0 < len(suffix) < len(expected) and expected[-len(suffix):] == suffix
+    # A gap or repetition at the cut is ambiguous; listen to both halves again.
+    if front == back:
+        return {}
+    return {0: left} if front else {1: right}
 
 
 def _possible_romanization(sa, exc):
@@ -146,13 +171,29 @@ def _verify_independent(sa, heard):
         raise ASRDisagreement("Independent recognition disagrees; review required")
 
 
+def _verify_take(sa, engine, cache_dir):
+    def recognize():
+        _transcribe_one(sa, engine, cache_dir)
+        _verify_independent(sa, " ".join(c["text"] for c in sa.spoken_cues))
+        return sa.spoken_cues
+
+    if not (sa.take_inputs and campaign.active()):
+        recognize()
+        return
+    # Narration and pickup stages already preserve the WAV. Bind cues to the
+    # actual take, not the pre-repair filename or the rejected take's hash.
+    key = [sa.sentence, sa.section, campaign.file_hash(sa.audio_path), bool(os.getenv("TAMIL_ASR_MODEL_DIR"))]
+    cues = campaign.stage("speech_validation", key, recognize, model=STRUCTURED)
+    sa.spoken_cues = _aligned_cues(json.dumps(cues), sa)
+
+
 def transcribe_voice(audios, engine=None, cache_dir=None, repair=None):
     engine = engine or GeminiEngine()
     for sa in audios:
         for attempt in range(2):
             sa.spoken_cues = ()
             try:
-                _transcribe_one(sa, engine, cache_dir)
+                _verify_take(sa, engine, cache_dir)
             except TranscriptMismatch as exc:
                 if exc.heard is not None:
                     record("TRANSCRIPT_MISMATCH", segment=sa.scene_idx, duration=sa.duration_s,
@@ -166,6 +207,9 @@ def transcribe_voice(audios, engine=None, cache_dir=None, repair=None):
                 repair(sa)
             except BudgetHold:
                 raise
+            except ASRDisagreement:
+                sa.spoken_cues = ()
+                raise
             except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
                 record("AUDIO_STRUCTURE_FAILURE", segment=sa.scene_idx)
                 raise
@@ -174,14 +218,15 @@ def transcribe_voice(audios, engine=None, cache_dir=None, repair=None):
                        segment=sa.scene_idx)
                 raise
             else:
-                _verify_independent(sa, " ".join(c["text"] for c in sa.spoken_cues))
                 break
 
 
 def _transcribe_one(sa, engine, cache_dir):
     # Check the isolated voice stem; background music can hide a missing passage.
+    story = sa.section == "Story"
     encoded = subprocess.run(["ffmpeg", "-nostdin", "-v", "info", "-nostats", "-i", str(sa.audio_path),
-        "-vn", "-af", "silencedetect=noise=-50dB:d=0.3", "-ac", "1", "-ar", "24000", "-f", "mp3", "-"],
+        "-vn", "-af", "silencedetect=noise=-50dB:d=0.3", "-ac", "1", "-ar", "24000",
+        "-f", "s16le" if story else "mp3", "-"],
         capture_output=True, check=True, timeout=120)
     intervals = [(float(a), float(b)) for a, b in re.findall(
         rb"silence_start: ([0-9.]+).*?silence_end: ([0-9.]+)", encoded.stderr, re.S)]
@@ -189,9 +234,15 @@ def _transcribe_one(sa, engine, cache_dir):
     record("AUDIO_STRUCTURE_FAILURE" if silent else "AUDIO_CHECK", segment=sa.scene_idx,
            script_id=campaign.digest(sa.sentence)[:16], pickup=sa.pickup,
            duration=sa.duration_s, silence=intervals[:30], audio_id=hashlib.sha256(encoded.stdout).hexdigest()[:16])
-    if silent:
+    if silent or not encoded.stdout:
         raise TranscriptMismatch("Excessive silence in recorded narration")
     audio = encoded.stdout
+    clip = None
+    if story:
+        # Preserve weak final consonants and avoid MP3 encoder delay on short utterances.
+        clip = AudioSegment(data=audio, sample_width=2, frame_rate=24000, channels=1)
+        with clip.export(format="wav") as wav:
+            audio = wav.read()
     key = hashlib.sha256(b"spoken-cues-v1" + audio + sa.sentence.encode()).hexdigest()
     cached = cache_dir / (key + ".json") if cache_dir else None
     if cached and cached.exists():
@@ -208,6 +259,10 @@ def _transcribe_one(sa, engine, cache_dir):
               "(1-6 words each), each with start and end in decimal seconds relative to this clip, text "
               "verbatim, and en (faithful English translation preserving names, numbers and negation). "
               "Group short words into readable phrases, not flashes. Exclude silence; do not paraphrase the transcript.")
+    if story:
+        prompt += (" This is Tamil storytelling. Use standard Tamil spelling for the words actually spoken. "
+                   "Listen for short and long vowels, doubled consonants, final consonants and gender endings. "
+                   "Do not infer pronouns or gender from the surrounding story. Keep each phrase to 1-4 words.")
     schema = {"type": "ARRAY", "items": {"type": "OBJECT", "required": ["start", "end", "text", "en"],
               "properties": {k: {"type": "NUMBER" if k in ("start", "end") else "STRING"}
                              for k in ("start", "end", "text", "en")}}}
@@ -218,23 +273,28 @@ def _transcribe_one(sa, engine, cache_dir):
             fallback_models=engine.fallback_models, route_kind="spoken_captions",
             validate_response=validate, response_schema=schema)
     try:
-        raw = recognize(audio, "audio/mpeg", sa.duration_s, lambda raw: _aligned_cues(raw, sa))
+        raw = recognize(audio, "audio/wav" if story else "audio/mpeg", sa.duration_s,
+                        lambda raw: _aligned_cues(raw, sa))
         sa.spoken_cues = _aligned_cues(raw, sa)
     except RejectedOutput as exc:
+        if isinstance(exc, TranscriptMismatch) and exc.heard:
+            record("FULL_CLIP_MISMATCH", segment=sa.scene_idx, pickup=sa.pickup,
+                   **comparison(sa.sentence, exc.heard, story=story))
         romanized = _possible_romanization(sa, exc)
         if romanized:
             record("RETRY_TAMIL_SCRIPT", segment=sa.scene_idx)
             prompt += (" Listen again from scratch. The previous transcription switched scripts. "
                        "Check every text field for Tamil written in Latin letters before returning JSON.")
-        with open(sa.audio_path, "rb") as recording:
-            clip = AudioSegment.from_file(recording).set_channels(1).set_frame_rate(24000)
+        if clip is None:
+            with open(sa.audio_path, "rb") as recording:
+                clip = AudioSegment.from_file(recording).set_channels(1).set_frame_rate(24000)
         cuts = [0]
         # Keep language context for a script retry. Otherwise split only at real pauses.
         if not romanized:
             pauses = [(a+b)//2 for a, b in detect_silence(clip, min_silence_len=220, silence_thresh=-38, seek_step=10)]
             targets = range(16000, len(clip)-4000, 16000)
             # A fixed 16s cut can miss the only natural pause in a 21s chapter.
-            if sa.section == "Story" and len(targets) == 1:
+            if story and 8000 <= len(clip) <= 36000:
                 targets = [len(clip)//2]
             for target in targets:
                 candidates = [p for p in pauses if abs(p-target) <= 5000 and cuts[-1]+4000 <= p <= len(clip)-4000]
@@ -242,9 +302,14 @@ def _transcribe_one(sa, engine, cache_dir):
                     cuts.append(min(candidates, key=lambda p: abs(p-target)))
             if len(cuts) < 2 or len(cuts) > 8:
                 raise
-            record("RETRY_AT_PAUSES", segment=sa.scene_idx, cuts_ms=cuts[1:])
+            record("RETRY_AT_PAUSES", segment=sa.scene_idx, pickup=sa.pickup, cuts_ms=cuts[1:])
+        confirmed = _confirmed_half(sa, exc, cuts[1]/1000) if story and len(cuts) == 2 else {}
         merged = []
-        for a, b in zip(cuts, [*cuts[1:], len(clip)]):
+        for index, (a, b) in enumerate(zip(cuts, [*cuts[1:], len(clip)])):
+            if index in confirmed:
+                merged.extend(confirmed[index])
+                record("VERIFIED_AUDIO_SPAN", segment=sa.scene_idx, pickup=sa.pickup, start_ms=a, end_ms=b)
+                continue
             duration = (b-a)/1000
             with clip[a:b].export(format="wav") as wav:
                 raw = recognize(wav.read(), "audio/wav", duration, lambda text: _timed_cues(text, duration))

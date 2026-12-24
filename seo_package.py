@@ -258,7 +258,14 @@ def make_package(path, role, production, report, captions, *, engine=None, previ
     fixes = ""
     last_draft = None
     for _ in range(2):
-        draft = ask(instructions + fixes)
+        try:
+            draft = ask(instructions + fixes)
+        except json.JSONDecodeError:
+            fixes = "\nThe prior response was not JSON. Return a single valid JSON object only."
+            continue
+        if not isinstance(draft, dict):
+            fixes = "\nReturn a single JSON object with the requested destination fields."
+            continue
         if draft == last_draft:
             raise ValueError("Rejected SEO draft was not revised")
         last_draft = json.loads(json.dumps(draft))
@@ -278,8 +285,9 @@ def make_package(path, role, production, report, captions, *, engine=None, previ
                      "assess caption's opening as title. Return JSON {scores:{criterion:number}, issues:[strings]}. "
                      "Criteria: " + ", ".join(CRITERIA) + "\nDATA:" + json.dumps([facts, draft], ensure_ascii=False),
                      "seo_review")
-        scores, issues = result["scores"], result["issues"]
-        if (not isinstance(issues, list) or set(scores) != set(CRITERIA)
+        scores = result.get("scores") if isinstance(result, dict) else None
+        issues = result.get("issues") if isinstance(result, dict) else None
+        if (not isinstance(issues, list) or not isinstance(scores, dict) or set(scores) != set(CRITERIA)
                 or not all(type(x) in (float, int) and 0 <= x <= 10 for x in scores.values())):
             raise ValueError("Malformed SEO review")
         if min(scores.values()) >= SEO_MIN_SCORE and not issues:

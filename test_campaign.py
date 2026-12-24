@@ -18,6 +18,7 @@ import instagram_reel_engine
 import model_routing
 import production_budget as budget
 from automation_runner import _story_script
+from caption_engine import TranscriptMismatch, transcribe_voice
 from daily_state import _cipher
 from instagram_story_engine import InstagramStoryEngine
 from recovery_check import due
@@ -25,6 +26,7 @@ from render_review import DIMENSIONS
 from resilience import Manager, RejectedOutput, RoutesExhausted
 from seo_package import upload_fields
 from test_resilience import http
+from tts_engine import SentenceAudio
 
 
 class CampaignTests(unittest.TestCase):
@@ -257,6 +259,37 @@ class CampaignTests(unittest.TestCase):
                 with self.assertRaisesRegex(RejectedOutput, "editorial approval"):
                     instagram_reel_engine._render(episode, "test", "story")
             stage.assert_not_called()
+
+    def test_verified_pickup_checkpoint_is_bound_to_replacement_audio(self):
+        self.admit()
+        path = self.root / "take.wav"
+        text = "மீனா வைத்தாள்"
+        inputs = (text, "Story", "Sulafat", "story")
+        sa = SentenceAudio(text, path, 2, 0, "Story", take_inputs=inputs)
+        path.write_bytes(b"original")
+        campaign.stage("narration", inputs, lambda: "original", lambda _: [path])
+        def repair(track):
+            path.write_bytes(b"replacement")
+            campaign.stage("pickup", inputs, lambda: "replacement", lambda _: [path])
+            track.pickup = True
+        def recognize(track, *_):
+            if not track.pickup:
+                raise TranscriptMismatch("wrong", "மீனா வைத்தான்")
+            track.spoken_cues = [dict(start=0, end=1, text=text, en="Meena placed it")]
+        with patch.dict(os.environ, TAMIL_ASR_MODEL_DIR=""), \
+                patch("caption_engine._transcribe_one", side_effect=recognize) as calls:
+            transcribe_voice([sa], engine=Mock(), repair=repair)
+            self.assertEqual(calls.call_count, 2)
+            self.now += campaign.LEASE + 1
+            self.worker(2)
+            self.admit()
+            sa.spoken_cues = ()
+            transcribe_voice([sa], engine=Mock())
+            self.assertEqual(calls.call_count, 2)
+            self.assertEqual(sa.spoken_cues[0]["text"], text)
+            path.write_bytes(b"another recording")
+            transcribe_voice([sa], engine=Mock())
+            self.assertEqual(calls.call_count, 3)
 
     def test_bad_take_not_reused_after_runner_restart(self):
         self.admit()

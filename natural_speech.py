@@ -89,6 +89,9 @@ def delivery_style(section: str, purpose: str, text: str = "", *, pickup=False) 
     if purpose == "story":
         base += (
             "Tell an intimate fictional story with understated emotion. "
+            "Use the written Tamil forms exactly, not dialect substitutions. Pronounce the ends "
+            "of words clearly, especially consonants, case markers, pronouns and gender endings. "
+            "Pause briefly between sentences. Change language only where the text does. "
             "Let the meaning and dialogue guide the feeling. Tenderness should be gentle, "
             "surprise a small shift in emphasis; avoid performing every line as a climax. "
             "When a familiar detail returns, let its new meaning change the emphasis. "

@@ -20,7 +20,6 @@ from moviepy.editor import AudioFileClip, CompositeAudioClip, concatenate_videoc
 import campaign
 import first_season
 import pilot_motion
-from production_budget import STRUCTURED
 from config import (DELIVERY_VIDEO_PARAMS, INSTAGRAM_REEL_MAX_SECS, INSTAGRAM_REEL_MIN_SECS,
                     SHORT_MIN_SECS, SHORT_MAX_SECS, VIDEO_DIR, TEMP_DIR)
 from shorts_engine import SHORT_HEIGHT, SHORT_WIDTH, _THEMES, _vertical_narration_clip
@@ -129,16 +128,7 @@ def _render(episode, run_id, purpose):
         return None
 
     # Preserve the twist and ending. Never truncate a story to fit the limit.
-    if not campaign.active():
-        transcribe_voice(sentence_audios, cache_dir=TEMP_DIR / "caption_cache", repair=tts.repair_chapter)
-    else:
-        for sa in sentence_audios:
-            def recognize(sa=sa):
-                transcribe_voice([sa], cache_dir=TEMP_DIR / "caption_cache", repair=tts.repair_chapter)
-                return dict(duration=sa.duration_s, cues=sa.spoken_cues)
-            result = campaign.stage("speech_validation", [sa.sentence, campaign.file_hash(sa.audio_path),
-                bool(os.getenv("TAMIL_ASR_MODEL_DIR"))], recognize, lambda _, sa=sa: [sa.audio_path], model=STRUCTURED)
-            sa.spoken_cues, sa.duration_s = result["cues"], result["duration"]
+    transcribe_voice(sentence_audios, cache_dir=TEMP_DIR / "caption_cache", repair=tts.repair_chapter)
     combined_audio = tts.combine_audio(sentence_audios, run_id)
     total = sum(sa.clip_duration_s for sa in sentence_audios)
     min_secs, max_secs = ((INSTAGRAM_REEL_MIN_SECS, INSTAGRAM_REEL_MAX_SECS) if purpose == "story"

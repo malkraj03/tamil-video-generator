@@ -234,6 +234,17 @@ Neither a green push check nor the recovery check grants approval.
 
 ## Automatic recovery
 
+Story recognition uses the isolated 24 kHz mono WAV, not the music mix or an
+MP3 transcode. On a mismatch, a pause can split the retry. If exactly one
+side already matches the corresponding script prefix or suffix and no cue
+crosses the pause, its original timed words are kept. Ambiguous boundaries
+require both sides to be recognized again. The complete merged recording
+must still match the approved narration after conservative normalization;
+similarity is diagnostic only. The recognizer never receives the script.
+Each pronunciation pickup has its own audio-bound validation checkpoint.
+`FULL_CLIP_MISMATCH` in staging diagnostics describes the first pass, not
+necessarily a failed take; `TRANSCRIPT_MISMATCH` reports a rejected take.
+
 Shorts correct planned timing and hook metadata before editorial review. A
 malformed plan gets one targeted rewrite on the same evidence before switching
 leads. FFmpeg can adjust a near-miss spoken hook by up to 8% in tempo without

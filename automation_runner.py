@@ -37,15 +37,15 @@ logger = logging.getLogger("automation")
 
 
 def _story_script(engine, state):
-    if not (campaign.active() and state.get("series_id") == "third-bell-s1"
-            and state.get("next_part_index", 0) == 0):
+    try:
+        source = first_season.staging_pilot(state) if campaign.active() else None
+    except ValueError as exc:
+        raise RejectedOutput(str(exc)) from exc
+    if source is None:
         return campaign.stage("script", state, lambda: engine.expand_next_part(state), model=CREATIVE)
 
     # The restored cursor may contain a draft from a different revision. Only
     # this campaign's script checkpoint can resume the repository-owned pilot.
-    if state.get("published") or not state.get("parts") or state["parts"][0].get("part_number") != 1:
-        raise RejectedOutput("Pilot cursor requires reconciliation")
-    source = first_season.pilot()
     draft = dict(state)
     pending = draft.pop("pending_episode", None)
     episode = campaign.stage("script", [draft, campaign.digest(source)],

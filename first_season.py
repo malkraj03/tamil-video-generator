@@ -36,14 +36,25 @@ def outline():
                        for i, (t, h, s, c) in enumerate(ARCS, 1)])
 
 
+def staging_pilot(state):
+    """Preflight and generation must select the same source, never reset a published cursor."""
+    if state.get("series_id") != "third-bell-s1" or state.get("next_part_index", 0) != 0:
+        return None
+    parts = state.get("parts")
+    if (state.get("published") or not isinstance(parts, list) or not parts
+            or not isinstance(parts[0], dict) or parts[0].get("part_number") != 1):
+        raise ValueError("Pilot cursor requires reconciliation")
+    return pilot()
+
+
 def pilot():
     beats = [
-        (7, "மணி சத்தம் கேட்டது. மீனா ஃபியூஸைக் கழட்டி மாமா கையில் வைத்தாள். மின்சாரம் இல்லை. ஆனாலும் மீண்டும் மணி சத்தம் கேட்டது.", "Again?", "brass bell swinging", "Meena", "startled, testing", "Macro on a swinging brass lip; rack focus to the loose fuse in an open palm.", "two separated brass strikes"),
+        (7, "மணி சத்தம் கேட்டது. மீனா கழற்றிய ஃபியூஸ் இப்போது மாமா கையில். மின்சாரம் இல்லை. ஆனாலும் மீண்டும் மணி சத்தம் கேட்டது.", "Again?", "brass bell swinging", "Meena", "startled, testing", "Macro on a swinging brass lip; rack focus to the loose fuse in an open palm.", "two separated brass strikes"),
         (9, "ரவி மாமா திரும்பிப் பார்க்கவே இல்லை. காலி பால்கனியை நோக்கி ஒரு நாற்காலியைத் திருப்பினார். அது அம்மாவின் வழக்கமான இடம்.", "One empty seat", "empty theater seats", "Ravi", "concealing tenderness", "Slow pan along damp seat backs; a carpenter turns just one chair toward the aisle.", "one wooden scrape"),
-        (9, "‘மாமா, இங்கே நாம மட்டும் தானே?’ பதில் இல்லை. ரவி மாமா சொன்னார், ‘மீனா, உன் கடிகாரத்தைக் காட்டு.’ சரியாக இடைவேளை நேரம்.", "Interval time", "wrist watch hand", "Meena, Ravi", "suspicion", "Over her shoulder drift from the silver watch to his fingers counting two beats.", "rain against tin"),
-        (10, "மூணாவது மணி. இம்முறை மீனா மேலே பார்க்கல. கீழே சிந்தியிருந்த டீயில ஒரு கோடு நகர்ந்தது. மெல்லிய பருத்திக் கயிறு.", "Watch the tea", "rope pulling puddle", "Meena", "curiosity replaces fear", "Ground-level push along a ripple; reveal a wet cotton cord, not a reflection of a person.", "third bell, then silence"),
-        (10, "‘கரண்ட் இல்லாம எப்படி அடிக்குதுன்னு இப்போ தெரியுது. ஆனா யாரு இழுக்கறாங்க?’ கயிறு ticket counter கம்பிக்குக் கீழே போச்சு.", "Not electricity", "ticket booth grille", "Meena", "quiet certainty", "Track the cord to the east grille. Stay on her watch hand rather than cutting to an unknown face.", "cord brushing iron"),
-        (12, "அந்தப் பக்கம் இழுத்தாங்க. இந்தப் பக்கம் மீனா விடல. நடுவில ஒரு முடிச்சு அவ கைல சிக்கிச்சு. ரவி மாமா முதல் தடவையா அவ கண்ணைப் பார்த்தார். ‘அதை அவுக்காதே.’", "Don't untie it", "hands rope knot", "Meena, Ravi", "recognition and restraint", "Tight two-shot through grille; stop on the knot pinched between thumb and forefinger.", "one short inhale; cut to room tone"),
+        (9, "‘மாமா, வேறு யாராவது உள்ளே இருக்கிறார்களா?’ பதில் இல்லை. ரவி மாமா சொன்னார், ‘மீனா, மணி என்ன என்று பார்.’ சரியாக இடைவேளை நேரம்.", "Interval time", "wrist watch hand", "Meena, Ravi", "suspicion", "Over her shoulder drift from the silver watch to his fingers counting two beats.", "rain against tin"),
+        (10, "மூன்றாவது மணி. இந்த முறை மீனா மேலே பார்க்கவில்லை. தரையில் சிந்திய தேநீரில் ஒரு கோடு நகர்ந்தது. அது ஒரு மெல்லிய பருத்திக் கயிறு.", "Watch the tea", "rope pulling puddle", "Meena", "curiosity replaces fear", "Ground-level push along a ripple; reveal a wet cotton cord, not a reflection of a person.", "third bell, then silence"),
+        (10, "‘மின்சாரம் இல்லாமல் மணி எப்படி ஒலிக்கிறது என்று புரிகிறது. ஆனால் கயிறை இழுப்பது யார்?’ கயிறு டிக்கெட் கவுண்டர் கம்பிக்குக் கீழே சென்றது.", "Not electricity", "ticket booth grille", "Meena", "quiet certainty", "Track the cord to the east grille. Stay on her watch hand rather than cutting to an unknown face.", "cord brushing iron"),
+        (12, "மறுபக்கம் யாரோ இழுத்தார்கள். மீனா விடவில்லை. ஒரு முடிச்சு அவள் விரல்களில் சிக்கியது. முதல் முறையாக ரவி மாமா அவள் கண்களைப் பார்த்தார். ‘அந்த முடிச்சை அவிழ்க்காதே.’", "Don't untie it", "hands rope knot", "Meena, Ravi", "recognition and restraint", "Tight two-shot through grille; stop on the knot pinched between thumb and forefinger.", "one short inhale; cut to room tone"),
     ]
     scenes = []
     for i, (seconds, line, overlay, query, cast, emotion, camera, sound) in enumerate(beats, 1):

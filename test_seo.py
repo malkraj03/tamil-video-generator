@@ -62,6 +62,22 @@ class SeoTests(unittest.TestCase):
                     self.assertIn("https://museum.example/fact", public["description"])
                 self.assertEqual(result["transcript"]["file"], caps.name)
 
+    def test_malformed_draft_uses_existing_revision_and_still_requires_review(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "vertical.mp4"
+            path.write_bytes(b"fixture")
+            caps = path.with_suffix(".ta.srt")
+            caps.write_text("1\n00:00:00,000 --> 00:00:01,000\nதமிழ்")
+            story = dict(series_id="bell-s1", series_title="Third Bell", part_number=1, part_title="Bell")
+            report = dict(status="APPROVED", role="vertical", sha256=seo.digest(path), duration=2, scores={})
+            draft = json.dumps(fixture("vertical", seo._series(story)))
+            engine = SimpleNamespace(client=None, model_name="fixture", fallback_models=[])
+            with patch("seo_package._research", return_value=[]), patch("subprocess.check_output", return_value=b"frame"), \
+                    patch("seo_package._generate_with_retry", side_effect=["{", draft, "{}"]) as ask:
+                with self.assertRaisesRegex(ValueError, "Malformed SEO review"):
+                    seo.make_package(path, "vertical", story, report, caps, engine=engine)
+                self.assertEqual([c.kwargs["route_kind"] for c in ask.call_args_list], ["seo", "seo", "seo_review"])
+
     def test_review_is_not_replaced_by_an_average_or_an_unchanged_revision(self):
         copy = fixture("short", None)
         with tempfile.TemporaryDirectory() as tmp:

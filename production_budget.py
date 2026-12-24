@@ -46,6 +46,7 @@ def failure_status(exc):
 
 def staging_preflight():
     """Check the real runner before consuming its single staging admission."""
+    import first_season
     from natural_speech import select_narration_profile
     from instagram_story_engine import InstagramStoryEngine, _check_directed_episode
     from visual_engine import require_motion_source
@@ -71,7 +72,10 @@ def staging_preflight():
         try:
             state = InstagramStoryEngine().load_state() or {}
             pending = state.get("pending_episode")
-            if pending:
+            source = first_season.staging_pilot(state) if os.getenv("STAGING_CAMPAIGN") == "true" else None
+            if source is not None:
+                _check_directed_episode(json.dumps(source), 1)
+            elif pending:
                 _check_directed_episode(json.dumps(pending), state["next_part_index"] + 1)
                 if pending.get("series_id") != state["series_id"]:
                     raise ValueError("Pending Reel belongs to a different series")
