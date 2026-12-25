@@ -406,8 +406,13 @@ def finalize():
         except TransferHold:
             with budget.ledger() as state:
                 c = current(state)
-                move(c, "WAITING_FOR_PROVIDER")
-                c.update(next_retry_at=time.time()+300, lease_until=0)
+                # An unavailable sibling artifact must not make a rejected take retryable.
+                if any(f["status"] in STOP for dest, f in c["failures"].items() if dest not in c["approved"]):
+                    conclude(c, time.time())
+                else:
+                    move(c, "WAITING_FOR_PROVIDER")
+                    retry = max([time.time()+300, *(f["next_retry_at"] for f in c["failures"].values())])
+                    c.update(next_retry_at=retry, lease_until=0)
             return c
         with budget.ledger() as state:
             c = current(state)

@@ -367,10 +367,12 @@ class TTSEngine:
                 lambda: actor.synthesize(sa.sentence, sa.audio_path, sa.section, pickup=True).name,
                 lambda _: [sa.audio_path], model=actor.primary_model)
             sa.speech_cache_path = actor.cache_dir / name
-            sa.pickup = True
         else:
             sa.speech_cache_path = actor.synthesize(sa.sentence, sa.audio_path, sa.section, pickup=True)
+        sa.pickup = True
         sa.duration_s = self._duration(sa.audio_path)
+        if sa.duration_s <= 0:
+            raise ValueError("Pronunciation pickup returned empty audio")
         if self._narrator.purpose == "short" and sa.section == "Hook":
             sa.duration_s = _fit_hook(sa.audio_path, sa.duration_s)
 

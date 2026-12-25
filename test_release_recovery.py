@@ -12,7 +12,7 @@ from pydub import AudioSegment
 from pydub.generators import Sine
 
 import fact_short
-from caption_engine import ASRDisagreement, TranscriptMismatch, _aligned_cues, transcribe_voice
+from caption_engine import ASRDisagreement, InvalidTranscript, TranscriptMismatch, _aligned_cues, transcribe_voice
 from gemini_engine import GeminiEngine
 from natural_speech import delivery_style
 from production_budget import BudgetHold
@@ -157,8 +157,8 @@ class ResearchRecovery(unittest.TestCase):
             engine.reference_first_short.assert_called_once()
 
 
-def cue(text):
-    return json.dumps([dict(start=0, end=.8, text=text, en="Test")])
+def cue(text, end=.8):
+    return json.dumps([dict(start=0, end=end, text=text, en="Test")])
 
 
 class SpeechRecovery(unittest.TestCase):
@@ -265,6 +265,23 @@ class SpeechRecovery(unittest.TestCase):
         self.assertFalse(second.exists())
         self.assertTrue(good.exists())
 
+    def test_truncated_riff_cache_does_not_block_fresh_speech(self):
+        with patch("natural_speech.GEMINI_API_KEY", "fixture"), patch("natural_speech.genai.Client") as client, \
+                patch("free_tier.enabled", return_value=True), patch("free_tier.reserve") as debit, \
+                patch("model_routing.STATE_DIR", self.root), patch.dict(os.environ, AUTOMATION_STATE_GIT=""):
+            engine = TTSEngine(output_dir=self.root, purpose="story", expressive_voice="Sulafat", provider="gemini")
+            speaker = engine._narrator
+            text = self.sa.sentence
+            cached = speaker._cache_path(speaker.model, delivery_style("Story", "story", text), text)
+            cached.write_bytes(b"RIFF1234WAVE")
+            with Sine(440).to_audio_segment(duration=1000).export(format="wav") as wav:
+                valid = wav.read()
+            client.return_value.interactions.create.return_value.output_audio.data = base64.b64encode(valid)
+            speaker.synthesize(text, self.sa.audio_path, "Story")
+            debit.assert_called_once()
+            self.assertEqual(cached.read_bytes(), valid)
+            self.assertEqual(self.sa.audio_path.read_bytes(), valid)
+
     def test_real_reel_callback_replaces_cached_stem_and_rechecks_cues(self):
         with patch("natural_speech.GEMINI_API_KEY", "fixture"), patch("natural_speech.genai.Client") as client, \
                 patch("model_routing.STATE_DIR", self.root), patch.dict(os.environ, AUTOMATION_STATE_GIT=""), \
@@ -333,9 +350,43 @@ class SpeechRecovery(unittest.TestCase):
         self.sa.duration_s = 32
         with (tone + AudioSegment.silent(duration=1000) + tone).export(self.sa.audio_path, format="wav"), \
                 patch("caption_engine._generate_with_retry", side_effect=[
-                    cue("மீரா"), cue("மீரா"), cue("வரவில்லை")]):
+                    cue("மீரா"), cue("மீரா", 15), cue("வரவில்லை", 15)]):
             transcribe_voice([self.sa], engine=Mock())
         self.assertAlmostEqual(self.sa.spoken_cues[1]["start"], 16, delta=.1)
+
+    def test_invalid_short_caption_retries_audio_not_voice_and_ignores_bad_cache(self):
+        repair = Mock()
+        cache = self.root / "not-a-directory"
+        cache.touch()
+        with Sine(400).to_audio_segment(duration=1000).export(self.sa.audio_path, format="wav"), \
+                patch("caption_engine._generate_with_retry", side_effect=[
+                    "[]", cue(self.sa.sentence)]) as ask:
+            transcribe_voice([self.sa], engine=Mock(), repair=repair, cache_dir=cache)
+        self.assertEqual(ask.call_count, 2)
+        self.assertEqual(ask.call_args_list[0].args[2][1].inline_data.data,
+                         ask.call_args_list[1].args[2][1].inline_data.data)
+        repair.assert_not_called()
+        self.assertEqual(self.sa.spoken_cues[0]["text"], self.sa.sentence)
+
+    def test_empty_provider_response_uses_one_more_caption_debit_not_a_pickup(self):
+        engine = Mock(model_name="fixture", fallback_models=[])
+        engine.client.models.generate_content.side_effect = [Mock(text=None), Mock(text=cue(self.sa.sentence))]
+        repair = Mock()
+        with Sine(400).to_audio_segment(duration=1000).export(self.sa.audio_path, format="wav"), \
+                patch.dict(os.environ, COST_MODE="ZERO_BUDGET", AUTOMATION_STATE_GIT=""), \
+                patch("model_routing.STATE_DIR", self.root), patch("free_tier.reserve") as reserve:
+            transcribe_voice([self.sa], engine=engine, repair=repair)
+        self.assertEqual(reserve.call_count, 2)
+        self.assertEqual(self.sa.spoken_cues[0]["text"], self.sa.sentence)
+        repair.assert_not_called()
+
+    def test_exact_text_with_uncovered_audio_rejected_before_render(self):
+        self.sa.duration_s = 14
+        for spans in (((6, 7), (7, 14)), ((0, 1), (7, 14)), ((0, 1), (1, 8))):
+            cues = [dict(start=a, end=b, text=word, en="test")
+                    for (a, b), word in zip(spans, self.sa.sentence.split())]
+            with self.subTest(spans=spans), self.assertRaises(InvalidTranscript):
+                _aligned_cues(json.dumps(cues), self.sa)
 
     def test_story_uses_midpoint_pause_before_spending_a_pickup(self):
         self.sa.duration_s = 21
@@ -343,7 +394,7 @@ class SpeechRecovery(unittest.TestCase):
                  + Sine(400).to_audio_segment(duration=12500))
         repair = Mock()
         with audio.export(self.sa.audio_path, format="wav"), patch("caption_engine._generate_with_retry",
-                side_effect=[cue("மீரா வந்தாள்"), cue("மீரா"), cue("வரவில்லை")]) as calls:
+                side_effect=[cue("மீரா வந்தாள்"), cue("மீரா", 8), cue("வரவில்லை", 12)]) as calls:
             transcribe_voice([self.sa], engine=Mock(), repair=repair)
         self.assertEqual(calls.call_count, 3)
         self.assertAlmostEqual(self.sa.spoken_cues[1]["start"], 8.25, delta=.1)

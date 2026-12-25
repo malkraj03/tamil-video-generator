@@ -244,6 +244,12 @@ similarity is diagnostic only. The recognizer never receives the script.
 Each pronunciation pickup has its own audio-bound validation checkpoint.
 `FULL_CLIP_MISMATCH` in staging diagnostics describes the first pass, not
 necessarily a failed take; `TRANSCRIPT_MISMATCH` reports a rejected take.
+Missing, malformed or incomplete caption timing is not proof of a bad take.
+These responses can trigger a bounded recognition retry on the same audio.
+If still unusable, staged recordings wait for provider recovery within the
+existing campaign limits. A worker may restore saved speech after its last
+voice debit for this check; it cannot synthesize without reserved capacity.
+Actual transcript mismatches still require a verified pickup or rejection.
 
 Staging checkpoints the declined first Shorts lead, fallback subject, retrieved
 pages and question responses separately. After a provider outage a resumable

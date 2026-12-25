@@ -19,14 +19,14 @@ import instagram_reel_engine
 import model_routing
 import production_budget as budget
 from automation_runner import _story_script
-from caption_engine import TranscriptMismatch, transcribe_voice
+from caption_engine import InvalidTranscript, TranscriptMismatch, transcribe_voice
 from daily_state import _cipher
 from gemini_engine import GeminiEngine
 from instagram_story_engine import InstagramStoryEngine
 from reference_research import Abstained
 from recovery_check import due
 from render_review import DIMENSIONS
-from resilience import Manager, RejectedOutput, RoutesExhausted
+from resilience import Manager, RejectedOutput, RoutesExhausted, WaitingForProvider
 from seo_package import upload_fields
 from test_resilience import http
 from tts_engine import SentenceAudio
@@ -293,6 +293,50 @@ class CampaignTests(unittest.TestCase):
             path.write_bytes(b"another recording")
             transcribe_voice([sa], engine=Mock())
             self.assertEqual(calls.call_count, 3)
+
+    def test_caption_hold_after_last_pickup_resumes_without_new_voice_quota(self):
+        self.admit()
+        self.bundle("shorts")
+        path = self.root / "voice.wav"
+        text = "மீனா வந்தாள்"
+        inputs = (text, "Story", "Sulafat", "story")
+        for _ in range(budget.COSTS["instagram"][budget.VOICE]):
+            budget.charge(budget.VOICE, 100)
+        campaign.stage("narration", inputs, lambda: "original")
+        campaign.rejected_take(inputs, reject=True)
+        path.write_bytes(b"last pickup")
+        campaign.stage("pickup", inputs, lambda: "pickup", lambda _: [path])
+        sa = SentenceAudio(text, path, 2, 0, "Story", take_inputs=inputs, pickup=True)
+        with patch("caption_engine._transcribe_one", side_effect=InvalidTranscript("bad timing")), \
+                self.assertRaises(WaitingForProvider):
+            transcribe_voice([sa], engine=Mock())
+        self.assertTrue(campaign.rejected_take(inputs))
+        budget.finish("instagram", "WAITING_FOR_PROVIDER")
+        self.assertEqual(self.finalize()["state"], "PARTIALLY_COMPLETED")
+        self.now += 301
+        self.worker(2)
+        self.assertEqual(self.admit(), ["instagram"])
+        with self.assertRaises(budget.BudgetHold):
+            budget.charge(budget.VOICE, 100)
+        restored = model_routing.STATE_DIR / "restored.wav"
+        campaign.stage("pickup", inputs, lambda: self.fail("regenerated pickup"), lambda _: [restored])
+        self.assertEqual(restored.read_bytes(), b"last pickup")
+        sa.audio_path = restored
+        with patch.dict(os.environ, TAMIL_ASR_MODEL_DIR=""), patch("caption_engine._transcribe_one",
+                side_effect=lambda track, *_: setattr(track, "spoken_cues",
+                    [dict(start=0, end=2, text=text, en="Meena arrived")])):
+            transcribe_voice([sa], engine=Mock())
+        self.assertEqual(sa.spoken_cues[0]["text"], text)
+
+    def test_transfer_outage_does_not_reopen_permanent_sibling_rejection(self):
+        self.admit()
+        self.bundle("shorts")
+        campaign.fail("instagram", TranscriptMismatch("rejected pickup"))
+        with patch("campaign.download", side_effect=campaign.TransferHold("unavailable")):
+            result = self.finalize()
+        self.assertEqual(result["state"], "FAILED_PERMANENT")
+        self.assertFalse(campaign.summary(result)[1]["retry_eligible"])
+        self.assertNotIn("staging-validation.json", self.saved)
 
     def test_bad_take_not_reused_after_runner_restart(self):
         self.admit()

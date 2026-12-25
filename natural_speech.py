@@ -13,6 +13,7 @@ from pathlib import Path
 from google import genai
 import free_tier
 from pydub import AudioSegment
+from pydub.exceptions import CouldntDecodeError
 
 from config import GEMINI_API_KEY
 from model_routing import RouteWindow
@@ -219,7 +220,11 @@ class GeminiNarrator:
         if raw[:4] != b"RIFF" or raw[8:12] != b"WAVE":
             record("AUDIO_STRUCTURE_FAILURE")
             raise ValueError("Expected WAV speech output")
-        audio = AudioSegment.from_file(BytesIO(raw), format="wav")
+        try:
+            audio = AudioSegment.from_file(BytesIO(raw), format="wav")
+        except CouldntDecodeError as exc:
+            record("AUDIO_STRUCTURE_FAILURE")
+            raise ValueError("Undecodable WAV speech output") from exc
         duration = len(audio) / 1000
         # Catch empty output and pathological repetitions; this is not ASR.
         if not audio.rms or duration < .3 or duration > max(30, len(text.split()) * 3):

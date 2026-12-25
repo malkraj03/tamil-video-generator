@@ -265,7 +265,13 @@ def admit(destinations, *, require_all=False, now=None, cycle=False, preview=Fal
             if cycle and dest == "youtube":
                 # A tranche is permission to produce chapters, never to publish a partial film.
                 envelope[VOICE] = min(envelope[VOICE], free[VOICE])
-            if (envelope[VOICE] or restored.intersection({"render", "approved_master"})) and all(
+            # A caption outage can follow the last reserved pickup. Permit a
+            # restore-only worker; charge() still blocks any new synthesis.
+            resume_audio = (reservation and dest in ("instagram", "shorts")
+                            and restored.intersection({"narration", "pickup"})
+                            and campaign["failures"].get(dest, {}).get("stage") == "speech_validation"
+                            and campaign["failures"][dest]["status"] == "WAITING_FOR_PROVIDER")
+            if (envelope[VOICE] or resume_audio or restored.intersection({"render", "approved_master"})) and all(
                     free[m] >= n for m, n in envelope.items()):
                 chosen.append(dest)
                 allocation[dest] = envelope

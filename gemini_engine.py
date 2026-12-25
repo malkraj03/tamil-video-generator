@@ -80,6 +80,8 @@ def _generate_with_retry(client, model_name: str, prompt: str,
         free_tier.reserve(model, len(prompt.encode()) + 32 if isinstance(prompt, str) else None)
         text = client.models.generate_content(model=model, contents=prompt, **options).text
         if not isinstance(text, str) or not text.strip():
+            if route_kind == "spoken_captions" and validate_response:
+                validate_response("")
             raise ValueError("Empty provider output")
         if validate_response:
             validate_response(text)

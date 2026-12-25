@@ -90,28 +90,37 @@ class ASRDisagreement(RejectedOutput):
     pass
 
 
+class InvalidTranscript(RejectedOutput):
+    """The recognizer supplied unusable cues, not evidence of a bad take."""
+
+
 def _timed_cues(raw, duration):
     try:
         cues = json.loads(_clean_json(raw))
     except ValueError:
-        raise RejectedOutput("Recorded caption response is not valid JSON") from None
+        raise InvalidTranscript("Recorded caption response is not valid JSON") from None
     end = 0
     if not isinstance(cues, list) or not cues:
-        raise RejectedOutput("Missing recorded speech transcript")
+        raise InvalidTranscript("Missing recorded speech transcript")
     for cue in cues:
         if not isinstance(cue, dict):
-            raise RejectedOutput("Malformed caption cue")
+            raise InvalidTranscript("Malformed caption cue")
         a, b = cue.get("start"), cue.get("end")
         if not (type(a) in (float, int) and type(b) in (float, int) and end <= a < b <= duration + .03
                 and a < duration and round(min(b, duration)-a, 3) >= .12):
-            raise RejectedOutput("Unusable recognition timing")
+            raise InvalidTranscript("Unusable recognition timing")
         if not (all(isinstance(cue.get(k), str) and cue[k].strip() for k in ("text", "en"))
                 and len(cue["text"].split()) <= 8 and not re.search(r"[\u0b80-\u0bff]", cue["en"])):
-            raise RejectedOutput("Invalid phrase length or caption translation")
+            raise InvalidTranscript("Invalid phrase length or caption translation")
         for field in ("text", "en"):
             cue[field] = re.sub(r"[\r\n]+", " ", cue[field])
         cue["end"] = end = min(b, duration)
     return cues
+
+
+def _missing_coverage(cues, duration):
+    return (cues[0]["start"] > 5 or duration - cues[-1]["end"] > 5
+            or any(b["start"] - a["end"] > 5 for a, b in zip(cues, cues[1:])))
 
 
 def _aligned_cues(raw, sa):
@@ -120,6 +129,8 @@ def _aligned_cues(raw, sa):
     story = sa.section == "Story"
     if not tokens(heard) or spoken_tokens(sa.sentence, story) != spoken_tokens(heard, story):
         raise TranscriptMismatch("Recorded speech disagrees with approved narration", heard, cues)
+    if _missing_coverage(cues, sa.duration_s):
+        raise InvalidTranscript("Missing recorded caption coverage")
     return cues
 
 
@@ -128,8 +139,7 @@ def _story_retry_window(sa, exc, pauses, length):
     if not isinstance(exc, TranscriptMismatch) or not exc.cues:
         return None
     cues = exc.cues
-    if (cues[0]["start"] > 5 or sa.duration_s - cues[-1]["end"] > 5
-            or any(b["start"] - a["end"] > 5 for a, b in zip(cues, cues[1:]))):
+    if _missing_coverage(cues, sa.duration_s):
         return None
     expected = spoken_tokens(sa.sentence, story=True)
     start, end = 0, length
@@ -183,12 +193,20 @@ def _verify_independent(sa, heard):
 
 
 def _verify_take(sa, engine, cache_dir):
+    checkpointed = bool(sa.take_inputs and campaign.active())
+
     def recognize():
-        _transcribe_one(sa, engine, cache_dir)
+        try:
+            _transcribe_one(sa, engine, cache_dir)
+        except InvalidTranscript as exc:
+            if not checkpointed:
+                raise
+            record("INVALID_ASR_RESPONSE", segment=sa.scene_idx, pickup=sa.pickup)
+            raise WaitingForProvider("Unusable caption response; retry recognition on saved audio") from exc
         _verify_independent(sa, " ".join(c["text"] for c in sa.spoken_cues))
         return sa.spoken_cues
 
-    if not (sa.take_inputs and campaign.active()):
+    if not checkpointed:
         recognize()
         return
     # Narration and pickup stages already preserve the WAV. Bind cues to the
@@ -260,7 +278,7 @@ def _transcribe_one(sa, engine, cache_dir):
         try:
             sa.spoken_cues = _aligned_cues(cached.read_text(), sa)
             return
-        except (ValueError, KeyError, TypeError):
+        except (ValueError, KeyError, TypeError, OSError):
             pass
     prompt = ("Transcribe the actual speech in this recording, never guess missing words. Write spoken Tamil "
               "including colloquial dialogue and Tamil names in Tamil script throughout the entire clip. "
@@ -315,9 +333,13 @@ def _transcribe_one(sa, engine, cache_dir):
                     candidates = [p for p in pauses if abs(p-target) <= 5000 and cuts[-1]+4000 <= p <= len(clip)-4000]
                     if candidates:
                         cuts.append(min(candidates, key=lambda p: abs(p-target)))
-                if len(cuts) < 2 or len(cuts) > 8:
+                if len(cuts) == 1 and isinstance(exc, InvalidTranscript):
+                    record("RETRY_CAPTION_FORMAT", segment=sa.scene_idx, pickup=sa.pickup)
+                    prompt += " Return complete, non-overlapping timed phrases from the first to last spoken word."
+                elif len(cuts) < 2 or len(cuts) > 8:
                     raise
-            record("RETRY_AT_PAUSES", segment=sa.scene_idx, pickup=sa.pickup, cuts_ms=cuts[1:])
+            if len(cuts) > 1:
+                record("RETRY_AT_PAUSES", segment=sa.scene_idx, pickup=sa.pickup, cuts_ms=cuts[1:])
         merged = []
         for a, b in zip(cuts, [*cuts[1:], len(clip)]):
             if confirmed.get(a):
@@ -331,8 +353,13 @@ def _transcribe_one(sa, engine, cache_dir):
                            "end": round(a/1000 + cue["end"], 6)} for cue in _timed_cues(raw, duration))
         sa.spoken_cues = _aligned_cues(json.dumps(merged), sa)
     if cached:
-        cache_dir.mkdir(parents=True, exist_ok=True)
-        cached.write_text(json.dumps(sa.spoken_cues, ensure_ascii=False), encoding="utf-8")
+        try:
+            cache_dir.mkdir(parents=True, exist_ok=True)
+            temporary = cached.with_suffix(".tmp")
+            temporary.write_text(json.dumps(sa.spoken_cues, ensure_ascii=False), encoding="utf-8")
+            temporary.replace(cached)
+        except OSError:
+            logging.getLogger(__name__).warning("Cannot cache recognized captions; continuing")
 
 
 def caption_pages(sa, max_words=9, english=False):

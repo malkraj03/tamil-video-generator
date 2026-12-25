@@ -55,8 +55,8 @@ class RenderContracts(unittest.TestCase):
             engine = Mock(model_name="primary", fallback_models=["backup","missing"])
             engine.client.models.generate_content.side_effect = [
                 http(429), SimpleNamespace(text=json.dumps([{**cue, "end":40}])), http(404),
-                SimpleNamespace(text=json.dumps([cue])),
-                SimpleNamespace(text=json.dumps([{**cue, "text":"test", "en":"Test"}]))]
+                SimpleNamespace(text=json.dumps([{**cue, "end":15}])),
+                SimpleNamespace(text=json.dumps([{**cue, "end":15, "text":"test", "en":"Test"}]))]
             repair = Mock()
             transcribe_voice([sa], engine=engine, repair=repair)
             self.assertEqual([c["text"] for c in sa.spoken_cues], ["ஒரு", "test"])
