@@ -294,6 +294,39 @@ class CampaignTests(unittest.TestCase):
             transcribe_voice([sa], engine=Mock())
             self.assertEqual(calls.call_count, 3)
 
+    def test_reel_lite_recovery_respects_sibling_and_headroom(self):
+        self.observe(25)
+        self.assertEqual(set(self.admit()), {"instagram", "shorts"})
+        jobs = self.state()["jobs"]
+        self.assertEqual(jobs["worker-1:shorts"]["allocated"], budget.COSTS["shorts"])
+        reel = jobs["worker-1:instagram"]["allocated"]
+        self.assertEqual(reel[budget.STRUCTURED], 12)
+        self.assertEqual(reel[budget.VOICE], 3)
+        self.assertEqual(reel[budget.CREATIVE], 7)
+
+    def test_reel_lite_allowance_is_shared_across_resumes_and_holds_are_diagnosed(self):
+        self.admit()
+        self.bundle("shorts")
+        for _ in range(10):
+            budget.charge(budget.STRUCTURED, 100)
+        campaign.fail("instagram", WaitingForProvider("invalid captions"))
+        budget.finish("instagram", "WAITING_FOR_PROVIDER")
+        first = self.finalize()
+        self.now = first["next_retry_at"] + 1
+        self.worker(2)
+        self.assertEqual(self.admit(), ["instagram"])
+        self.assertEqual(self.state()["jobs"]["worker-2:instagram"]["allocated"][budget.STRUCTURED], 6)
+        for _ in range(6):
+            budget.charge(budget.STRUCTURED, 100)
+        with patch("production_budget.record") as report, self.assertRaises(budget.BudgetHold):
+            budget.charge(budget.STRUCTURED, 100)
+        report.assert_called_once_with("RESERVATION_HOLD", reason="reservation_exhausted",
+            model=budget.STRUCTURED, reserved=0, allocated=6, worker_used=6, day_used=16)
+        self.now += campaign.LEASE + 1
+        self.worker(3)
+        self.assertEqual(self.admit(), [])
+        self.assertEqual(self.state()["used"][budget.STRUCTURED], 16)
+
     def test_caption_hold_after_last_pickup_resumes_without_new_voice_quota(self):
         self.admit()
         self.bundle("shorts")

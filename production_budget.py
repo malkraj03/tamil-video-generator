@@ -13,6 +13,7 @@ from zoneinfo import ZoneInfo
 import model_routing
 from daily_cycle import BUNDLES, enabled_formats, generation_enabled
 from daily_state import checkpoint
+from release_diagnostics import record
 from resilience import Manager, WaitingForProvider
 
 
@@ -20,6 +21,8 @@ PACIFIC = ZoneInfo("America/Los_Angeles")
 CREATIVE = "gemini-3.8-flash"
 STRUCTURED = "gemini-3.5-flash-lite"
 VOICE = "gemini-3.8-flash-tts"
+# Two extra recognition rounds (full clip + two pause-delimited parts each).
+REEL_RECOVERY_LITE = 6
 STRUCTURED_TASKS = {"captions", "spoken_captions", "seo", "reference_selection", "metadata", "shot_list"}
 # Planning envelopes, not provider limits. Includes one revision and review of the actual MP4.
 COSTS = {
@@ -225,6 +228,7 @@ def admit(destinations, *, require_all=False, now=None, cycle=False, preview=Fal
             free[m] = max(0, available - sum(j.get("reserved", {}).get(m, 0) for j in jobs.values()))
         chosen = []
         allocation = {}
+        reel_extra = 0
         if cycle:
             for model in free:
                 headroom = int(os.getenv("TTS_RECOVERY_HEADROOM" if model == VOICE else "LLM_RECOVERY_HEADROOM", "1"))
@@ -250,8 +254,8 @@ def admit(destinations, *, require_all=False, now=None, cycle=False, preview=Fal
                 # Move the unspent envelope, not a new full allowance per workflow run.
                 prior_jobs = [j for j in jobs.values() if j.get("reservation_id") == reservation
                               and j["format"] == dest and j["planned_day"] == day]
-                for model in envelope:
-                    envelope[model] = max(0, envelope[model] - sum(j["used"].get(model, 0) for j in prior_jobs))
+                spent = {m: sum(j["used"].get(m, 0) for j in prior_jobs) for m in envelope}
+                envelope = {m: max(0, n - spent[m]) for m, n in envelope.items()}
                 restored = {e["stage"] for e in campaign["stages"].values()
                             if e["format"] == dest and e["status"] == "COMPLETE"}
                 if "approved_master" in restored:
@@ -260,6 +264,13 @@ def admit(destinations, *, require_all=False, now=None, cycle=False, preview=Fal
                     envelope[VOICE] = 0
                     envelope[CREATIVE] = min(envelope[CREATIVE], 2 if "av_review" in restored else 4)
                     envelope[STRUCTURED] = min(envelope[STRUCTURED], 3)
+                if cycle and dest == "instagram" and "approved_master" not in restored:
+                    limit = COSTS[dest][STRUCTURED] + REEL_RECOVERY_LITE - spent[STRUCTURED]
+                    if "render" in restored:
+                        limit = min(limit, 3)
+                    if limit > 0:
+                        envelope[STRUCTURED] = max(1, envelope[STRUCTURED])
+                        reel_extra = limit - envelope[STRUCTURED]
                 if "approved_master" not in restored and (not envelope[CREATIVE] or not envelope[STRUCTURED]):
                     continue
             if cycle and dest == "youtube":
@@ -283,6 +294,9 @@ def admit(destinations, *, require_all=False, now=None, cycle=False, preview=Fal
             chosen = []
         if preview:
             return chosen
+        # Allocate only surplus after all base reservations and safety headroom.
+        if "instagram" in chosen:
+            allocation["instagram"][STRUCTURED] += min(reel_extra, free[STRUCTURED])
         for dest in destinations:
             ident = f"{worker()}:{dest}"
             if ident in jobs:
@@ -327,8 +341,14 @@ def charge(model, tokens=None):
                 if (campaign["worker"] != worker() or campaign["state"] != "RUNNING"
                         or campaign["lease_until"] <= now or campaign["reservation_id"] != job["reservation_id"]):
                     raise BudgetHold("Campaign no longer owns reservation")
-            if (state.get("key_sha256") != d["key_sha256"] or job.get("lease_until", 0) <= now
-                    or job.get("reserved", {}).get(model, 0) <= 0):
+            remaining = job.get("reserved", {}).get(model, 0)
+            reason = ("missing_job" if not job else "identity_mismatch" if state.get("key_sha256") != d["key_sha256"]
+                      else "lease_expired" if job.get("lease_until", 0) <= now
+                      else "reservation_exhausted" if remaining <= 0 else None)
+            if reason:
+                record("RESERVATION_HOLD", reason=reason, model=model, reserved=remaining,
+                       allocated=job.get("allocated", {}).get(model, 0), worker_used=job.get("used", {}).get(model, 0),
+                       day_used=state.get("used", {}).get(model, 0))
                 raise BudgetHold("WAITING_FOR_QUOTA: reservation absent, exhausted or expired")
             recent = [[t,n] for t,n in state["minute"].get(model, []) if t > now-60]
             if len(recent) < m["rpm"] and sum(n for _,n in recent)+estimate <= m["tpm"]:

@@ -163,6 +163,14 @@ def _story_retry_window(sa, exc, pauses, length):
     if not (left or right) or end - start < 1000:
         return None
     cuts = sorted({0, start, end} - {length})
+    # Keeping an exact short suffix can still leave nearly the entire clip
+    # disputed. Split that span, not the verified cues, at a central pause.
+    if end - start > 20000:
+        middle = (start + end) // 2
+        candidates = [p for p in pauses if start + 4000 <= p <= end - 4000 and abs(p - middle) <= 5000]
+        if candidates:
+            cuts.append(min(candidates, key=lambda p: abs(p - middle)))
+            cuts.sort()
     return cuts, {0: left, end: right}
 
 
@@ -201,7 +209,7 @@ def _verify_take(sa, engine, cache_dir):
         except InvalidTranscript as exc:
             if not checkpointed:
                 raise
-            record("INVALID_ASR_RESPONSE", segment=sa.scene_idx, pickup=sa.pickup)
+            record("INVALID_ASR_RESPONSE", segment=sa.scene_idx, pickup=sa.pickup, reason=str(exc))
             raise WaitingForProvider("Unusable caption response; retry recognition on saved audio") from exc
         _verify_independent(sa, " ".join(c["text"] for c in sa.spoken_cues))
         return sa.spoken_cues
@@ -235,6 +243,7 @@ def transcribe_voice(audios, engine=None, cache_dir=None, repair=None):
                     raise
                 repair(sa)
             except BudgetHold:
+                record("CAPTION_QUOTA_HOLD", segment=sa.scene_idx, pickup=sa.pickup, model=STRUCTURED)
                 raise
             except ASRDisagreement:
                 sa.spoken_cues = ()
@@ -243,8 +252,9 @@ def transcribe_voice(audios, engine=None, cache_dir=None, repair=None):
                 record("AUDIO_STRUCTURE_FAILURE", segment=sa.scene_idx)
                 raise
             except (WaitingForProvider, ValueError) as exc:
-                record("ASR_UNAVAILABLE" if isinstance(exc, WaitingForProvider) else "INVALID_ASR_RESPONSE",
-                       segment=sa.scene_idx)
+                if not isinstance(exc.__cause__, InvalidTranscript):
+                    record("ASR_UNAVAILABLE" if isinstance(exc, WaitingForProvider) else "INVALID_ASR_RESPONSE",
+                           segment=sa.scene_idx, pickup=sa.pickup)
                 raise
             else:
                 break

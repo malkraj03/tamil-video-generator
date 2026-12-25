@@ -187,6 +187,10 @@ class SpeechRecovery(unittest.TestCase):
                 ("பேர் தானே", "பேருதானே"),
                 ("interval நேரம்", "இன்டர்வெல் நேரம்"),
                 ("மணி சத்தம் கேட்டது", "மணி சத்தம் கேட்டுது"),
+                ("மணி சத்தம் கேட்டது", "மணிசத்தம் கேட்டது"),
+                ("பால்கனியில்", "பால்கனியில"),
+                ("யாராவது உள்ளே இருக்கிறார்களா", "யாராவது உள்ள இருக்கிறார்களா"),
+                ("கடிகாரத்தைப் பார்", "கடிகாரத்தை பார்"),
                 ("திரும்பிப் பார்க்கவே இல்லை", "திரும்பி பார்க்கவே இல்லை"),
                 ("மட்டும் தானே", "மட்டும்தானே"),
                 ("பதில் இல்லை", "பதில் இல்ல"),
@@ -218,6 +222,9 @@ class SpeechRecovery(unittest.TestCase):
                 ("கழற்றிய", "கழிப்பறை"),
                 ("ஃபியூஸ் இப்போது", "பூசிப்போத்து"),
                 ("திருப்பினார்", "தட்டினார்"),
+                ("என்று பார்", "என்றபார்"),
+                ("உள்ளே", "உள்ள"),
+                ("மணி சத்தம்", "சத்தம்"),
                 ("fuse ஐக் கண்டேன்", "ஃபியூஸ் கண்டேன்"),
                 ("balcony interval", "பால்கனி"),
                 ("மணியைப் அடித்தாள்", "மணியை அடித்தாள்"),
@@ -458,6 +465,23 @@ class SpeechRecovery(unittest.TestCase):
                     prompt = calls.call_args.args[2][0]
                     self.assertIn("3.500 seconds", prompt)
                     self.assertNotIn("ஃபியூஸ்", prompt)
+
+    def test_run_246_long_dispute_splits_at_middle_and_keeps_verified_suffix(self):
+        self.sa.duration_s = 28.21
+        self.sa.sentence = "மணி சத்தம் கேட்டது மீனா வந்தாள் நேரம்"
+        first = [dict(start=.1, end=4, text="வேறு சத்தம்", en="Another sound"),
+                 dict(start=5, end=10, text="கேட்டது", en="Heard"),
+                 dict(start=15, end=19, text="மீரா", en="Meera"),
+                 dict(start=20, end=25, text="வந்தாள்", en="Arrived"),
+                 dict(start=26.5, end=28, text="நேரம்", en="Time")]
+        with Sine(400).to_audio_segment(duration=28210).export(self.sa.audio_path, format="wav"), \
+                patch("caption_engine.detect_silence", return_value=[[14335, 14780], [25869, 26261]]), \
+                patch("caption_engine._generate_with_retry", side_effect=[
+                    json.dumps(first), cue("மணிசத்தம் கேட்டது", 14), cue("மீனா வந்தாள்", 11)]) as calls:
+            transcribe_voice([self.sa], engine=Mock())
+        self.assertEqual(calls.call_count, 3)
+        self.assertAlmostEqual(self.sa.spoken_cues[1]["start"], 14.557)
+        self.assertEqual(self.sa.spoken_cues[-1], first[-1])
 
     def test_romanized_tamil_rechecks_audio_without_prompting_with_script(self):
         self.sa.sentence = "மணி அடிச்சது மீனா வந்தாள்"

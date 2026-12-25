@@ -173,6 +173,12 @@ structured Lite, approved expressive TTS. Budgets are **planning estimates**.
 `TTS_RECOVERY_HEADROOM` and `LLM_RECOVERY_HEADROOM` (default/minimum 1 per
 model) are held out of the daily balance. Admission subtracts existing use
 and live reservations. The individual capacity estimates are not additive.
+Staged Reels may reserve up to six additional Lite calls for caption recovery
+only from surplus after base reservations and headroom. This covers two extra
+full-clip plus split recognition rounds. The 16-call Reel Lite ceiling is shared
+across workers in the same campaign and Pacific day, not renewed on resume.
+Flash and TTS limits are unchanged. `RESERVATION_HOLD` diagnostics distinguish
+exhaustion from an expired lease, missing job or identity mismatch.
 Day B may reserve a smaller positive speech tranche; no partial film is
 published. On a normal quota stop, a separate 14-day artifact carries the
 approved draft, hash-named source media, pinned voice/model and synthesized
