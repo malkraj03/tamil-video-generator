@@ -235,15 +235,21 @@ Neither a green push check nor the recovery check grants approval.
 ## Automatic recovery
 
 Story recognition uses the isolated 24 kHz mono WAV, not the music mix or an
-MP3 transcode. On a mismatch, a pause can split the retry. If exactly one
-side already matches the corresponding script prefix or suffix and no cue
-crosses the pause, its original timed words are kept. Ambiguous boundaries
-require both sides to be recognized again. The complete merged recording
+MP3 transcode. On a mismatch, pauses can isolate a disputed phrase. Matching
+prefix and suffix cues keep their original timestamps only when no cue crosses
+the chosen pause. Ambiguous boundaries require both sides to be recognized
+again. The complete merged recording
 must still match the approved narration after conservative normalization;
 similarity is diagnostic only. The recognizer never receives the script.
 Each pronunciation pickup has its own audio-bound validation checkpoint.
 `FULL_CLIP_MISMATCH` in staging diagnostics describes the first pass, not
 necessarily a failed take; `TRANSCRIPT_MISMATCH` reports a rejected take.
+
+Staging checkpoints the declined first Shorts lead, fallback subject, retrieved
+pages and question responses separately. After a provider outage a resumable
+campaign can reuse those steps, but still requires independent evidence selection.
+A permanent rejection on another destination still prevents promotion and retry
+of that campaign. Only waiting or partial campaigns have a retry deadline.
 
 Shorts correct planned timing and hook metadata before editorial review. A
 malformed plan gets one targeted rewrite on the same evidence before switching

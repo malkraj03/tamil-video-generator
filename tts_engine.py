@@ -392,7 +392,8 @@ class TTSEngine:
 
         for sa in sentence_audios:
             try:
-                seg = AudioSegment.from_file(str(sa.audio_path))
+                with open(sa.audio_path, "rb") as recording:
+                    seg = AudioSegment.from_file(recording)
                 seg = _master_voice(seg)
             except Exception as e:
                 raise RuntimeError(f"Cannot read narration segment {sa.audio_path.name}") from e
@@ -434,7 +435,8 @@ class TTSEngine:
     @staticmethod
     def _duration(path: Path) -> float:
         try:
-            return len(AudioSegment.from_file(str(path))) / 1000.0
+            with open(path, "rb") as recording:
+                return len(AudioSegment.from_file(recording)) / 1000.0
         except Exception:
             return 0.0
 

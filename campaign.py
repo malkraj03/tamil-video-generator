@@ -98,10 +98,10 @@ def claim(state, formats, observation, resume, now):
             formats=sorted(formats), reservation_id=uuid.uuid4().hex, approved={}, attempts=0,
             stages={}, failures={}, next_retry_at=0, release_day=datetime.fromtimestamp(
                 now, IST).date().isoformat())
-    elif not resume or c.get("id") != identity:
-        raise budget.BudgetHold("Existing campaign: resume with original revision, project and formats")
     elif c["state"] in STOP | {"STAGING_COMPLETE"} or expired(c, now):
         raise budget.BudgetHold("Campaign closed or recovery limit reached")
+    elif not resume or c.get("id") != identity:
+        raise budget.BudgetHold("Existing campaign: resume with original revision, project and formats")
     elif max(c["lease_until"], c["next_retry_at"]) > now:
         raise budget.BudgetHold("Campaign leased or retry not yet eligible")
     else:
@@ -296,8 +296,10 @@ def fail(dest, exc, key=None):
         retry = retry or (state["reset"] if status == "WAITING_FOR_QUOTA" else time.time()+300)
         entry = c["stages"].get(key, {})
         entry.update(status=status, failure=type(exc).__name__, next_retry_at=retry)
-        if (c["failures"].get(dest, {}).get("worker") == budget.worker()
-                and c["failures"][dest]["failure"] == type(exc).__name__):
+        prior = c["failures"].get(dest, {})
+        if prior.get("worker") == budget.worker() and (
+                prior["failure"] == type(exc).__name__ or
+                (prior["status"] in STOP and type(exc) is RejectedOutput)):
             return
         c["failures"][dest] = dict(status=status, stage=entry.get("stage", "generation"),
             model=entry.get("model"), failure=type(exc).__name__, next_retry_at=retry, worker=budget.worker())
@@ -323,7 +325,7 @@ def summary(c):
     missing = sorted(set(c["formats"]) - c["approved"].keys())
     status = ("COMPLETE" if c["state"] == "STAGING_COMPLETE" and not missing and c.get("proof") else
               "FAILED" if c["state"] in STOP or expired(c, time.time()) else "PARTIAL" if c["approved"] else "WAITING")
-    retry = max(c["lease_until"], c["next_retry_at"])
+    retry = max(c["lease_until"], c["next_retry_at"]) if status in ("WAITING", "PARTIAL") else 0
     return f"STAGING {status}", dict(campaign_id=c["id"], sha=c["sha"], requested=c["formats"],
         proof=c.get("proof"),
         approved=sorted(c["approved"]), missing=missing, artifacts=c["approved"], state=c["state"],
@@ -480,6 +482,9 @@ def report():
         print(f"## {label}\n```json\n{json.dumps(details, indent=2)}\n```", file=stream)
     if label != "STAGING COMPLETE":
         hint = details.get("admission") or details.get("error") or details.get("state", "")
+        if details.get("failures"):
+            hint += "; " + ", ".join(f"{dest}: {failure['status']}" for dest, failure in
+                                     sorted(details["failures"].items()))
         print(f"::error::{label} - {hint}; next retry UTC: {details.get('next_retry_at') or 'not scheduled'}. "
               "See campaign summary. No publication approval.")
         raise SystemExit(1)

@@ -12,6 +12,7 @@ from unittest.mock import Mock, patch
 
 import campaign
 import daily_delivery as delivery
+import fact_short
 import first_season
 import free_tier
 import instagram_reel_engine
@@ -20,7 +21,9 @@ import production_budget as budget
 from automation_runner import _story_script
 from caption_engine import TranscriptMismatch, transcribe_voice
 from daily_state import _cipher
+from gemini_engine import GeminiEngine
 from instagram_story_engine import InstagramStoryEngine
+from reference_research import Abstained
 from recovery_check import due
 from render_review import DIMENSIONS
 from resilience import Manager, RejectedOutput, RoutesExhausted
@@ -466,6 +469,53 @@ class CampaignTests(unittest.TestCase):
         self.worker(2)
         with self.assertRaises(budget.BudgetHold):
             self.admit()
+
+    def test_mixed_rejection_and_503_reports_both_without_false_retry(self):
+        self.admit()
+        campaign.fail("instagram", TranscriptMismatch("wrong"))
+        campaign.fail("instagram", RejectedOutput("wrapper"))
+        campaign.fail("shorts", RoutesExhausted("text", ("transient", 503, 0)))
+        label, details = campaign.summary(self.finalize())
+        self.assertEqual(label, "STAGING FAILED")
+        self.assertIsNone(details["next_retry_at"])
+        self.assertFalse(details["retry_eligible"])
+        self.assertEqual(details["failures"]["instagram"]["failure"], "TranscriptMismatch")
+        self.assertEqual(details["failures"]["shorts"]["status"], "WAITING_FOR_PROVIDER")
+        self.assertNotIn("staging-validation.json", self.saved)
+
+    def test_short_research_resumes_at_failed_expanded_question(self):
+        self.admit()
+        self.bundle("instagram")
+        engine = GeminiEngine.__new__(GeminiEngine)
+        engine.used_topics, engine._save_used_topics = [], Mock()
+        engine.model_name, engine.client, engine.fallback_models = budget.CREATIVE, Mock(), []
+        engine.generate_topic = Mock(return_value={"topic": "Unsupported premise"})
+        engine.research_topic = Mock(side_effect=Abstained("no evidence"))
+        pages = [dict(title=f"Steam engine {i}", url=f"https://example.org/{i}",
+                      sentences=[f"Steam engine {i} drove workshop {j}." for j in range(3)]) for i in range(3)]
+        outage = RoutesExhausted("text", ("transient", 503, 0))
+        with patch.dict(os.environ, PRODUCTION_FORMAT="shorts"), \
+                patch("fact_short.GeminiEngine", return_value=engine), \
+                patch("fact_short._produce_topic", return_value="approved") as render, \
+                patch("gemini_engine.fetch_pages", side_effect=[pages[:2], pages[2:]]) as fetch, \
+                patch("gemini_engine._generate_with_retry", side_effect=[
+                    "Steam engine", "NONE", outage, "What did steam engines drive?",
+                    "[[0,0],[0,1],[1,0],[1,1]]"]) as ask:
+            with self.assertRaises(RoutesExhausted):
+                fact_short.produce("2026-12-25")
+            budget.finish("shorts", "WAITING_FOR_PROVIDER")
+            self.assertEqual(self.finalize()["state"], "PARTIALLY_COMPLETED")
+            self.now += 601
+            self.worker(2)
+            self.assertEqual(self.admit(), ["shorts"])
+            self.assertEqual(fact_short.produce("2026-12-25"), "approved")
+            engine.research_topic.assert_called_once()
+            self.assertEqual(fetch.call_count, 2)
+            self.assertEqual(ask.call_count, 5)
+            self.assertEqual(ask.call_args_list[2].kwargs["max_attempts"], 1)
+            self.assertEqual(ask.call_args_list[2].args[2], ask.call_args_list[3].args[2])
+            self.assertEqual(ask.call_args.kwargs["route_kind"], "reference_selection")
+            self.assertEqual(len(render.call_args.args[1]["evidence"]), 4)
 
     def test_transient_codes_recover_with_jitter_and_retry_after(self):
         self.admit()

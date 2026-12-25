@@ -123,26 +123,37 @@ def _aligned_cues(raw, sa):
     return cues
 
 
-def _confirmed_half(sa, exc, cut):
-    """Keep an already exact, time-isolated prefix or suffix, never individual guessed words."""
+def _story_retry_window(sa, exc, pauses, length):
+    """Bracket one disputed span with real pauses and whole, exactly matched cues."""
     if not isinstance(exc, TranscriptMismatch) or not exc.cues:
-        return {}
-    left = [cue for cue in exc.cues if cue["end"] <= cut]
-    right = [cue for cue in exc.cues if cue["start"] >= cut]
-    if not left or not right or len(left) + len(right) != len(exc.cues):
-        return {}
-    if (left[0]["start"] > 5 or cut - left[-1]["end"] > 5 or right[0]["start"] - cut > 5
-            or sa.duration_s - right[-1]["end"] > 5):
-        return {}
+        return None
+    cues = exc.cues
+    if (cues[0]["start"] > 5 or sa.duration_s - cues[-1]["end"] > 5
+            or any(b["start"] - a["end"] > 5 for a, b in zip(cues, cues[1:]))):
+        return None
     expected = spoken_tokens(sa.sentence, story=True)
-    prefix = spoken_tokens(" ".join(c["text"] for c in left), story=True)
-    suffix = spoken_tokens(" ".join(c["text"] for c in right), story=True)
-    front = 0 < len(prefix) < len(expected) and expected[:len(prefix)] == prefix
-    back = 0 < len(suffix) < len(expected) and expected[-len(suffix):] == suffix
-    # A gap or repetition at the cut is ambiguous; listen to both halves again.
-    if front == back:
-        return {}
-    return {0: left} if front else {1: right}
+    start, end = 0, length
+    left, right = [], []
+    for pause in pauses:
+        cut = pause / 1000
+        before = [c for c in cues if c["end"] <= cut]
+        after = [c for c in cues if c["start"] >= cut]
+        if not before or not after or len(before) + len(after) != len(cues):
+            continue
+        prefix = spoken_tokens(" ".join(c["text"] for c in before), story=True)
+        suffix = spoken_tokens(" ".join(c["text"] for c in after), story=True)
+        front = 0 < len(prefix) < len(expected) and expected[:len(prefix)] == prefix
+        back = 0 < len(suffix) < len(expected) and expected[-len(suffix):] == suffix
+        if front and back:
+            return None  # Missing or repeated words right at the cut.
+        if front and pause > start:
+            start, left = pause, before
+        if back and pause < end:
+            end, right = pause, after
+    if not (left or right) or end - start < 1000:
+        return None
+    cuts = sorted({0, start, end} - {length})
+    return cuts, {0: left, end: right}
 
 
 def _possible_romanization(sa, exc):
@@ -289,25 +300,28 @@ def _transcribe_one(sa, engine, cache_dir):
             with open(sa.audio_path, "rb") as recording:
                 clip = AudioSegment.from_file(recording).set_channels(1).set_frame_rate(24000)
         cuts = [0]
+        confirmed = {}
         # Keep language context for a script retry. Otherwise split only at real pauses.
         if not romanized:
             pauses = [(a+b)//2 for a, b in detect_silence(clip, min_silence_len=220, silence_thresh=-38, seek_step=10)]
-            targets = range(16000, len(clip)-4000, 16000)
-            # A fixed 16s cut can miss the only natural pause in a 21s chapter.
-            if story and 8000 <= len(clip) <= 36000:
-                targets = [len(clip)//2]
-            for target in targets:
-                candidates = [p for p in pauses if abs(p-target) <= 5000 and cuts[-1]+4000 <= p <= len(clip)-4000]
-                if candidates:
-                    cuts.append(min(candidates, key=lambda p: abs(p-target)))
-            if len(cuts) < 2 or len(cuts) > 8:
-                raise
+            window = _story_retry_window(sa, exc, pauses, len(clip)) if story else None
+            if window:
+                cuts, confirmed = window
+            else:
+                targets = range(16000, len(clip)-4000, 16000)
+                if story and 8000 <= len(clip) <= 36000:
+                    targets = [len(clip)//2]
+                for target in targets:
+                    candidates = [p for p in pauses if abs(p-target) <= 5000 and cuts[-1]+4000 <= p <= len(clip)-4000]
+                    if candidates:
+                        cuts.append(min(candidates, key=lambda p: abs(p-target)))
+                if len(cuts) < 2 or len(cuts) > 8:
+                    raise
             record("RETRY_AT_PAUSES", segment=sa.scene_idx, pickup=sa.pickup, cuts_ms=cuts[1:])
-        confirmed = _confirmed_half(sa, exc, cuts[1]/1000) if story and len(cuts) == 2 else {}
         merged = []
-        for index, (a, b) in enumerate(zip(cuts, [*cuts[1:], len(clip)])):
-            if index in confirmed:
-                merged.extend(confirmed[index])
+        for a, b in zip(cuts, [*cuts[1:], len(clip)]):
+            if confirmed.get(a):
+                merged.extend(confirmed[a])
                 record("VERIFIED_AUDIO_SPAN", segment=sa.scene_idx, pickup=sa.pickup, start_ms=a, end_ms=b)
                 continue
             duration = (b-a)/1000

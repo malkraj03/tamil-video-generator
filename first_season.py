@@ -49,8 +49,8 @@ def staging_pilot(state):
 
 def pilot():
     beats = [
-        (7, "மணி சத்தம் கேட்டது. மீனா கழற்றிய ஃபியூஸ் இப்போது மாமா கையில். மின்சாரம் இல்லை. ஆனாலும் மீண்டும் மணி சத்தம் கேட்டது.", "Again?", "brass bell swinging", "Meena", "startled, testing", "Macro on a swinging brass lip; rack focus to the loose fuse in an open palm.", "two separated brass strikes"),
-        (9, "ரவி மாமா திரும்பிப் பார்க்கவே இல்லை. காலி பால்கனியை நோக்கி ஒரு நாற்காலியைத் திருப்பினார். அது அம்மாவின் வழக்கமான இடம்.", "One empty seat", "empty theater seats", "Ravi", "concealing tenderness", "Slow pan along damp seat backs; a carpenter turns just one chair toward the aisle.", "one wooden scrape"),
+        (7, "மணி சத்தம் கேட்டது. மீனா மின்சாரத்தை நிறுத்தியதும் அரங்கம் இருளில் மூழ்கியது. அந்த இருளில் மீண்டும் மணி சத்தம் கேட்டது.", "Again?", "brass bell swinging", "Meena", "startled, testing", "Macro on a swinging brass lip; rack focus to the loose fuse in an open palm.", "two separated brass strikes"),
+        (9, "ரவி மாமா திரும்பிப் பார்க்கவே இல்லை. பால்கனியில் ஒரே ஒரு நாற்காலி மட்டும் தனியாக இருந்தது. அது அம்மாவின் வழக்கமான இடம்.", "One empty seat", "empty theater seats", "Ravi", "concealing tenderness", "Slow pan along damp seat backs to one empty chair set apart from the others.", "one wooden scrape"),
         (9, "‘மாமா, வேறு யாராவது உள்ளே இருக்கிறார்களா?’ பதில் இல்லை. ரவி மாமா சொன்னார், ‘மீனா, மணி என்ன என்று பார்.’ சரியாக இடைவேளை நேரம்.", "Interval time", "wrist watch hand", "Meena, Ravi", "suspicion", "Over her shoulder drift from the silver watch to his fingers counting two beats.", "rain against tin"),
         (10, "மூன்றாவது மணி. இந்த முறை மீனா மேலே பார்க்கவில்லை. தரையில் சிந்திய தேநீரில் ஒரு கோடு நகர்ந்தது. அது ஒரு மெல்லிய பருத்திக் கயிறு.", "Watch the tea", "rope pulling puddle", "Meena", "curiosity replaces fear", "Ground-level push along a ripple; reveal a wet cotton cord, not a reflection of a person.", "third bell, then silence"),
         (10, "‘மின்சாரம் இல்லாமல் மணி எப்படி ஒலிக்கிறது என்று புரிகிறது. ஆனால் கயிறை இழுப்பது யார்?’ கயிறு டிக்கெட் கவுண்டர் கம்பிக்குக் கீழே சென்றது.", "Not electricity", "ticket booth grille", "Meena", "quiet certainty", "Track the cord to the east grille. Stay on her watch hand rather than cutting to an unknown face.", "cord brushing iron"),
@@ -67,7 +67,7 @@ def pilot():
                            transition="Cut on movement" if i < len(beats) else "Cut to black on the held knot"))
     return dict(part_number=1, part_title=ARCS[0][0], scenes=scenes, hook=beats[0][1],
                 thumbnail_text="யார் இழுத்தது?", teaser="கம்பிக்கு அப்பால் யார் காத்திருக்காங்க?",
-                caption="புனைகதை | மூன்றாவது மணி ①. Fuse கையில இருக்கு. அப்போ மணி எப்படி அடிச்சுது?",
+                caption="புனைகதை | மூன்றாவது மணி ①. மின்சாரம் இல்லாமல் மணி எப்படி ஒலித்தது?",
                 hashtags=["மூன்றாவதுமணி", "தமிழ்மர்மக்கதை", "TamilMystery", "TouringCinema", "FamilyMystery"],
                 continuity_state=dict(characters_introduced=["Meena", "Ravi"], character_status="Together at ticket grille",
                                       events=["Fuse removed", "Third ring heard"], resolved=["Cord rings bell without electricity"],

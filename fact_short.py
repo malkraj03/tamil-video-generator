@@ -13,6 +13,7 @@ from config import SHORT_MIN_SECS, SHORT_MAX_SECS
 from gemini_engine import GeminiEngine, _clean_json, _generate_with_retry
 from instagram_reel_engine import ReelDurationError, render_instagram_reel
 from editorial_review import review_vertical
+from reference_research import Abstained
 from release_diagnostics import record
 from resilience import Manager, RejectedOutput, RoutesExhausted
 from seo_performance import creative_hint
@@ -168,8 +169,16 @@ def produce(release_day=None, *, journal=None):
                     return engine.reference_first_short(category)
                 lead = campaign.stage("lead", [category, str(day)],
                                       lambda: engine.generate_topic(category=category, short=True), model=CREATIVE)
-                return engine.research_topic(lead, as_of=today.isoformat() if category == "Trending Topics" else None)
+                try:
+                    return engine.research_topic(lead, as_of=today.isoformat() if category == "Trending Topics" else None)
+                except Abstained:
+                    # Preserve a declined lead across provider recovery, never as evidence.
+                    if offset or not campaign.active():
+                        raise
+                    return None
             topic = campaign.stage("research", [category, str(day), offset], research, model=STRUCTURED)
+            if topic is None:
+                raise Abstained("Unsupported first lead")
         except RoutesExhausted as exc:
             if exc.stage in ("research", "reference_selection"):
                 record("RESEARCH_PROVIDER_UNAVAILABLE")

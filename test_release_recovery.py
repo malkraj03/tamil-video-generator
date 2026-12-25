@@ -189,6 +189,10 @@ class SpeechRecovery(unittest.TestCase):
                 ("மணி சத்தம் கேட்டது", "மணி சத்தம் கேட்டுது"),
                 ("திரும்பிப் பார்க்கவே இல்லை", "திரும்பி பார்க்கவே இல்லை"),
                 ("மட்டும் தானே", "மட்டும்தானே"),
+                ("பதில் இல்லை", "பதில் இல்ல"),
+                ("அம்மாவின் இடம்", "அம்மாவுடைய இடம்"),
+                ("வேறு யாராவது", "வேற யாராவது"),
+                ("மீனா கழற்றிய", "மீனா கழட்டிய"),
                 ("மணியைப் பார்த்தேன்", "மணியை பார்த்தேன்"),
                 ("நாற்காலியைத் தள்ளினாள்", "நாற்காலியை தள்ளினாள்"),
                 ("கடிகாரத்தைக் கண்டேன்", "கடிகாரத்தை கண்டேன்")]:
@@ -209,6 +213,11 @@ class SpeechRecovery(unittest.TestCase):
                 ("இங்கே நாம", "நீங்க நாவ"),
                 ("உன் கடிகாரம்", "உங்க கடிகாரம்"),
                 ("திரும்பிப் வந்தாள்", "திரும்பி வந்தாள்"),
+                ("பதில் இல்லை", "பதில்"),
+                ("மின்சாரம் இல்லை", "மின்சாரம் இருக்கு"),
+                ("கழற்றிய", "கழிப்பறை"),
+                ("ஃபியூஸ் இப்போது", "பூசிப்போத்து"),
+                ("திருப்பினார்", "தட்டினார்"),
                 ("fuse ஐக் கண்டேன்", "ஃபியூஸ் கண்டேன்"),
                 ("balcony interval", "பால்கனி"),
                 ("மணியைப் அடித்தாள்", "மணியை அடித்தாள்"),
@@ -372,6 +381,32 @@ class SpeechRecovery(unittest.TestCase):
                     self.assertRaises(TranscriptMismatch):
                 transcribe_voice([self.sa], engine=Mock())
             self.assertEqual(calls.call_count, 3)
+
+    def test_run_243_rechecks_only_merged_phrase_between_pauses(self):
+        self.sa.sentence = "மணி சத்தம் கேட்டது மீனா கழற்றிய ஃபியூஸ் இப்போது மாமா கையில் பதில் இல்லை"
+        self.sa.duration_s = 10
+        tone = Sine(400).to_audio_segment(duration=3000)
+        pause = AudioSegment.silent(duration=500)
+        audio = tone + pause + tone + pause + tone
+        first = [dict(start=.1, end=2.9, text="மணி சத்தம் கேட்டது", en="The bell rang"),
+                 dict(start=3.6, end=6.4, text="மீனா கழற்றிய பூசிப்போத்து", en="Unclear"),
+                 dict(start=7.1, end=9.9, text="மாமா கையில் பதில் இல்ல", en="In his hand. No answer.")]
+        with audio.export(self.sa.audio_path, format="wav"):
+            for phrase in ("மீனா கழற்றிய ஃபியூஸ் இப்போது", "மீனா கழற்றிய பூசிப்போத்து"):
+                with self.subTest(phrase=phrase), patch("caption_engine._generate_with_retry", side_effect=[
+                        json.dumps(first), cue(phrase)]) as calls:
+                    if "பூசிப்போத்து" in phrase:
+                        with self.assertRaises(TranscriptMismatch):
+                            transcribe_voice([self.sa], engine=Mock())
+                    else:
+                        transcribe_voice([self.sa], engine=Mock())
+                        self.assertAlmostEqual(self.sa.spoken_cues[1]["start"], 3.25, delta=.02)
+                        self.assertEqual(self.sa.spoken_cues[0], first[0])
+                        self.assertEqual(self.sa.spoken_cues[-1], first[-1])
+                    self.assertEqual(calls.call_count, 2)
+                    prompt = calls.call_args.args[2][0]
+                    self.assertIn("3.500 seconds", prompt)
+                    self.assertNotIn("ஃபியூஸ்", prompt)
 
     def test_romanized_tamil_rechecks_audio_without_prompting_with_script(self):
         self.sa.sentence = "மணி அடிச்சது மீனா வந்தாள்"
