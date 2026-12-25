@@ -44,7 +44,8 @@ STORY_FORMS = {
     "மணிசத்தம்": "மணி சத்தம்", "பால்கனியில": "பால்கனியில்",
 }
 LINKED_FORMS = {"மணியைப்": "ப", "நாற்காலியைத்": "த", "கடிகாரத்தைக்": "க",
-                "கடிகாரத்தைப்": "ப", "திரும்பிப்": "ப"}
+                "கடிகாரத்தைப்": "ப", "திரும்பிப்": "ப", "பருத்திக்": "க",
+                "கம்பிக்குக்": "க", "கண்களைப்": "ப"}
 
 
 def spoken_tokens(text, story=False):
@@ -62,6 +63,12 @@ def spoken_tokens(text, story=False):
             word = "வேறு"
         if word == "உள்ள" and following == "இருக்கிறார்களா" and i and words[i-1] == "யாராவது":
             word = "உள்ளே"
+        if word == "மேல" and following == "பார்க்கவில்லை":
+            word = "மேலே"
+        if word == "கீழ" and following == "சென்றது":
+            word = "கீழே"
+        if word == "முறையா" and i and words[i-1] == "முதல்":
+            word = "முறையாக"
         if word == "இல்ல" and i and words[i-1] in {"மின்சாரம்", "பதில்", "பார்க்கவே"}:
             word = "இல்லை"
         result.extend(STORY_FORMS.get(word, word).split())

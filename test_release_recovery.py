@@ -191,6 +191,11 @@ class SpeechRecovery(unittest.TestCase):
                 ("பால்கனியில்", "பால்கனியில"),
                 ("யாராவது உள்ளே இருக்கிறார்களா", "யாராவது உள்ள இருக்கிறார்களா"),
                 ("கடிகாரத்தைப் பார்", "கடிகாரத்தை பார்"),
+                ("மேலே பார்க்கவில்லை", "மேல பார்க்கவில்லை"),
+                ("பருத்திக் கயிறு", "பருத்தி கயிறு"),
+                ("கம்பிக்குக் கீழே சென்றது", "கம்பிக்கு கீழ சென்றது"),
+                ("முதல் முறையாக", "முதல் முறையா"),
+                ("கண்களைப் பார்த்தார்", "கண்களை பார்த்தார்"),
                 ("திரும்பிப் பார்க்கவே இல்லை", "திரும்பி பார்க்கவே இல்லை"),
                 ("மட்டும் தானே", "மட்டும்தானே"),
                 ("பதில் இல்லை", "பதில் இல்ல"),
@@ -225,6 +230,11 @@ class SpeechRecovery(unittest.TestCase):
                 ("என்று பார்", "என்றபார்"),
                 ("உள்ளே", "உள்ள"),
                 ("மணி சத்தம்", "சத்தம்"),
+                ("கயிறு", "கையில"),
+                ("இழுத்தார்கள்", "இடித்தார்கள்"),
+                ("முடிச்சை அவிழ்க்காதே", "முடிச்ச அவள் காது"),
+                ("முடிச்சை அவிழ்க்காதே", "முடிச்சை அவிழ்"),
+                ("கண்களைப் மூடினார்", "கண்களை மூடினார்"),
                 ("fuse ஐக் கண்டேன்", "ஃபியூஸ் கண்டேன்"),
                 ("balcony interval", "பால்கனி"),
                 ("மணியைப் அடித்தாள்", "மணியை அடித்தாள்"),
@@ -482,6 +492,67 @@ class SpeechRecovery(unittest.TestCase):
         self.assertEqual(calls.call_count, 3)
         self.assertAlmostEqual(self.sa.spoken_cues[1]["start"], 14.557)
         self.assertEqual(self.sa.spoken_cues[-1], first[-1])
+
+    def test_run_249_pickup_repairs_split_translation_without_replacing_speech(self):
+        self.sa.pickup = True
+        self.sa.duration_s = 10
+        self.sa.sentence = "பருத்திக் கயிறு முதல் முறையாக ரவி மாமா அவள் கண்களைப் பார்த்தார்"
+        heard = "முதல் முறையா ரவி மாமா அவள் கண்களை பார்த்தார்"
+        left = dict(start=.1, end=4.8, text="பருத்தி கயிறு", en="Cotton rope")
+        right = dict(start=.1, end=4.7, text=heard, en="ரவி looked at her")
+        tone = Sine(400).to_audio_segment(duration=4750)
+        repair = Mock()
+        translation = "For the first time, Uncle Ravi looked into her eyes."
+        with (tone + AudioSegment.silent(duration=500) + tone).export(self.sa.audio_path, format="wav"), \
+                patch("caption_engine._generate_with_retry", side_effect=[
+                    "[]", json.dumps([left]), json.dumps([right]),
+                    json.dumps([dict(id=0, text=translation)])]) as ask:
+            transcribe_voice([self.sa], engine=Mock(), repair=repair)
+        self.assertEqual([c.kwargs["route_kind"] for c in ask.call_args_list],
+                         ["spoken_captions"] * 3 + ["captions"])
+        self.assertIn(heard, ask.call_args.args[2])
+        self.assertNotIn(self.sa.sentence, ask.call_args.args[2])
+        self.assertEqual(self.sa.spoken_cues[0], left)
+        self.assertEqual(self.sa.spoken_cues[1]["text"], heard)
+        self.assertEqual(self.sa.spoken_cues[1]["en"], translation)
+        self.assertAlmostEqual(self.sa.spoken_cues[1]["start"], 5.1, delta=.02)
+        repair.assert_not_called()
+
+    def test_long_recognized_phrase_keeps_exact_words_span_and_strict_cache(self):
+        self.sa.sentence = "முதல் முறையாக ரவி மாமா அவள் கண்களைப் பார்த்தார் அந்த முடிச்சை அவிழ்க்காதே"
+        self.sa.duration_s = 6
+        raw = json.dumps([dict(start=.25, end=5.75, text=self.sa.sentence, en="Whole translation")])
+        translated = json.dumps([dict(id=i, text=f"Page {i}") for i in range(3)])
+        cache = self.root / "captions"
+        with Sine(400).to_audio_segment(duration=6000).export(self.sa.audio_path, format="wav"), \
+                patch("caption_engine._generate_with_retry", side_effect=[raw, translated]) as ask:
+            transcribe_voice([self.sa], engine=Mock(), cache_dir=cache)
+            transcribe_voice([self.sa], engine=Mock(), cache_dir=cache)
+        self.assertEqual(ask.call_count, 2)
+        pages = self.sa.spoken_cues
+        self.assertEqual(" ".join(c["text"] for c in pages), self.sa.sentence)
+        self.assertEqual((pages[0]["start"], pages[-1]["end"]), (.25, 5.75))
+        self.assertTrue(all(a["end"] == b["start"] for a, b in zip(pages, pages[1:])))
+        self.assertTrue(all(len(c["text"].split()) <= 4 for c in pages))
+        self.assertEqual([c["en"] for c in pages], ["Page 0", "Page 1", "Page 2"])
+        with self.assertRaises(InvalidTranscript):
+            _aligned_cues(raw, self.sa)
+
+    def test_translation_cannot_fix_changed_speech_or_cache_invalid_english(self):
+        self.sa.sentence = "மறுபக்கம் யாரோ இழுத்தார்கள்"
+        self.sa.pickup = True
+        cache = self.root / "captions"
+        with Sine(400).to_audio_segment(duration=1000).export(self.sa.audio_path, format="wav"):
+            for heard, error in (("மறுபக்கம் யாரோ இடித்தார்கள்", TranscriptMismatch),
+                                 (self.sa.sentence, InvalidTranscript)):
+                raw = json.dumps([dict(start=0, end=.9, text=heard)])
+                with self.subTest(heard=heard), patch("caption_engine._generate_with_retry",
+                        side_effect=[raw, json.dumps([dict(id=0, text="தமிழ்")])]) as ask:
+                    with self.assertRaises(error):
+                        transcribe_voice([self.sa], engine=Mock(), cache_dir=cache)
+                    self.assertEqual(ask.call_count, 1 if error is TranscriptMismatch else 2)
+                    self.assertFalse(self.sa.spoken_cues)
+                    self.assertFalse(list(cache.glob("*.json")))
 
     def test_romanized_tamil_rechecks_audio_without_prompting_with_script(self):
         self.sa.sentence = "மணி அடிச்சது மீனா வந்தாள்"

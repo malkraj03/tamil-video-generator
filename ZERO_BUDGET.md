@@ -256,6 +256,12 @@ If still unusable, staged recordings wait for provider recovery within the
 existing campaign limits. A worker may restore saved speech after its last
 voice debit for this check; it cannot synthesize without reserved capacity.
 Actual transcript mismatches still require a verified pickup or rejection.
+If the recorded words and timing match but an English caption is missing or
+contains Tamil script, only the affected text is sent for translation. Phrases
+over eight words are paginated within their measured time span, with approximate
+internal boundaries, and translated by page. These requests use the existing
+Lite reservation. `CAPTION_REPAIR` records the counts. No draft can enter the
+caption cache until the final bilingual cues pass validation.
 
 Staging checkpoints the declined first Shorts lead, fallback subject, retrieved
 pages and question responses separately. After a provider outage a resumable
