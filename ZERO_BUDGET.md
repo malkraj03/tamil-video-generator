@@ -237,6 +237,13 @@ against the existing reservation. For staging text generation, a request gets
 at most two attempts. A final Gemini 503 opens the shared text/model circuit
 so the other format waits rather than spending its allowance immediately.
 
+For an isolated story ending mismatch, the one pronunciation pickup can
+replace just the remaining sentences. The original must have a matching
+prefix through a complete sentence, a confirmed pause in the source WAV,
+and at most 12 seconds left to replace. Otherwise the pickup covers the
+whole chapter. The joined WAV is checkpointed as the pickup and must pass
+full speech and subtitle validation; no previous cue is approval of the join.
+
 Dispatch on main with dry run checked, **only after verification**. Start
 once, then use `resume_staging=true` with dry run still checked on the same
 SHA. Stop after `STAGING COMPLETE`. Check every artifact, factual support,

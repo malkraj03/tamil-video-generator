@@ -214,6 +214,22 @@ def _story_retry_window(sa, exc, pauses, length):
     return cuts, {0: left, end: right}
 
 
+def _ending_pickup(sa, cuts, confirmed, length):
+    """Only reuse a complete, exact sentence prefix ending in measured silence."""
+    prefix = confirmed.get(0)
+    if not prefix or len(cuts) != 2 or confirmed.get(cuts[1]):
+        return ()
+    cut = cuts[1]
+    if cut < length / 2 or not 1000 <= length - cut <= 12000:
+        return ()
+    heard = spoken_tokens(" ".join(c["text"] for c in prefix), story=True)
+    for boundary in re.finditer(r"""[.!?…][’”"']?\s+""", sa.sentence):
+        ending = sa.sentence[boundary.end():]
+        if (tokens(ending) and spoken_tokens(sa.sentence[:boundary.end()], story=True) == heard):
+            return cut, ending, campaign.file_hash(sa.audio_path)
+    return ()
+
+
 def _story_cuts(pauses, start, end, threshold):
     """Use at most three audio requests, falling back to one central pause."""
     span = end - start
@@ -287,6 +303,7 @@ def transcribe_voice(audios, engine=None, cache_dir=None, repair=None):
     for sa in audios:
         for attempt in range(2):
             sa.spoken_cues = ()
+            sa.ending_pickup = ()
             try:
                 _verify_take(sa, engine, cache_dir)
             except TranscriptMismatch as exc:
@@ -463,7 +480,12 @@ def _recognize_draft(sa, engine, clip, audio, story, key):
                 raw = recognize_span()
             merged.extend({**cue, "start": round(a/1000 + cue["start"], 6),
                            "end": round(a/1000 + cue["end"], 6)} for cue in _timed_cues(raw, duration, draft=True))
-        draft = _aligned_cues(json.dumps(merged), sa, draft=True)
+        try:
+            draft = _aligned_cues(json.dumps(merged), sa, draft=True)
+        except TranscriptMismatch:
+            if story and not sa.pickup:
+                sa.ending_pickup = _ending_pickup(sa, cuts, confirmed, len(clip))
+            raise
     return draft
 
 

@@ -19,6 +19,7 @@ import copy
 import logging
 import os
 import subprocess
+import tempfile
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -28,8 +29,10 @@ import campaign
 import edge_tts
 from pydub import AudioSegment
 from pydub.effects import compress_dynamic_range, high_pass_filter, low_pass_filter
+from pydub.silence import detect_silence
 
 from config import AUDIO_DIR, TEMP_DIR, TTS_VOICE, TTS_DEFAULT_RATE, TTS_HOOK_RATE
+from release_diagnostics import record
 
 logger = logging.getLogger(__name__)
 
@@ -149,6 +152,7 @@ class SentenceAudio:
     speech_cache_path: Path | None = None
     take_inputs: tuple = ()
     pickup: bool = False
+    ending_pickup: tuple = ()
 
     @property
     def clip_duration_s(self) -> float:
@@ -362,13 +366,37 @@ class TTSEngine:
             raise ValueError("Recorded speech did not match; expressive chapter repair unavailable")
         # The rejected cache entry is evicted by transcription before the one retake.
         actor = self._speaker(sa.reply)
+        def retake():
+            if sa.section == "Story" and sa.ending_pickup:
+                cut, ending, original = sa.ending_pickup
+                if campaign.file_hash(sa.audio_path) != original:
+                    raise ValueError("Narration changed before ending repair")
+                with sa.audio_path.open("rb") as source:
+                    audio = AudioSegment.from_wav(source)
+                # Confirm the pause again on the source WAV before splicing.
+                if any(a <= cut <= b for a, b in detect_silence(
+                        audio, min_silence_len=220, silence_thresh=-38, seek_step=10)):
+                    with tempfile.TemporaryDirectory(dir=sa.audio_path.parent) as folder:
+                        replacement = Path(folder) / "ending.wav"
+                        cache = actor.synthesize(ending, replacement, sa.section, pickup=True)
+                        with replacement.open("rb") as source:
+                            tail = AudioSegment.from_wav(source)
+                        joined = audio[:cut] + tail
+                        with replacement.open("wb") as target:
+                            joined.export(target, format="wav")
+                        replacement.replace(sa.audio_path)
+                    record("ENDING_PICKUP", segment=sa.scene_idx, cut_ms=cut, words=len(ending.split()))
+                    return cache
+            return actor.synthesize(sa.sentence, sa.audio_path, sa.section, pickup=True)
+
         if campaign.active() and sa.take_inputs:
             name = campaign.stage("pickup", sa.take_inputs,
-                lambda: actor.synthesize(sa.sentence, sa.audio_path, sa.section, pickup=True).name,
+                lambda: retake().name,
                 lambda _: [sa.audio_path], model=actor.primary_model)
             sa.speech_cache_path = actor.cache_dir / name
         else:
-            sa.speech_cache_path = actor.synthesize(sa.sentence, sa.audio_path, sa.section, pickup=True)
+            sa.speech_cache_path = retake()
+        sa.ending_pickup = ()
         sa.pickup = True
         sa.duration_s = self._duration(sa.audio_path)
         if sa.duration_s <= 0:

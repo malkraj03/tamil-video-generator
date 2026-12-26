@@ -522,6 +522,51 @@ class SpeechRecovery(unittest.TestCase):
         self.assertAlmostEqual(self.sa.spoken_cues[1]["start"], 14.557)
         self.assertEqual(self.sa.spoken_cues[-1], first[-1])
 
+    def test_run_262_repairs_only_the_disputed_ending_then_checks_the_joined_wav(self):
+        prefix = "முதல் முறையாக ரவி மாமா அவள் கண்களைப் பார்த்தார்."
+        warning = "‘மீனா, அந்த முடிச்சை அவிழ்க்க வேண்டாம்.’"
+        self.sa.sentence = prefix + " " + warning
+        self.sa.duration_s = 10
+        original = (Sine(220).to_audio_segment(duration=6750) +
+                    AudioSegment.silent(duration=500, frame_rate=44100) +
+                    Sine(330).to_audio_segment(duration=2750))
+        replacement = Sine(440).to_audio_segment(duration=2500)
+        def speak(text, path, section, pickup):
+            with replacement.export(path, format="wav"):
+                pass
+            return self.root / "replacement.wav"
+
+        tts = TTSEngine.__new__(TTSEngine)
+        tts._narrator = Mock(purpose="story")
+        tts._narrator.synthesize.side_effect = speak
+        left = dict(start=.1, end=6.7, text=prefix, en="Ravi looked into her eyes.")
+        wrong = dict(start=7.3, end=9.9, text="மீனா அந்த முடிச்சு அவளுக்காத", en="Wrong")
+        for final in (warning, "மீனா அந்த முடிச்சை அவிழ்க்க"):
+            self.sa.pickup = False
+            self.sa.duration_s = 10
+            tts._narrator.synthesize.reset_mock()
+            last = dict(start=7.1, end=9.4, text=final, en="Do not untie it.")
+            with self.subTest(final=final), original.export(self.sa.audio_path, format="wav"), \
+                    patch("caption_engine._generate_with_retry", side_effect=[
+                        json.dumps([left, wrong]), cue("மீனா அந்த முடிச்சு அவிழ்க்காத", 2.9),
+                        json.dumps([left, last]), cue(final, 2.4)]) as ask:
+                if final == warning:
+                    transcribe_voice([self.sa], engine=Mock(), repair=tts.repair_chapter)
+                    self.assertEqual(self.sa.spoken_cues, [left, last])
+                else:
+                    with self.assertRaises(TranscriptMismatch):
+                        transcribe_voice([self.sa], engine=Mock(), repair=tts.repair_chapter)
+                    self.assertFalse(self.sa.spoken_cues)
+                tts._narrator.synthesize.assert_called_once()
+                self.assertEqual(tts._narrator.synthesize.call_args.args[0], warning)
+                self.assertEqual(ask.call_count, 3 if final == warning else 4)
+                self.assertNotIn(warning, ask.call_args.args[2][0])
+                with self.sa.audio_path.open("rb") as f:
+                    joined = AudioSegment.from_wav(f)
+                self.assertEqual(joined[:6700].raw_data, original[:6700].raw_data)
+                self.assertEqual(joined[-2400:].raw_data, replacement[-2400:].raw_data)
+                self.assertAlmostEqual(self.sa.duration_s, 9.5, delta=.02)
+
     def test_run_259_dispute_keeps_reveal_and_rechecks_three_short_spans(self):
         self.sa.duration_s = 34.47
         self.sa.sentence = "மூன்றாவது மணி தேநீரில் கயிறை இழுத்தாள் முடிச்சு விரல்களில் சிக்கியது அவிழ்க்காதே"
