@@ -71,6 +71,8 @@ def _generate_with_retry(client, model_name: str, prompt: str,
     routes without waiting. Bound retries on transient server errors.
     """
     eligible = free_tier.routes(route_kind, model_name, fallback_models)
+    if campaign.active() and route_kind == "text":
+        max_attempts = min(max_attempts, 2)
     window = RouteWindow(route_kind, eligible)
     def generate(model):
         options = {"config": {"response_mime_type": "application/json", "response_schema": response_schema}} if response_schema else {}

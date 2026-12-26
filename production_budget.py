@@ -280,7 +280,8 @@ def admit(destinations, *, require_all=False, now=None, cycle=False, preview=Fal
             # restore-only worker; charge() still blocks any new synthesis.
             resume_audio = (reservation and dest in ("instagram", "shorts")
                             and restored.intersection({"narration", "pickup"})
-                            and campaign["failures"].get(dest, {}).get("stage") == "speech_validation"
+                            and campaign["failures"].get(dest, {}).get("stage") in
+                            {"speech_validation", "caption_draft", "caption_span", "caption_evidence"}
                             and campaign["failures"][dest]["status"] == "WAITING_FOR_PROVIDER")
             if (envelope[VOICE] or resume_audio or restored.intersection({"render", "approved_master"})) and all(
                     free[m] >= n for m, n in envelope.items()):

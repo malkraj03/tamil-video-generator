@@ -196,6 +196,10 @@ class SpeechRecovery(unittest.TestCase):
                 ("கம்பிக்குக் கீழே சென்றது", "கம்பிக்கு கீழ சென்றது"),
                 ("முதல் முறையாக", "முதல் முறையா"),
                 ("கண்களைப் பார்த்தார்", "கண்களை பார்த்தார்"),
+                ("தேநீரில் கயிறை", "தேனீரில் கயிற்றை"),
+                ("மேலே பார்க்கவில்லை", "மேல பார்க்கவில்ல"),
+                ("மின்சாரம் இல்லாமல்", "மின்சாரம் இல்லாம"),
+                ("ரவி மாமா", "ரவிமாமா"),
                 ("திரும்பிப் பார்க்கவே இல்லை", "திரும்பி பார்க்கவே இல்லை"),
                 ("மட்டும் தானே", "மட்டும்தானே"),
                 ("பதில் இல்லை", "பதில் இல்ல"),
@@ -234,6 +238,11 @@ class SpeechRecovery(unittest.TestCase):
                 ("இழுத்தார்கள்", "இடித்தார்கள்"),
                 ("முடிச்சை அவிழ்க்காதே", "முடிச்ச அவள் காது"),
                 ("முடிச்சை அவிழ்க்காதே", "முடிச்சை அவிழ்"),
+                ("விரல்களில்", "விரல் வலியில்"),
+                ("ஒலிக்கிறது", "ஒளிகிறது"),
+                ("மின்சாரம்", "மின்னாரம்"),
+                ("கயிறை", "கயிறு"),
+                ("பார்க்கவில்லை", "பார்க்க"),
                 ("கண்களைப் மூடினார்", "கண்களை மூடினார்"),
                 ("fuse ஐக் கண்டேன்", "ஃபியூஸ் கண்டேன்"),
                 ("balcony interval", "பால்கனி"),
@@ -298,6 +307,26 @@ class SpeechRecovery(unittest.TestCase):
             debit.assert_called_once()
             self.assertEqual(cached.read_bytes(), valid)
             self.assertEqual(self.sa.audio_path.read_bytes(), valid)
+
+    def test_fresh_staged_story_does_not_restore_an_unverified_retake(self):
+        with patch("natural_speech.GEMINI_API_KEY", "fixture"), patch("natural_speech.genai.Client") as client, \
+                patch("campaign.active", return_value=True), patch("model_routing.STATE_DIR", self.root), \
+                patch("free_tier.enabled", return_value=True), patch("free_tier.reserve"), \
+                patch.dict(os.environ, AUTOMATION_STATE_GIT=""):
+            engine = TTSEngine(output_dir=self.root, purpose="story", expressive_voice="Sulafat", provider="gemini")
+            actor = engine._narrator
+            style = delivery_style("Story", "story", self.sa.sentence, pickup=True)
+            self.assertNotIn("Colloquial Indian Tamil", style)
+            cached = actor._cache_path(actor.model, style, self.sa.sentence)
+            with Sine(220).to_audio_segment(duration=1000).export(cached, format="wav"):
+                pass
+            with Sine(440).to_audio_segment(duration=1000).export(format="wav") as wav:
+                replacement = wav.read()
+            request = client.return_value.interactions.create
+            request.return_value.output_audio.data = base64.b64encode(replacement)
+            actor.synthesize(self.sa.sentence, self.sa.audio_path, "Story", pickup=True)
+            request.assert_called_once()
+            self.assertEqual(self.sa.audio_path.read_bytes(), replacement)
 
     def test_real_reel_callback_replaces_cached_stem_and_rechecks_cues(self):
         with patch("natural_speech.GEMINI_API_KEY", "fixture"), patch("natural_speech.genai.Client") as client, \
@@ -492,6 +521,24 @@ class SpeechRecovery(unittest.TestCase):
         self.assertEqual(calls.call_count, 3)
         self.assertAlmostEqual(self.sa.spoken_cues[1]["start"], 14.557)
         self.assertEqual(self.sa.spoken_cues[-1], first[-1])
+
+    def test_run_259_dispute_keeps_reveal_and_rechecks_three_short_spans(self):
+        self.sa.duration_s = 34.47
+        self.sa.sentence = "மூன்றாவது மணி தேநீரில் கயிறை இழுத்தாள் முடிச்சு விரல்களில் சிக்கியது அவிழ்க்காதே"
+        cues = [dict(start=a, end=b, text=text, en="fixture") for a, b, text in [
+            (.1, 1.2, "மூன்றாவது மணி"), (1.5, 9, "தேனீரில் மீரா"),
+            (9.4, 18, "இழுத்தாள் முடிச்சு"), (18.5, 28, "விரல் வலியில் சிக்கியது"),
+            (28.6, 33, "அவிழ்க்காதே")]]
+        pauses = [[1200, 1580], [9000, 9400], [18000, 18500], [28300, 28590]]
+        with Sine(400).to_audio_segment(duration=34470).export(self.sa.audio_path, format="wav"), \
+                patch("caption_engine.detect_silence", return_value=pauses), \
+                patch("caption_engine._generate_with_retry", side_effect=[
+                    json.dumps(cues), cue("தேனீரில் கயிற்றை", 7), cue("இழுத்தாள் முடிச்சு", 9),
+                    cue("விரல்களில் சிக்கியது", 10)]) as calls:
+            transcribe_voice([self.sa], engine=Mock())
+        self.assertEqual(calls.call_count, 4)
+        self.assertEqual(self.sa.spoken_cues[0], cues[0])
+        self.assertEqual(self.sa.spoken_cues[-1], cues[-1])
 
     def test_run_249_pickup_repairs_split_translation_without_replacing_speech(self):
         self.sa.pickup = True

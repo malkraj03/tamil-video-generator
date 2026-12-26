@@ -11,6 +11,7 @@ from io import BytesIO
 from pathlib import Path
 
 from google import genai
+import campaign
 import free_tier
 from pydub import AudioSegment
 from pydub.exceptions import CouldntDecodeError
@@ -78,9 +79,10 @@ def select_narration_profile(purpose="facts", category="", topic="", voice_overr
 
 
 def delivery_style(section: str, purpose: str, text: str = "", *, pickup=False) -> str:
+    language = "" if purpose == "story" else "Colloquial Indian Tamil and natural Indian English code-switching. "
     base = (
         "A warm, relaxed Tamil storyteller speaking personally to one listener. "
-        "Colloquial Indian Tamil and natural Indian English code-switching. "
+        f"{language}"
         "Keep one consistent voice and accent across both languages. "
         "Connected conversational phrasing with subtle emphasis, varied intonation "
         "and short natural breaths. Comfortable speaking pace, not rushed or drawn out. "
@@ -92,7 +94,8 @@ def delivery_style(section: str, purpose: str, text: str = "", *, pickup=False) 
             "Tell an intimate fictional story with understated emotion. "
             "Use the written Tamil forms exactly, not dialect substitutions. Pronounce the ends "
             "of words clearly, especially consonants, case markers, pronouns and gender endings. "
-            "Pause briefly between sentences. Change language only where the text does. "
+            "Leave a clearly audible half-second pause at each sentence boundary. "
+            "Change language only where the text does. Do not contract written words. "
             "Let the meaning and dialogue guide the feeling. Tenderness should be gentle, "
             "surprise a small shift in emphasis; avoid performing every line as a climax. "
             "When a familiar detail returns, let its new meaning change the emphasis. "
@@ -145,7 +148,10 @@ class GeminiNarrator:
             window.routes.remove(self.model)
             window.routes.insert(0, self.model)
         style = delivery_style(section, self.purpose, text, pickup=pickup)
-        for model in window.routes:
+        # Staged story takes are restored only by campaign.stage, after checking the
+        # revision, artifact and audio digest. A shared WAV cache proves none of these.
+        reusable = [] if campaign.active() and self.purpose == "story" else window.routes
+        for model in reusable:
             cached = self._cache_path(model, style, text)
             if cached.is_file():
                 try:

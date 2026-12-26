@@ -226,6 +226,17 @@ requests are never refunded. A crash leaves the balance conservative until
 lease expiry. The Actions concurrency group and non-force encrypted Git push
 protect this repository's worker; this is not a cross-repository quota broker.
 
+Staged stories restore narration and pickups from the campaign's verified
+audio artifacts, not the shared WAV cache. The encrypted ledger also saves
+first-pass timing evidence, pause-delimited recognition spans and aligned
+drafts separately. Evidence may contain mismatches and is never approval:
+reassemble and verify every word before translation, validate final cues and
+apply any configured independent veto. Long disputed passages can use up to
+three shorter recognition calls when real pauses permit. All calls count
+against the existing reservation. For staging text generation, a request gets
+at most two attempts. A final Gemini 503 opens the shared text/model circuit
+so the other format waits rather than spending its allowance immediately.
+
 Dispatch on main with dry run checked, **only after verification**. Start
 once, then use `resume_staging=true` with dry run still checked on the same
 SHA. Stop after `STAGING COMPLETE`. Check every artifact, factual support,

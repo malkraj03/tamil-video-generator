@@ -162,7 +162,7 @@ class Manager:
                 return p["generation"], p["token"], 1
             return p["generation"], None, policy["attempts"]
 
-    def finish(self, key, ticket, failure=None):
+    def finish(self, key, ticket, failure=None, *, defer_overload=False):
         now = self.clock()
         with self.transaction() as state:
             p = state["providers"][key]
@@ -189,7 +189,8 @@ class Manager:
             p["consecutive_failures"] += 1
             if kind in ("billing", "configuration"):
                 p.update(circuit="BLOCKED", next_attempt=0)
-            elif token or retry_after or kind in ("rate_limit", "quota") or p["consecutive_failures"] >= policy["threshold"]:
+            elif (token or retry_after or kind in ("rate_limit", "quota") or defer_overload
+                  or p["consecutive_failures"] >= policy["threshold"]):
                 cooldown = min(policy["maximum"], policy["cooldown"] * 2**min(20, p["trips"]))
                 wait = max(retry_after, 86400 if kind == "quota" else 0,
                            min(policy["maximum"], cooldown + random.uniform(0, cooldown * .2)))
@@ -252,7 +253,10 @@ class Manager:
                         raise BudgetHold(f"WAITING_FOR_QUOTA: {stage}/{route} {failure[0]}") from None
                     last = failure
                     failures.append(exc)
-                    retry = self.finish(key, ticket, failure)
+                    # Don't send the sibling format straight into the same Flash outage.
+                    defer = (self.staging and stage == "text" and route.startswith("gemini-")
+                             and failure[:2] == ("transient", 503) and attempt >= attempts)
+                    retry = self.finish(key, ticket, failure, defer_overload=defer)
                     logging.warning("provider_failure job=%s stage=%s route=%s attempt=%d kind=%s code=%s elapsed=%.2f",
                                     os.getenv("GITHUB_RUN_ID", "local"), stage, route, attempt, *failure[:2], time.monotonic()-started)
                     if isinstance(exc, RejectedOutput):

@@ -21,7 +21,7 @@ import production_budget as budget
 from automation_runner import _story_script
 from caption_engine import InvalidTranscript, TranscriptMismatch, transcribe_voice
 from daily_state import _cipher
-from gemini_engine import GeminiEngine
+from gemini_engine import GeminiEngine, _generate_with_retry
 from instagram_story_engine import InstagramStoryEngine
 from reference_research import Abstained
 from recovery_check import due
@@ -293,6 +293,53 @@ class CampaignTests(unittest.TestCase):
             path.write_bytes(b"another recording")
             transcribe_voice([sa], engine=Mock())
             self.assertEqual(calls.call_count, 3)
+
+    def test_retry_only_unfinished_audio_then_only_translation_after_outages(self):
+        self.admit()
+        path = self.root / "stem.wav"
+        path.write_bytes(b"fixture")
+        text = "மீனா கயிற்றை இழுத்தாள்"
+        sa = SentenceAudio(text, path, 10, 3, "Story", take_inputs=(text, "Story"))
+        first = json.dumps([dict(start=.1, end=9.8, text="மீரா கயிற்றை இழுத்தான்", en="Wrong")])
+        left = json.dumps([dict(start=.2, end=4.9, text="மீனா", en="Meena")])
+        right = json.dumps([dict(start=.2, end=4.9, text="கயிற்றை இழுத்தாள்", en="தமிழ்")])
+        responses = [first, left, WaitingForProvider("span"), right, WaitingForProvider("translation"),
+                     json.dumps([dict(id=0, text="pulled the rope")])]
+        pcm = SimpleNamespace(stdout=b"ab"*240000, stderr=b"")
+        with patch("caption_engine.subprocess.run", return_value=pcm), \
+                patch("caption_engine.detect_silence", return_value=[[4800, 5200]]), \
+                patch.dict(os.environ, TAMIL_ASR_MODEL_DIR=""), \
+                patch("caption_engine._generate_with_retry", side_effect=responses) as calls:
+            for worker in (2, 3):
+                with self.assertRaises(WaitingForProvider):
+                    transcribe_voice([sa], engine=Mock())
+                self.assertFalse(sa.spoken_cues)
+                self.assertEqual(self.current()["failures"]["instagram"]["status"], "WAITING_FOR_PROVIDER")
+                self.now += campaign.LEASE + 1
+                self.worker(worker)
+                self.admit()
+            transcribe_voice([sa], engine=Mock())
+        self.assertEqual([c.kwargs["route_kind"] for c in calls.call_args_list],
+                         ["spoken_captions"] * 4 + ["captions"] * 2)
+        self.assertEqual(sa.spoken_cues[-1]["en"], "pulled the rope")
+        self.assertEqual(sa.spoken_cues[-1]["start"], 5.2)
+
+    def test_staging_text_503_limits_shared_route_without_spending_sibling_reservation(self):
+        self.admit()
+        client = Mock()
+        client.models.generate_content.side_effect = [http(503), http(503), Mock(text="recovered")]
+        manager = Manager(clock=lambda: self.now, sleep=lambda delay: setattr(self, "now", self.now + delay))
+        with patch("gemini_engine.Manager", return_value=manager):
+            for dest in ("instagram", "shorts"):
+                os.environ["PRODUCTION_FORMAT"] = dest
+                with self.assertRaises(RoutesExhausted):
+                    _generate_with_retry(client, budget.CREATIVE, "fixture")
+            self.assertEqual(client.models.generate_content.call_count, 2)
+            jobs = self.state()["jobs"]
+            self.assertEqual(jobs["worker-1:instagram"]["used"][budget.CREATIVE], 2)
+            self.assertEqual(jobs["worker-1:shorts"]["used"], {})
+            self.now += 370
+            self.assertEqual(_generate_with_retry(client, budget.CREATIVE, "fixture"), "recovered")
 
     def test_reel_lite_recovery_respects_sibling_and_headroom(self):
         self.observe(25)

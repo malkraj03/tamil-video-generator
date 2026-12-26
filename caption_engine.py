@@ -209,13 +209,27 @@ def _story_retry_window(sa, exc, pauses, length):
     cuts = sorted({0, start, end} - {length})
     # Keeping an exact short suffix can still leave nearly the entire clip
     # disputed. Split that span, not the verified cues, at a central pause.
-    if end - start > 20000:
-        middle = (start + end) // 2
-        candidates = [p for p in pauses if start + 4000 <= p <= end - 4000 and abs(p - middle) <= 5000]
-        if candidates:
-            cuts.append(min(candidates, key=lambda p: abs(p - middle)))
-            cuts.sort()
+    cuts.extend(_story_cuts(pauses, start, end, 20000))
+    cuts.sort()
     return cuts, {0: left, end: right}
+
+
+def _story_cuts(pauses, start, end, threshold):
+    """Use at most three audio requests, falling back to one central pause."""
+    span = end - start
+    if span <= threshold:
+        return []
+    usable = [p for p in pauses if start + 4000 <= p <= end - 4000]
+    if span >= 24000:
+        thirds = [start + span * i / 3 for i in (1, 2)]
+        pairs = [(a, b) for a in usable for b in usable if b - a >= 4000
+                 and abs(a - thirds[0]) <= 3500 and abs(b - thirds[1]) <= 3500
+                 and max(a-start, b-a, end-b) <= span / 2]
+        if pairs:
+            return list(min(pairs, key=lambda pair: max(pair[0]-start, pair[1]-pair[0], end-pair[1])))
+    middle = (start + end) / 2
+    candidates = [p for p in usable if abs(p - middle) <= 5000]
+    return [min(candidates, key=lambda p: abs(p - middle))] if candidates else []
 
 
 def _possible_romanization(sa, exc):
@@ -334,6 +348,26 @@ def _transcribe_one(sa, engine, cache_dir):
             return
         except (ValueError, KeyError, TypeError, OSError):
             pass
+    def recognize_draft():
+        return _recognize_draft(sa, engine, clip, audio, story, key)
+
+    if sa.take_inputs and campaign.active():
+        draft = campaign.stage("caption_draft", [key, sa.section, sa.duration_s], recognize_draft, model=STRUCTURED)
+        draft = _aligned_cues(json.dumps(draft), sa, draft=True)
+    else:
+        draft = recognize_draft()
+    sa.spoken_cues = _finish_cues(draft, sa, engine)
+    if cached:
+        try:
+            cache_dir.mkdir(parents=True, exist_ok=True)
+            temporary = cached.with_suffix(".tmp")
+            temporary.write_text(json.dumps(sa.spoken_cues, ensure_ascii=False), encoding="utf-8")
+            temporary.replace(cached)
+        except OSError:
+            logging.getLogger(__name__).warning("Cannot cache recognized captions; continuing")
+
+
+def _recognize_draft(sa, engine, clip, audio, story, key):
     prompt = ("Transcribe the actual speech in this recording, never guess missing words. Write spoken Tamil "
               "including colloquial dialogue and Tamil names in Tamil script throughout the entire clip. "
               "No romanized Tamil or English sound-alikes. Use Latin letters only for actual English terms "
@@ -356,9 +390,22 @@ def _transcribe_one(sa, engine, cache_dir):
              types.Part.from_bytes(data=data, mime_type=mime)],
             fallback_models=engine.fallback_models, route_kind="spoken_captions",
             validate_response=validate, response_schema=schema)
+    checkpointed = bool(sa.take_inputs and campaign.active())
+
+    def first_pass():
+        try:
+            return recognize(audio, "audio/wav" if story else "audio/mpeg", sa.duration_s,
+                             lambda raw: _aligned_cues(raw, sa, draft=True))
+        except TranscriptMismatch as exc:
+            # Persist the measured evidence for locating pauses, never a pass.
+            # Re-running alignment below reproduces the dispute after a restart.
+            if not checkpointed or not exc.cues:
+                raise
+            return json.dumps(exc.cues)
+
     try:
-        raw = recognize(audio, "audio/wav" if story else "audio/mpeg", sa.duration_s,
-                        lambda raw: _aligned_cues(raw, sa, draft=True))
+        raw = (campaign.stage("caption_evidence", [key, sa.section, sa.duration_s], first_pass, model=STRUCTURED)
+               if checkpointed else first_pass())
         draft = _aligned_cues(raw, sa, draft=True)
     except RejectedOutput as exc:
         if isinstance(exc, TranscriptMismatch) and exc.heard:
@@ -382,8 +429,9 @@ def _transcribe_one(sa, engine, cache_dir):
                 cuts, confirmed = window
             else:
                 targets = range(16000, len(clip)-4000, 16000)
-                if story and 8000 <= len(clip) <= 36000:
-                    targets = [len(clip)//2]
+                if story:
+                    cuts.extend(_story_cuts(pauses, 0, len(clip), 7999))
+                    targets = ()
                 for target in targets:
                     candidates = [p for p in pauses if abs(p-target) <= 5000 and cuts[-1]+4000 <= p <= len(clip)-4000]
                     if candidates:
@@ -402,20 +450,21 @@ def _transcribe_one(sa, engine, cache_dir):
                 record("VERIFIED_AUDIO_SPAN", segment=sa.scene_idx, pickup=sa.pickup, start_ms=a, end_ms=b)
                 continue
             duration = (b-a)/1000
-            with clip[a:b].export(format="wav") as wav:
-                raw = recognize(wav.read(), "audio/wav", duration, lambda text: _timed_cues(text, duration, draft=True))
+            def recognize_span():
+                with clip[a:b].export(format="wav") as wav:
+                    return recognize(wav.read(), "audio/wav", duration,
+                                     lambda text: _timed_cues(text, duration, draft=True))
+
+            # A validated time range is not an approval. Recheck the whole
+            # transcript below, even if every piece came from a checkpoint.
+            if checkpointed:
+                raw = campaign.stage("caption_span", [key, sa.section, a, b, prompt], recognize_span, model=STRUCTURED)
+            else:
+                raw = recognize_span()
             merged.extend({**cue, "start": round(a/1000 + cue["start"], 6),
                            "end": round(a/1000 + cue["end"], 6)} for cue in _timed_cues(raw, duration, draft=True))
         draft = _aligned_cues(json.dumps(merged), sa, draft=True)
-    sa.spoken_cues = _finish_cues(draft, sa, engine)
-    if cached:
-        try:
-            cache_dir.mkdir(parents=True, exist_ok=True)
-            temporary = cached.with_suffix(".tmp")
-            temporary.write_text(json.dumps(sa.spoken_cues, ensure_ascii=False), encoding="utf-8")
-            temporary.replace(cached)
-        except OSError:
-            logging.getLogger(__name__).warning("Cannot cache recognized captions; continuing")
+    return draft
 
 
 def caption_pages(sa, max_words=9, english=False):
