@@ -1,6 +1,7 @@
 """Standalone, evidence-led vertical explainers."""
 import json
 import math
+import os
 import re
 import unicodedata
 from datetime import date, datetime
@@ -9,6 +10,7 @@ from zoneinfo import ZoneInfo
 import free_tier
 import campaign
 import illustration
+import ollama_leads
 import vertical_motion
 from production_budget import CREATIVE, STRUCTURED, day_bounds, ledger
 from config import SHORT_MIN_SECS, SHORT_MAX_SECS
@@ -43,6 +45,31 @@ EVERGREEN_QUESTIONS = {
     "Business and product inventions": "How does a barcode scanner read the widths of bars and spaces?",
     "Myths versus scientific facts": "What causes the seasons on Earth?",
 }
+
+
+def _ranked_lead(engine, category, history):
+    if not (campaign.active() and free_tier.enabled() and os.getenv("ENABLE_OLLAMA_SHORT_LEADS") == "true"
+            and os.getenv("PRODUCTION_FORMAT") == "shorts" and category in EVERGREEN_QUESTIONS
+            and category in ollama_leads.ALTERNATIVES):
+        return None
+    seen = {fingerprint(old) for old in [*engine.used_topics, *history.get("short_topics", [])]}
+    choices = [EVERGREEN_QUESTIONS[category], ollama_leads.ALTERNATIVES[category]]
+    if any(fingerprint(q) in seen for q in choices):
+        return None
+    manager = Manager()
+    manager.guard()
+    now = manager.clock()
+    with ledger() as state:
+        end = min(campaign.current(state)["lease_until"], day_bounds(now)[1])
+    if end - now < 600:
+        return None
+    question = ollama_leads.rank(choices)
+    manager.guard()
+    if question not in choices:
+        record("OLLAMA_LEAD_ABSTAINED", category=category)
+        return None
+    record("OLLAMA_LEAD_SELECTED", category=category, model=ollama_leads.MODEL, choice=choices.index(question))
+    return {"topic": question, "category": category}
 
 
 def _short_lead(engine, category, history):
@@ -208,8 +235,17 @@ def produce(release_day=None, *, journal=None):
             def research():
                 if offset and free_tier.enabled() and category != "Trending Topics":
                     return engine.reference_first_short(category)
-                lead = campaign.stage("lead", [category, str(day)],
-                                      lambda: _short_lead(engine, category, history), model=CREATIVE)
+                lead = None
+                if os.getenv("ENABLE_OLLAMA_SHORT_LEADS") == "true" and campaign.active():
+                    lead = campaign.stage("ollama_lead", [category, str(day), ollama_leads.DIGEST],
+                                          lambda: _ranked_lead(engine, category, history))
+                if lead:
+                    if lead["topic"] not in engine.used_topics:
+                        engine.used_topics.append(lead["topic"])
+                        engine._save_used_topics()
+                else:
+                    lead = campaign.stage("lead", [category, str(day)],
+                                          lambda: _short_lead(engine, category, history), model=CREATIVE)
                 try:
                     return engine.research_topic(lead, as_of=today.isoformat() if category == "Trending Topics" else None)
                 except Abstained:

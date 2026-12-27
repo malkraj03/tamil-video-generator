@@ -105,6 +105,8 @@ def _identity(formats, observation):
               os.getenv("GEMINI_TTS_VOICE", "auto"), os.getenv("INSTAGRAM_GEMINI_TTS_VOICE", "auto")]
     if pin := os.getenv("REVIEWED_PILOT_SHA256"):
         inputs.append(pin)
+    if "shorts" in formats and os.getenv("ENABLE_OLLAMA_SHORT_LEADS") == "true":
+        inputs.append("ollama-short-leads-v1")
     return digest(inputs)
 
 

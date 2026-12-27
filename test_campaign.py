@@ -20,6 +20,7 @@ import first_season
 import free_tier
 import instagram_reel_engine
 import model_routing
+import ollama_leads
 import pilot_handoff
 import production_budget as budget
 from automation_runner import _story_script, run_instagram_pipeline
@@ -592,6 +593,86 @@ class CampaignTests(unittest.TestCase):
             fact_short._wait_for_script_route()
             manager.sleep.assert_not_called()
             self.assertIsNone(manager.admit("text/"+budget.CREATIVE, True))
+
+    def test_ollama_discards_generated_prose_and_requires_pinned_local_model(self):
+        client = Mock()
+        tags = client.get.return_value
+        tags.status_code = client.post.return_value.status_code = 200
+        model = dict(name=ollama_leads.MODEL, digest="changed", details={"format": "gguf"})
+        tags.json.return_value = {"models": [model]}
+        choices = ["one", "two"]
+        with self.assertRaises(ValueError):
+            ollama_leads.select(client, choices)
+        client.post.assert_not_called()
+        model["digest"] = ollama_leads.DIGEST
+        def response(score):
+            return dict(model=ollama_leads.MODEL, done=True, done_reason="stop",
+                        response=json.dumps(dict(visual="Invented claims", motion=score, familiar=2, simplicity=1)))
+        client.post.return_value.json.side_effect = [
+            response(1), response(2), response(2), response(1),
+            response(1), response(2), response(1), response(2),
+            response(3), response(3), response(True)]
+        self.assertEqual(ollama_leads.select(client, choices), 1)
+        self.assertIsNone(ollama_leads.select(client, choices))
+        self.assertIsNone(ollama_leads.select(client, choices))
+        with self.assertRaises(ValueError):
+            ollama_leads.select(client, choices)
+        self.assertFalse(client.trust_env)
+        for call in client.post.call_args_list:
+            self.assertEqual(call.args[0], "http://127.0.0.1:11434/api/generate")
+            self.assertFalse(call.kwargs["allow_redirects"])
+
+    def test_runner_process_receives_no_secrets_and_cannot_inject_question(self):
+        with patch("ollama_leads.subprocess.run", return_value=SimpleNamespace(stdout='"untrusted"')) as run:
+            self.assertIsNone(ollama_leads.rank(["one", "two"]))
+        self.assertEqual(set(run.call_args.kwargs["env"]), {"PATH"})
+
+    @patch.dict(os.environ, ENABLE_OLLAMA_SHORT_LEADS="true", PRODUCTION_FORMAT="shorts")
+    def test_ranked_question_still_requires_research_and_survives_restart(self):
+        self.admit()
+        self.enterContext(patch("fact_short.Manager", return_value=Manager(clock=lambda: self.now)))
+        engine = Mock(used_topics=[])
+        engine.research_topic.side_effect = WaitingForProvider("research outage")
+        with patch("fact_short.GeminiEngine", return_value=engine), \
+                patch("ollama_leads.rank", side_effect=lambda choices: choices[1]) as rank, \
+                patch("fact_short._produce_topic") as produce:
+            for worker in (1, 2):
+                if worker == 2:
+                    self.now += campaign.LEASE + 1
+                    self.worker(2)
+                    self.admit()
+                with self.assertRaises(WaitingForProvider):
+                    fact_short.produce("2026-12-18")
+            rank.assert_called_once()
+            engine.generate_topic.assert_not_called()
+            produce.assert_not_called()
+            self.assertEqual(engine.research_topic.call_count, 2)
+            lead = engine.research_topic.call_args.args[0]
+            self.assertEqual(lead, {"topic": ollama_leads.ALTERNATIVES[lead["category"]], "category": lead["category"]})
+            self.assertEqual(engine.used_topics, [lead["topic"]])
+            self.assertFalse(self.current()["approved"])
+
+    @patch.dict(os.environ, ENABLE_OLLAMA_SHORT_LEADS="true", PRODUCTION_FORMAT="shorts")
+    def test_ollama_skip_and_failure_keep_normal_discovery(self):
+        self.admit()
+        self.enterContext(patch("fact_short.Manager", return_value=Manager(clock=lambda: self.now)))
+        engine = Mock(used_topics=[])
+        with patch("ollama_leads.rank", return_value=None) as rank, \
+                patch("fact_short.GeminiEngine", return_value=engine):
+            for flags in (dict(ENABLE_OLLAMA_SHORT_LEADS="false"), dict(DRY_RUN="false"),
+                          dict(PRODUCTION_FORMAT="instagram")):
+                with patch.dict(os.environ, flags):
+                    self.assertIsNone(fact_short._ranked_lead(engine, "Space and AI", {}))
+            self.assertIsNone(fact_short._ranked_lead(engine, "Trending Topics", {}))
+            self.assertIsNone(fact_short._ranked_lead(engine, "Space and AI", {
+                "short_topics": [fact_short.EVERGREEN_QUESTIONS["Space and AI"]]}))
+            rank.assert_not_called()
+            engine.generate_topic.side_effect = budget.BudgetHold("quota")
+            with self.assertRaises(budget.BudgetHold):
+                fact_short.produce("2026-12-18")
+            rank.assert_called_once()
+            engine.generate_topic.assert_called_once()
+            engine.research_topic.assert_not_called()
 
     def test_503_uses_local_question_not_local_evidence(self):
         self.admit()

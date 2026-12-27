@@ -62,6 +62,7 @@ jobs:
     env:
       DRY_RUN: ${{ inputs.dry_run || false }}
       STAGING_CAMPAIGN: 'true'
+      ENABLE_OLLAMA_SHORT_LEADS: ${{ vars.ENABLE_OLLAMA_SHORT_LEADS || 'false' }}
       RESUME_STAGING: ${{ inputs.resume_staging || false }}
       ENABLE_VALIDATED_PRODUCTION: ${{ vars.ENABLE_VALIDATED_PRODUCTION }}
       AUTHORIZED_STAGING_PROOF: ${{ vars.AUTHORIZED_STAGING_PROOF }}
@@ -155,6 +156,7 @@ jobs:
       - name: Offline release checks
         if: steps.schedule.outputs.ready == 'true'
         env:
+          ENABLE_OLLAMA_SHORT_LEADS: 'false'
           FREE_TIER_ONLY: 'false' # Test both policies with mocked providers.
           COST_MODE: offline
           CONTENT_MODE: MIXED

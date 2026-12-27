@@ -350,6 +350,30 @@ Trial reports pin the local model digest, never qualify a route and cannot
 produce a staging proof. Hosted Actions runners cannot access your Mac's
 loopback service. Do not expose it to the internet.
 
+### Optional runner-side Shorts topic selection
+
+`ENABLE_OLLAMA_SHORT_LEADS` defaults to false. For a **new** staging campaign
+only, set the repository variable to `true` before admission and keep it fixed
+for resumes. This is a selection experiment, not an alternative release judge.
+For an admitted evergreen Short with two unused repository questions, the
+Linux worker downloads a checksum-pinned Ollama binary and runs the pinned
+Qwen 3 8B GGUF locally on CPU with cloud inference disabled. No Ollama API key,
+Mac tunnel or paid GPU is needed. Allow about 6.5 GB of download, 9 GiB of free
+disk and up to 8 minutes of additional runner time. Use only with free Actions
+capacity and paid overages blocked. No model cache is shared across workers.
+
+The model scores two questions separately for visual motion, familiarity
+and simplicity. A second pass in reverse order must agree on the winner.
+Only the chosen index is used, never generated claims.
+Ties, unavailable runners and malformed scores keep normal Gemini discovery.
+`OLLAMA_LEAD_SELECTED` or `OLLAMA_LEAD_ABSTAINED` appear in staging diagnostics
+when attempted. The selection is checkpointed. Success can avoid a topic call
+but does not lower admission requirements. Retrieval, evidence selection,
+script generation, editorial review, speech checks, audiovisual review and
+SEO remain mandatory. Production promotes the approved artifact unchanged;
+there is no model invocation during publishing. Qualify the resulting topics
+and videos in staging before authorizing the exact proof.
+
 ### Optional reviewed pilot handoff
 
 Leave both settings below unset for normal staging. This option supplies
