@@ -122,7 +122,14 @@ def delivery_style(section: str, purpose: str, text: str = "", *, pickup=False) 
         base += "Land the payoff with quiet satisfaction and a relaxed, complete ending. "
     elif section.lower() == "deep dive":
         base += "Explain the detail clearly without switching to a formal lecture voice. "
-    if pickup:
+    if pickup and purpose == "story":
+        base += (
+            "Retake: read the printed Tamil as written, even inside dialogue. "
+            "Keep each word distinct, including short connecting words. "
+            "Do not blend the end of one word into the next. "
+            "Convey emotion through pitch and pauses, not by changing the wording. "
+        )
+    elif pickup:
         base += "Retake: articulate each name and technical term clearly; preserve every spoken word and natural phrasing. "
     guide = {"UNESCO": "you-NESS-koh", "LUFS": "luffs", "AI": "A I",
              "Thanjavur": "தஞ்சாவூர்", "Brihadisvara": "பிரகதீஸ்வரர்"}

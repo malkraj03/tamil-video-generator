@@ -266,9 +266,12 @@ def admit(destinations, *, require_all=False, now=None, cycle=False, preview=Fal
                              for dest in enabled_formats()}
         prior = {dest: max((j.get("approved_at", 0) for j in jobs.values() if j["format"] == dest), default=0)
                  for dest in destinations}
+        deferred = {}
         for dest in sorted(destinations, key=lambda dest: (prior[dest], list(COSTS).index(dest))):
             restored = _completed_stages(campaign, dest) if reservation else set()
-            if _required_routes(dest, restored) & held:
+            blocked = _required_routes(dest, restored) & held
+            if blocked:
+                deferred[dest] = dict(reason="provider_hold", routes=sorted(blocked))
                 continue
             envelope = COSTS[dest].copy()
             if reservation:
@@ -291,6 +294,7 @@ def admit(destinations, *, require_all=False, now=None, cycle=False, preview=Fal
                         envelope[STRUCTURED] = max(1, envelope[STRUCTURED])
                         reel_extra = limit - envelope[STRUCTURED]
                 if "approved_master" not in restored and (not envelope[CREATIVE] or not envelope[STRUCTURED]):
+                    deferred[dest] = dict(reason="campaign_allowance_exhausted", remaining=envelope)
                     continue
             if cycle and dest == "youtube":
                 # A tranche is permission to produce chapters, never to publish a partial film.
@@ -310,6 +314,8 @@ def admit(destinations, *, require_all=False, now=None, cycle=False, preview=Fal
                     free[m] -= n
                 if not require_all and not cycle:
                     break
+            else:
+                deferred[dest] = dict(reason="insufficient_quota", required=envelope, available=free.copy())
         if require_all and len(chosen) != len(destinations):
             chosen = []
         if preview:
@@ -328,6 +334,9 @@ def admit(destinations, *, require_all=False, now=None, cycle=False, preview=Fal
                                reserved=allocation[dest].copy() if dest in chosen else {}, used={},
                                lease_until=min(reset, now+4*3600), verified_at=d["verified_at"])
         state.update(forecast=chosen, verified_at=d["verified_at"])
+    if reservation:
+        for dest, detail in deferred.items():
+            record("FORMAT_DEFERRED", destination=dest, **detail)
     return chosen
 
 

@@ -237,6 +237,12 @@ def _story_pickup(sa, cuts, confirmed, length):
     for i in boundaries:
         phrase = sa.sentence[i:stop].strip()
         if tokens(phrase) and spoken_tokens(sa.sentence[:i], story=True) == heard:
+            # A sentence may be only one half of a longer quoted exchange.
+            for opening, closing in (("‘", "’"), ("“", "”")):
+                if phrase.startswith(opening) and closing not in phrase:
+                    phrase = phrase[1:].lstrip()
+                elif phrase.endswith(closing) and opening not in phrase:
+                    phrase = phrase[:-1].rstrip()
             return start, end, phrase, campaign.file_hash(sa.audio_path)
     return ()
 
@@ -324,7 +330,7 @@ def transcribe_voice(audios, engine=None, cache_dir=None, repair=None):
                     _verify_independent(sa, exc.heard)
                 if sa.speech_cache_path:
                     sa.speech_cache_path.unlink(missing_ok=True)
-                campaign.rejected_take(sa.take_inputs, reject=True, pickup=sa.pickup)
+                campaign.rejected_take(sa.take_inputs, reject=True, pickup=sa.pickup, repair=sa.story_pickup)
                 if attempt or not repair or sa.pickup:
                     raise
                 repair(sa)

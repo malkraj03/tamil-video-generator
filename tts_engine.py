@@ -29,7 +29,7 @@ import campaign
 import edge_tts
 from pydub import AudioSegment
 from pydub.effects import compress_dynamic_range, high_pass_filter, low_pass_filter
-from pydub.silence import detect_silence
+from pydub.silence import detect_leading_silence, detect_silence
 
 from config import AUDIO_DIR, TEMP_DIR, TTS_VOICE, TTS_DEFAULT_RATE, TTS_HOOK_RATE
 from release_diagnostics import record
@@ -123,6 +123,17 @@ def _scene_gap_ms(section: str) -> int:
     if section in {"Deep Dive", "Conclusion"}:
         return 1050
     return _SCENE_GAP_MS
+
+
+def _join_sentence(left, right):
+    # A midpoint cut keeps only half the original pause. A dry retake
+    # may have no padding at all. Retain a detectable pause without trimming speech.
+    trailing = detect_leading_silence(left[-220:].reverse(), silence_threshold=-38, chunk_size=1)
+    leading = detect_leading_silence(right[:220], silence_threshold=-38, chunk_size=1)
+    missing = 220 - trailing - leading
+    if missing > 0:
+        left += AudioSegment.silent(duration=missing, frame_rate=left.frame_rate)
+    return left + right
 
 
 def _master_voice(seg: AudioSegment) -> AudioSegment:
@@ -332,6 +343,16 @@ class TTSEngine:
             pickup = campaign.rejected_take(take)
             if campaign.active():
                 def narrate():
+                    if pickup and section == "Story":
+                        with tempfile.TemporaryDirectory(dir=path.parent) as folder:
+                            source = Path(folder) / "source.wav"
+                            plan = campaign.restore_splice_source(take, source)
+                            if plan:
+                                track = SentenceAudio(text, source, 0, group[0][0], section,
+                                                      reply=reply, story_pickup=plan)
+                                cache = self._retake(track, actor)
+                                source.replace(path)
+                                return cache.name
                     cache = actor.synthesize(text, path, section, pickup=pickup)
                     return cache.name
                 name = campaign.stage("pickup" if pickup else "narration", take,
@@ -361,42 +382,50 @@ class TTSEngine:
         actor.voice = "Charon" if actor.voice == "Sulafat" else "Sulafat"
         return actor
 
+    @staticmethod
+    def _retake(sa, actor):
+        if sa.section == "Story" and sa.story_pickup:
+            cut, end, phrase, original = sa.story_pickup
+            if campaign.file_hash(sa.audio_path) != original:
+                raise ValueError("Narration changed before sentence repair")
+            with sa.audio_path.open("rb") as source:
+                audio = AudioSegment.from_wav(source)
+            pauses = detect_silence(audio, min_silence_len=220, silence_thresh=-38, seek_step=10)
+            joins = (cut, end) if end < len(audio) else (cut,)
+            if 0 < cut < end <= len(audio) and all(any(a <= t <= b for a, b in pauses) for t in joins):
+                with tempfile.TemporaryDirectory(dir=sa.audio_path.parent) as folder:
+                    replacement = Path(folder) / "phrase.wav"
+                    cache = actor.synthesize(phrase, replacement, sa.section, pickup=True)
+                    with replacement.open("rb") as source:
+                        pickup = AudioSegment.from_wav(source)
+                    joined = _join_sentence(audio[:cut], pickup)
+                    if end < len(audio):
+                        joined = _join_sentence(joined, audio[end:])
+                    with replacement.open("wb") as target:
+                        joined.export(target, format="wav")
+                    replacement.replace(sa.audio_path)
+                record(
+                    "ENDING_PICKUP" if end == len(audio) else "INTERIOR_PICKUP",
+                    segment=sa.scene_idx,
+                    cut_ms=cut,
+                    end_ms=end,
+                    words=len(phrase.split()),
+                )
+                return cache
+        return actor.synthesize(sa.sentence, sa.audio_path, sa.section, pickup=True)
+
     def repair_chapter(self, sa):
         if not self._narrator:
             raise ValueError("Recorded speech did not match; expressive chapter repair unavailable")
-        # The rejected cache entry is evicted by transcription before the one retake.
         actor = self._speaker(sa.reply)
-        def retake():
-            if sa.section == "Story" and sa.story_pickup:
-                cut, end, phrase, original = sa.story_pickup
-                if campaign.file_hash(sa.audio_path) != original:
-                    raise ValueError("Narration changed before sentence repair")
-                with sa.audio_path.open("rb") as source:
-                    audio = AudioSegment.from_wav(source)
-                pauses = detect_silence(audio, min_silence_len=220, silence_thresh=-38, seek_step=10)
-                joins = (cut, end) if end < len(audio) else (cut,)
-                if 0 < cut < end <= len(audio) and all(any(a <= t <= b for a, b in pauses) for t in joins):
-                    with tempfile.TemporaryDirectory(dir=sa.audio_path.parent) as folder:
-                        replacement = Path(folder) / "phrase.wav"
-                        cache = actor.synthesize(phrase, replacement, sa.section, pickup=True)
-                        with replacement.open("rb") as source:
-                            pickup = AudioSegment.from_wav(source)
-                        joined = audio[:cut] + pickup + audio[end:]
-                        with replacement.open("wb") as target:
-                            joined.export(target, format="wav")
-                        replacement.replace(sa.audio_path)
-                    record("ENDING_PICKUP" if end == len(audio) else "INTERIOR_PICKUP",
-                           segment=sa.scene_idx, cut_ms=cut, end_ms=end, words=len(phrase.split()))
-                    return cache
-            return actor.synthesize(sa.sentence, sa.audio_path, sa.section, pickup=True)
 
         if campaign.active() and sa.take_inputs:
             name = campaign.stage("pickup", sa.take_inputs,
-                lambda: retake().name,
+                lambda: self._retake(sa, actor).name,
                 lambda _: [sa.audio_path], model=actor.primary_model)
             sa.speech_cache_path = actor.cache_dir / name
         else:
-            sa.speech_cache_path = retake()
+            sa.speech_cache_path = self._retake(sa, actor)
         sa.story_pickup = ()
         sa.pickup = True
         sa.duration_s = self._duration(sa.audio_path)

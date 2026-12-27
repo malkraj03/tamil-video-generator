@@ -358,6 +358,7 @@ class SpeechRecovery(unittest.TestCase):
     def test_resumed_rejected_take_uses_pickup_style(self):
         with patch("natural_speech.GEMINI_API_KEY", "fixture"), patch("natural_speech.genai.Client"), \
                 patch("campaign.active", return_value=True), patch("campaign.rejected_take", return_value=True), \
+                patch("campaign.restore_splice_source", return_value=()), \
                 patch("campaign.stage", side_effect=lambda name, inputs, run, *args, **kwargs: run()), \
                 patch("natural_speech.GeminiNarrator.synthesize", return_value=self.root / "pickup.wav") as speak, \
                 patch.object(TTSEngine, "_duration", return_value=1):
@@ -521,6 +522,49 @@ class SpeechRecovery(unittest.TestCase):
         self.assertEqual(calls.call_count, 3)
         self.assertAlmostEqual(self.sa.spoken_cues[1]["start"], 14.557)
         self.assertEqual(self.sa.spoken_cues[-1], first[-1])
+
+    def test_run_280_dialogue_pickup_keeps_pause_and_rechecks_every_word(self):
+        left = "அது ஒரு மெல்லிய பருத்திக் கயிறு."
+        line = "மின்சாரம் இல்லாமல் மணி எப்படி ஒலிக்கிறது என்று புரிகிறது."
+        right = "ஆனால் கயிறை இழுப்பது யார்?’"
+        self.sa.sentence = f"{left} ‘{line} {right}"
+        self.sa.duration_s = 12
+        pause = AudioSegment.silent(360, frame_rate=24000)
+        tone = Sine(330, sample_rate=24000)
+        original = (tone.to_audio_segment(duration=3930) + pause + tone.to_audio_segment(duration=3410)
+                    + pause + tone.to_audio_segment(duration=3940))
+        def speak(text, path, section, pickup):
+            self.assertEqual(text, line)
+            with tone.to_audio_segment(duration=3200).export(path, format="wav"):
+                pass
+            return self.root / "retake.wav"
+        tts = TTSEngine.__new__(TTSEngine)
+        tts._narrator = Mock(purpose="story")
+        tts._narrator.synthesize.side_effect = speak
+        def transcript(heard, end):
+            return json.dumps([dict(start=.1, end=3.9, text=left, en="A cotton cord."),
+                               dict(start=4.3, end=end-4.2, text=heard, en="The bell."),
+                               dict(start=end-3.9, end=end-.1, text=right, en="Who pulled it?")])
+        def recognize(*args, **kwargs):
+            if not self.sa.pickup:
+                if ask.call_count == 1:
+                    return transcript(line.replace("மின்சாரம்", "மின்னாரம்"), 12)
+                return cue(line.replace("ஒலிக்கிறது", "ஒளிகிறது"), 3.5)
+            with self.sa.audio_path.open("rb") as stream:
+                joined = AudioSegment.from_wav(stream)
+            self.assertEqual(joined[:3900].raw_data, original[:3900].raw_data)
+            self.assertEqual(joined[-3900:].raw_data, original[-3900:].raw_data)
+            self.assertEqual(joined[-4160:-3940].rms, 0)
+            return transcript(line, self.sa.duration_s)
+        with original.export(self.sa.audio_path, format="wav"), \
+                patch("caption_engine._generate_with_retry", side_effect=recognize) as ask:
+            transcribe_voice([self.sa], engine=Mock(), repair=tts.repair_chapter)
+        self.assertEqual(ask.call_count, 3)
+        self.assertEqual(self.sa.spoken_cues[1]["text"], line)
+        for changed in ("மின்சாரம் இல்லாமல் மணி எப்படி ஒலிக்கிறதுன்னு புரியுது",
+                        "மின்னசாரம் இல்லாம மணி எப்படி ஒலிக்கிறதுன்னு புரியறது"):
+            with self.assertRaises(TranscriptMismatch):
+                _aligned_cues(transcript(changed, self.sa.duration_s), self.sa)
 
     def test_run_273_repairs_only_the_sentence_between_verified_pauses(self):
         prefix = "கயிறு கீழே சென்றது."

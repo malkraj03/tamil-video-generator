@@ -10,6 +10,9 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
+from pydub import AudioSegment
+from pydub.generators import Sine
+
 import campaign
 import daily_delivery as delivery
 import fact_short
@@ -30,7 +33,7 @@ from render_review import DIMENSIONS
 from resilience import Manager, RejectedOutput, RoutesExhausted, WaitingForProvider
 from seo_package import upload_fields
 from test_resilience import http
-from tts_engine import SentenceAudio
+from tts_engine import SentenceAudio, TTSEngine
 
 
 class CampaignTests(unittest.TestCase):
@@ -366,6 +369,20 @@ class CampaignTests(unittest.TestCase):
             self.now += 370
             self.assertEqual(_generate_with_retry(client, budget.CREATIVE, "fixture"), "recovered")
 
+    def test_single_format_admission_explains_missing_short_without_spending(self):
+        self.observe()
+        self.observation["models"][budget.CREATIVE]["remaining"] = 16
+        with patch.dict(os.environ, ZERO_BUDGET_SNAPSHOT=json.dumps(self.observation)), \
+                patch("production_budget.record") as report:
+            self.assertEqual(self.admit(), ["instagram"])
+        report.assert_called_once()
+        self.assertEqual(report.call_args.args, ("FORMAT_DEFERRED",))
+        detail = report.call_args.kwargs
+        self.assertEqual((detail["destination"], detail["reason"]), ("shorts", "insufficient_quota"))
+        self.assertEqual(detail["available"][budget.CREATIVE], 8)
+        self.assertEqual(detail["required"][budget.CREATIVE], 9)
+        self.assertFalse(self.state()["used"])
+
     def test_reel_lite_recovery_respects_sibling_and_headroom(self):
         self.observe(25)
         self.assertEqual(set(self.admit()), {"instagram", "shorts"})
@@ -442,6 +459,41 @@ class CampaignTests(unittest.TestCase):
         self.assertEqual(result["state"], "FAILED_PERMANENT")
         self.assertFalse(campaign.summary(result)[1]["retry_eligible"])
         self.assertNotIn("staging-validation.json", self.saved)
+
+    def test_interrupted_repair_restores_only_the_splice_source(self):
+        self.admit()
+        path = self.root / "original.wav"
+        line = "மீனா நின்றாள். மணி அடித்தது. ரவி பார்த்தார்."
+        inputs = (line, "Story", "Charon", "story")
+        tone = Sine(220).to_audio_segment(duration=1500)
+        pause = AudioSegment.silent(500, frame_rate=44100)
+        with (tone + pause + tone + pause + tone).export(path, format="wav"):
+            pass
+        campaign.stage("narration", inputs, lambda: "original.wav", lambda _: [path])
+        plan = (1750, 3750, "மணி அடித்தது.", campaign.file_hash(path))
+        campaign.rejected_take(inputs, reject=True, repair=plan)
+        self.now += campaign.LEASE + 1
+        self.worker(2)
+        self.admit()
+        def synthesize(text, output, section, pickup):
+            self.assertEqual((text, section, pickup), (plan[2], "Story", True))
+            with Sine(440).to_audio_segment(duration=1200).export(output, format="wav"):
+                pass
+            return self.root/"replacement.wav"
+        with patch("natural_speech.GEMINI_API_KEY", "fixture"), patch("natural_speech.genai.Client"), \
+                patch("natural_speech.GeminiNarrator.synthesize", side_effect=synthesize) as request:
+            engine = TTSEngine(output_dir=self.root, purpose="story", provider="gemini", expressive_voice="Charon")
+            with patch.object(engine, "_duration", return_value=4.7):
+                track, = engine.generate_scene_audio([{"sentences": [line]}], "resume")
+        request.assert_called_once()
+        self.assertTrue(track.pickup)
+        self.assertFalse(track.spoken_cues)
+        with track.audio_path.open("rb") as stream:
+            result = AudioSegment.from_wav(stream)
+        self.assertEqual(result[:1500].raw_data, tone.raw_data)
+        self.assertEqual(result[-1500:].raw_data, tone.raw_data)
+        self.assertNotEqual(campaign.file_hash(track.audio_path), plan[3])
+        self.assertTrue(campaign.rejected_take(inputs))
 
     def test_bad_take_not_reused_after_runner_restart(self):
         self.admit()

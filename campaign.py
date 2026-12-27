@@ -65,7 +65,7 @@ def current(state, *, owner=True):
     return c
 
 
-def rejected_take(inputs, *, reject=False, pickup=False):
+def rejected_take(inputs, *, reject=False, pickup=False, repair=()):
     """A rejected WAV must not be replayed from a prior worker's artifact."""
     if not active() or not inputs:
         return False
@@ -74,10 +74,25 @@ def rejected_take(inputs, *, reject=False, pickup=False):
     with budget.ledger() as state:
         stages = current(state)["stages"]
         if reject:
-            stages[key("pickup" if pickup else "narration")]["status"] = "REJECTED"
+            entry = stages[key("pickup" if pickup else "narration")]
+            entry["status"] = "REJECTED"
+            if not pickup and repair and entry.get("files") == [repair[3]]:
+                entry["repair"] = repair
         elif stages.get(key("pickup"), {}).get("status") == "REJECTED":
             raise RejectedOutput("Narration and its pronunciation pickup were both rejected")
         return stages.get(key("narration"), {}).get("status") == "REJECTED"
+
+
+def restore_splice_source(inputs, path):
+    """Restore an interrupted retake's working copy, never a playable checkpoint."""
+    key = digest([os.environ["GITHUB_SHA"], os.environ["PRODUCTION_FORMAT"], "narration", inputs])
+    with budget.ledger() as state:
+        entry = current(state)["stages"].get(key, {})
+    plan = entry.get("repair")
+    if (entry.get("status") != "REJECTED" or not plan or entry.get("files") != [plan[3]]
+            or entry.get("sha256") != digest([entry["value"], entry["files"]])):
+        return ()
+    return tuple(plan) if _restore_files(entry, [path]) else ()
 
 
 def expired(c, now):
@@ -245,7 +260,10 @@ def restore(entry, paths):
         return False
     if not entry["files"]:
         return True
-    outputs = paths(entry["value"])
+    return _restore_files(entry, paths(entry["value"]))
+
+
+def _restore_files(entry, outputs):
     with tempfile.TemporaryDirectory() as tmp:
         if not download(entry["artifact"], tmp):
             return False
