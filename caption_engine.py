@@ -115,8 +115,12 @@ def _timed_cues(raw, duration, *, draft=False):
         if not isinstance(cue.get("text"), str) or not cue["text"].strip():
             raise InvalidTranscript("Missing spoken phrase")
         cue["text"] = re.sub(r"[\r\n]+", " ", cue["text"])
-        if not draft and len(cue["text"].split()) > 8:
-            raise InvalidTranscript("Spoken phrase exceeds eight words")
+        words = len(cue["text"].split())
+        if words > 8:
+            if not draft:
+                raise InvalidTranscript("Spoken phrase exceeds eight words")
+            if round((min(b, duration) - a) / ((words + 3) // 4), 3) < .12:
+                raise InvalidTranscript("Spoken phrase too short to paginate")
         en = cue.get("en")
         if not isinstance(en, str) or not en.strip() or re.search(r"[\u0b80-\u0bff]", en):
             if not draft:
@@ -156,8 +160,6 @@ def _finish_cues(cues, sa, engine):
         # and every recognized word. Never reuse a whole-sentence translation.
         count = (len(words) + 3) // 4
         span = cue["end"] - cue["start"]
-        if round(span / count, 3) < .12:
-            raise InvalidTranscript("Spoken phrase too short to paginate")
         for i in range(count):
             chunk = words[i * len(words) // count:(i + 1) * len(words) // count]
             pages.append(dict(text=" ".join(chunk), en=None,
@@ -420,8 +422,11 @@ def _recognize_draft(sa, engine, clip, audio, story, key):
 
     def first_pass():
         try:
-            return recognize(audio, "audio/wav" if story else "audio/mpeg", sa.duration_s,
-                             lambda raw: _aligned_cues(raw, sa, draft=True))
+            raw = recognize(audio, "audio/wav" if story else "audio/mpeg", sa.duration_s,
+                            lambda raw: _aligned_cues(raw, sa, draft=True))
+            if checkpointed:
+                _aligned_cues(raw, sa, draft=True)
+            return raw
         except TranscriptMismatch as exc:
             # Persist the measured evidence for locating pauses, never a pass.
             # Re-running alignment below reproduces the dispute after a restart.
@@ -478,8 +483,12 @@ def _recognize_draft(sa, engine, clip, audio, story, key):
             duration = (b-a)/1000
             def recognize_span():
                 with clip[a:b].export(format="wav") as wav:
-                    return recognize(wav.read(), "audio/wav", duration,
-                                     lambda text: _timed_cues(text, duration, draft=True))
+                    raw = recognize(wav.read(), "audio/wav", duration,
+                                    lambda text: _timed_cues(text, duration, draft=True))
+                cues = _timed_cues(raw, duration, draft=True)
+                if _missing_coverage(cues, duration):
+                    raise InvalidTranscript("Incomplete audio span coverage")
+                return raw
 
             # A validated time range is not an approval. Recheck the whole
             # transcript below, even if every piece came from a checkpoint.
@@ -531,10 +540,10 @@ def caption_pages(sa, max_words=9, english=False):
             for i, (page, weight) in enumerate(zip(pages, weights))]
 
 
-def caption_clip(sa, draw_overlay):
+def caption_clip(sa, draw_overlay, *, pages=None):
     # Keep only painted pixels in memory, not one 1080x1920 RGB + float mask per pause.
     clips, at = [], 0.
-    for text, duration in caption_pages(sa):
+    for text, duration in (caption_pages(sa) if pages is None else pages):
         if text:
             overlay = draw_overlay(replace(sa, sentence=text))
             bounds = overlay.getbbox()

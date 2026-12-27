@@ -9,7 +9,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from pydub import AudioSegment
 from pydub.generators import Sine
@@ -18,6 +18,8 @@ from caption_engine import caption_pages, translate_captions, write_srt
 from tts_engine import SentenceAudio, TTSEngine, _master_voice
 from visual_engine import require_motion_coverage, require_motion_source, _pick_best_video_file
 from natural_speech import GeminiNarrator, delivery_style, select_narration_profile
+from shorts_engine import _vertical_caption_pages
+from resilience import RejectedOutput, WaitingForProvider
 
 
 class RenderContracts(unittest.TestCase):
@@ -72,6 +74,36 @@ class RenderContracts(unittest.TestCase):
         scores["pronunciation"]["score"] = 8.9
         with self.assertRaisesRegex(ValueError, "pronunciation"):
             verdict(json.dumps(dict(scores=scores, defects=[])))
+
+    def test_review_file_outages_wait_without_masking_a_veto(self):
+        from render_review import review_export
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)/"vertical.mp4"
+            captions = path.with_suffix(".ta.srt")
+            captions.write_text("test")
+            files = Mock()
+            unavailable = RuntimeError("temporary provider failure")
+            unavailable.code = 503
+            with patch("render_review.check_scene_motion"), patch("render_review.check_encoding", return_value=60), \
+                    patch("render_review.playback_proxies", return_value={}), patch("render_review.before_upload"), \
+                    patch("render_review.GeminiEngine") as engine, patch("render_review.time.sleep"), \
+                    patch("render_review._generate_with_retry", side_effect=RejectedOutput("quality veto")) as score:
+                engine.return_value.client.files = files
+                files.upload.side_effect = unavailable
+                with self.assertRaises(WaitingForProvider):
+                    review_export(path, "vertical", {}, captions)
+                files.delete.assert_not_called()
+                files.upload.side_effect = None
+                files.upload.return_value.state.name = "PROCESSING"
+                files.get.side_effect = unavailable
+                with self.assertRaises(WaitingForProvider):
+                    review_export(path, "vertical", {}, captions)
+                files.delete.assert_called_once()
+                score.assert_not_called()
+                files.upload.return_value.state.name = "ACTIVE"
+                files.delete.side_effect = unavailable
+                with self.assertRaisesRegex(RejectedOutput, "quality veto"):
+                    review_export(path, "vertical", {}, captions)
 
     def test_malformed_av_scorecard_can_fail_over_but_valid_veto_is_final(self):
         from unittest.mock import Mock
@@ -849,6 +881,18 @@ class RenderContracts(unittest.TestCase):
                    return_value='[{"id":0,"text":"Hello!"}]'):
             translate_captions([audio], engine)
         self.assertEqual(audio.subtitle, "Hello!")
+
+    def test_verified_long_tamil_cue_fits_the_phone_without_changing_sidecars(self):
+        text = "மணி சத்தம் கேட்டது. மீனா மின்சாரத்தை நிறுத்தியதும் அரங்கம் இருளில்"
+        sa = SentenceAudio(text, Path("fixture.wav"), 4, 0, "Story", gap_after_s=0,
+                           spoken_cues=[dict(text=text, en="The hall darkened.", start=.2, end=3.9)])
+        original = caption_pages(sa)
+        pages = _vertical_caption_pages(sa, 1080)
+        self.assertGreater(len(pages), len(original))
+        self.assertEqual(" ".join(t for t, _ in pages if t), text)
+        self.assertAlmostEqual(sum(d for _, d in pages), 4)
+        self.assertEqual((pages[0], pages[-1]), (original[0], original[-1]))
+        self.assertEqual(caption_pages(sa), original)
 
     def test_caption_pages_preserve_every_word(self):
         text = " ".join(f"word{i}" for i in range(31))

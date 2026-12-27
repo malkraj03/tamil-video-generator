@@ -19,13 +19,14 @@ from pathlib import Path
 import pilot_motion
 import campaign
 import first_season
-from production_budget import CREATIVE
+from production_budget import CREATIVE, VOICE
 from daily_cycle import enabled_formats
 from generate_once import run_pipeline
 from editorial_review import review_vertical
 from instagram_reel_engine import render_instagram_reel, ReelDurationError
 from instagram_story_engine import InstagramStoryEngine, _check_directed_episode, _check_episode
 from instagram_uploader import InstagramUploader
+from natural_speech import staging_voice
 from release_diagnostics import record
 from resilience import RejectedOutput, WaitingForProvider
 
@@ -48,6 +49,8 @@ def _story_script(engine, state):
     # this campaign's script checkpoint can resume the repository-owned pilot.
     draft = dict(state)
     pending = draft.pop("pending_episode", None)
+    # staging_pilot rejects a published cursor. Never recast a continuing season.
+    draft["casting"] = dict(draft.get("casting", {"model": VOICE}), voice=staging_voice("story"))
     episode = campaign.stage("script", [draft, campaign.digest(source)],
                              lambda: engine.expand_next_part(draft), model=CREATIVE)
     if (episode.get("series_id") != state["series_id"] or episode.get("part_number") != 1

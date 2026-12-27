@@ -2,10 +2,12 @@
 import base64
 import hashlib
 import json
+import logging
 import math
 import re
 import subprocess
 import time
+from contextlib import contextmanager
 from fractions import Fraction
 from pathlib import Path
 
@@ -14,8 +16,8 @@ from google.genai import types
 
 import config
 from gemini_engine import GeminiEngine, _clean_json, _generate_with_retry
-from resilience import RejectedOutput
-from production_budget import CREATIVE, before_upload
+from resilience import RejectedOutput, RoutesExhausted, WaitingForProvider, classify
+from production_budget import BudgetHold, CREATIVE, before_upload
 
 DIMENSIONS = ("visual_quality", "scene_consistency", "character_consistency", "voice_naturalness",
               "pronunciation", "dialogue_clarity", "music_relevance", "sound_balance", "subtitles",
@@ -192,6 +194,43 @@ def check_scene_motion(path, scenes):
         raise RejectedOutput("Unaccounted footage after the illustrated timeline")
 
 
+def _file_request(operation, **kwargs):
+    try:
+        return operation(**kwargs)
+    except Exception as exc:
+        failure = classify(exc, time.time())
+        if failure[0] in ("quota", "rate_limit"):
+            raise BudgetHold("Review file service quota unavailable") from None
+        if failure[0] in ("transient", "configuration", "billing"):
+            raise RoutesExhausted("av_review", failure) from None
+        raise
+
+
+@contextmanager
+def _review_asset(files, path):
+    asset = _file_request(files.upload, file=str(path))
+    name = asset.name
+    try:
+        deadline = time.monotonic() + 600
+        while asset.state.name == "PROCESSING" and time.monotonic() < deadline:
+            time.sleep(4)
+            asset = _file_request(files.get, name=name)
+        if asset.state.name == "PROCESSING":
+            raise WaitingForProvider("Review file processing timed out")
+        if asset.state.name != "ACTIVE":
+            raise ValueError("Final video unavailable for audiovisual review")
+        yield asset
+    except BaseException:
+        # A cleanup outage must never turn a quality veto into a retryable review.
+        try:
+            files.delete(name=name)
+        except Exception:
+            logging.warning("Review file cleanup unconfirmed after failed review")
+        raise
+    else:
+        _file_request(files.delete, name=name)
+
+
 def review_export(path, role, production, captions, *, portraits=None):
     duration = check_encoding(path, role)
     if role in ("short", "vertical"):
@@ -201,14 +240,7 @@ def review_export(path, role, production, captions, *, portraits=None):
         raise ValueError("Missing speech-derived bilingual captions; regenerate this export")
     engine = GeminiEngine()
     before_upload(CREATIVE)
-    asset = engine.client.files.upload(file=str(path))
-    try:
-        deadline = time.monotonic() + 600
-        while asset.state.name == "PROCESSING" and time.monotonic() < deadline:
-            time.sleep(4)
-            asset = engine.client.files.get(name=asset.name)
-        if asset.state.name != "ACTIVE":
-            raise ValueError("Final video unavailable for audiovisual review")
+    with _review_asset(engine.client.files, path) as asset:
         translation = path.with_suffix(".en.srt")
         prompt = ("Review the attached complete rendered video including its audio, not the script in isolation. "
                   "Compare the English SRT with the spoken Tamil for meaning, numbers, names and negations. "
@@ -255,8 +287,6 @@ def review_export(path, role, production, captions, *, portraits=None):
             raise RejectedOutput(f"Finished video withheld: below target={failed}; defects={count}") from None
         return {"status": "APPROVED", "sha256": digest(path), "role": role, "duration": duration,
                 "playback_proxies": levels, **report}
-    finally:
-        engine.client.files.delete(name=asset.name)
 
 
 def review_local(path, role, production):

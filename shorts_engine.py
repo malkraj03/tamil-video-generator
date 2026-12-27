@@ -21,17 +21,16 @@ from typing import List, Optional
 import numpy as np
 from moviepy.editor import (
     AudioFileClip, CompositeVideoClip, CompositeAudioClip,
-    ImageClip, VideoFileClip, concatenate_videoclips, concatenate_audioclips,
+    ImageClip, VideoFileClip, concatenate_videoclips,
 )
 from moviepy.video.fx import all as vfx
-from PIL import Image, ImageDraw, ImageEnhance, ImageFilter, ImageFont
-import pydub
+from PIL import Image, ImageDraw, ImageEnhance, ImageFont
 
 from config import (
     DELIVERY_VIDEO_PARAMS, CHANNEL_HANDLE, TEMP_DIR, VIDEO_DIR, VIDEO_FPS,
 )
 from tts_engine import SentenceAudio, TTSEngine, set_audio_timeline
-from video_engine import _find_font, _wrap, _draw_centered, _THEMES, dialogue_mix, _infer_music_mood
+from video_engine import _find_font, _wrap, _THEMES, dialogue_mix, _infer_music_mood
 
 logger = logging.getLogger(__name__)
 
@@ -166,6 +165,24 @@ def _explain_motion(shot, scene, duration, theme, w, h):
     return shot.fl(frame)
 
 
+def _vertical_caption_pages(sa, width):
+    """Split only the painted text inside its measured cue, never the bilingual sidecars."""
+    from caption_engine import caption_pages
+    font, limit = _font(40), int(width * .76)
+    pages = []
+    for text, duration in caption_pages(sa):
+        lines = _wrap(text, font, limit)
+        if len(lines) <= 2:
+            pages.append((text, duration))
+            continue
+        count = math.ceil(len(lines) / 2)
+        if duration / count < .12:
+            raise ValueError("Insufficient time for readable vertical captions")
+        for i in range(count):
+            pages.append((" ".join(lines[2*i:2*i+2]), duration / count))
+    return pages
+
+
 def _vertical_narration_clip(scene_videos, sa, theme, w, h, *, scenes=None, opening=None, synchronized=()):
     from caption_engine import caption_clip
     shots = []
@@ -199,7 +216,8 @@ def _vertical_narration_clip(scene_videos, sa, theme, w, h, *, scenes=None, open
                 shot = CompositeVideoClip([shot, card], size=(w, h)).set_duration(duration)
         shots.append(shot)
     background = concatenate_videoclips(shots, method="compose")
-    captions = caption_clip(sa, lambda page: _make_short_subtitle(page, theme, w, h))
+    captions = caption_clip(sa, lambda page: _make_short_subtitle(page, theme, w, h),
+                            pages=_vertical_caption_pages(sa, w))
     return CompositeVideoClip([background, captions], size=(w, h)).set_duration(sa.clip_duration_s)
 
 

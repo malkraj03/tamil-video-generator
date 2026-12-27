@@ -228,10 +228,11 @@ class CampaignTests(unittest.TestCase):
         old["scenes"][0]["narration"] = "மீனா fuse-ஐக் கழட்டி மாமா கையில வச்சா."
         state = dict(first_season.outline(), series_id=old["series_id"], next_part_index=0,
                      pending_episode=old, published=[], casting={"voice": "Sulafat", "model": budget.VOICE})
-        with patch.dict(os.environ, GEMINI_TTS_MODEL=budget.VOICE):
+        with patch.dict(os.environ, GEMINI_TTS_MODEL=budget.VOICE, INSTAGRAM_GEMINI_TTS_VOICE="auto"):
             episode = _story_script(engine, state)
         self.assertEqual(episode["scenes"], first_season.pilot()["scenes"])
-        self.assertEqual(episode["casting"], state["casting"])
+        self.assertEqual(episode["casting"], {"voice": "Charon", "model": budget.VOICE})
+        self.assertEqual(state["casting"]["voice"], "Sulafat")
         self.assertIs(state["pending_episode"], old)
         self.assertEqual(state["next_part_index"], 0)
         self.now += campaign.LEASE + 1
@@ -260,9 +261,32 @@ class CampaignTests(unittest.TestCase):
         with patch("instagram_reel_engine.campaign.stage") as stage:
             for script in ("", "different narration"):
                 episode["FINAL_APPROVED_SCRIPT"] = script
-                with self.assertRaisesRegex(RejectedOutput, "editorial approval"):
-                    instagram_reel_engine._render(episode, "test", "story")
+                for purpose in ("story", "facts"):
+                    with self.subTest(purpose=purpose), self.assertRaisesRegex(RejectedOutput, "editorial approval"):
+                        instagram_reel_engine._render(episode, "test", purpose)
             stage.assert_not_called()
+
+    def test_too_short_caption_draft_is_not_replayed_after_resume(self):
+        self.admit()
+        text = "மீனா மணி சத்தம் கேட்டதும் இருட்டில் திரும்பி ரவி மாமாவைப் பார்த்தாள்"
+        path = self.root / "take.wav"
+        path.write_bytes(b"fixture")
+        sa = SentenceAudio(text, path, 3, 0, "Story", take_inputs=(text, "Story"))
+        bad = json.dumps([dict(start=0, end=.15, text=text, en="Too fast")])
+        good = json.dumps([dict(start=0, end=1, text=" ".join(text.split()[:4]), en="Meena heard the bell"),
+                           dict(start=1, end=3, text=" ".join(text.split()[4:]), en="and turned to Ravi")])
+        pcm = SimpleNamespace(stdout=b"ab"*72000, stderr=b"")
+        with patch("caption_engine.subprocess.run", return_value=pcm), \
+                patch.dict(os.environ, TAMIL_ASR_MODEL_DIR=""), \
+                patch("caption_engine._generate_with_retry", side_effect=[bad, bad, good]) as ask:
+            with self.assertRaises(WaitingForProvider):
+                transcribe_voice([sa], engine=Mock())
+            self.now += campaign.LEASE + 1
+            self.worker(2)
+            self.admit()
+            transcribe_voice([sa], engine=Mock())
+            self.assertEqual(ask.call_count, 3)
+            self.assertEqual(sa.spoken_cues, json.loads(good))
 
     def test_verified_pickup_checkpoint_is_bound_to_replacement_audio(self):
         self.admit()

@@ -78,6 +78,14 @@ def select_narration_profile(purpose="facts", category="", topic="", voice_overr
     return profile
 
 
+def staging_voice(purpose):
+    """Prefer a male narrator for the unpublished pilot and standalone Shorts."""
+    key = "INSTAGRAM_GEMINI_TTS_VOICE" if purpose == "story" else "GEMINI_TTS_VOICE"
+    override = os.getenv(key, "auto").strip()
+    return select_narration_profile(purpose, voice_override=(
+        "Charon" if override.lower() in ("", "auto") else override)).voice
+
+
 def delivery_style(section: str, purpose: str, text: str = "", *, pickup=False) -> str:
     language = "" if purpose == "story" else "Colloquial Indian Tamil and natural Indian English code-switching. "
     base = (

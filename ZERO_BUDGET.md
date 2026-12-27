@@ -116,6 +116,18 @@ The staging worker persists a separate encrypted campaign/usage ledger,
 provider health and validation proof. It never advances the public episode
 cursor. See `RESILIENCE.md` for recovery semantics and bounds.
 
+For the unpublished Third Bell pilot and standalone Shorts, staging resolves
+`auto` to Gemini Charon. `INSTAGRAM_GEMINI_TTS_VOICE` (pilot) and
+`GEMINI_TTS_VOICE` (Shorts) can explicitly pin Charon or Sulafat. Continuing
+seasons retain their casting. Keep the settings unchanged when resuming.
+Listen to the staged Tamil performance before authorizing the exact artifacts;
+the local voice auditions are not used by Actions.
+
+With the default one-request headroom, admitting both fresh vertical formats
+in one window requires at least 17 Flash, 23 Flash Lite and 7 TTS requests
+remaining, before other reservations and provider holds. Enter the observed
+balances, not these thresholds. A smaller balance can admit just one format.
+
 Set `STAGING_GEMINI_PROJECT_ID` and `PRODUCTION_GEMINI_PROJECT_ID` to the
 respective verified project IDs. Set `STAGING_QUOTA_OBSERVATION` (and later `PRODUCTION_QUOTA_OBSERVATION`)
 as JSON repository variables. An operator or trusted monitoring integration
