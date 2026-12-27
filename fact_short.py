@@ -10,7 +10,7 @@ import free_tier
 import campaign
 import illustration
 import vertical_motion
-from production_budget import CREATIVE, STRUCTURED
+from production_budget import CREATIVE, STRUCTURED, day_bounds, ledger
 from config import SHORT_MIN_SECS, SHORT_MAX_SECS
 from gemini_engine import GeminiEngine, _clean_json, _generate_with_retry
 from instagram_reel_engine import ReelDurationError, render_instagram_reel
@@ -246,6 +246,30 @@ def _render(script):
     return path, dict(script, caption=script["caption"] + "\n\nSources:\n" + "\n".join(script["sources"]))
 
 
+def _wait_for_script_route():
+    """Research can finish before the creative model's 503 cooldown expires."""
+    if not (campaign.active() and free_tier.enabled()):
+        return
+    manager = Manager()
+    with manager.transaction() as state:
+        route = state["providers"].get("text/" + CREATIVE, {})
+        if not (route.get("circuit") == "OPEN" and route["enabled"]
+                and route.get("reason") == "transient" and route.get("status_code") == 503):
+            return
+        retry = route["next_attempt"]
+    now = manager.clock()
+    delay = retry - now + 1
+    if not 1 < delay <= 600 or now + delay >= day_bounds(now)[1]:
+        return
+    manager.guard("automatic_recovery")
+    with ledger() as state:
+        if campaign.current(state)["lease_until"] <= now + delay + 60:
+            return
+    # Never sleep under either lock. Normal admission still owns the exclusive probe.
+    record("SHORT_SCRIPT_COOLDOWN", seconds=round(delay))
+    manager.sleep(delay)
+
+
 def _produce_topic(engine, topic, today, history):
     brief = f"""Write one original 35-60s knowledge Short as of {today}. 70% colloquial Tamil in Tamil script,
 30% natural English. Talk to one curious viewer. Use a Kerala or Tamil Nadu everyday comparison only when it
@@ -282,10 +306,11 @@ of the actual event. End on the answer or a genuine discussion question, not a s
     for attempt in range(2):
         while True:
             try:
-                raw = campaign.stage("script_candidate", brief,
-                    lambda: _generate_with_retry(engine.client, engine.model_name, brief,
-                                                 fallback_models=engine.fallback_models, response_schema=schema),
-                    model=CREATIVE)
+                def write_candidate():
+                    _wait_for_script_route()
+                    return _generate_with_retry(engine.client, engine.model_name, brief,
+                                                fallback_models=engine.fallback_models, response_schema=schema)
+                raw = campaign.stage("script_candidate", brief, write_candidate, model=CREATIVE)
             except ValueError as exc:
                 raise UnusableLead("No usable Short response") from exc
             try:

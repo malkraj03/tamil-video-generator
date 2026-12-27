@@ -152,7 +152,7 @@ class SentenceAudio:
     speech_cache_path: Path | None = None
     take_inputs: tuple = ()
     pickup: bool = False
-    ending_pickup: tuple = ()
+    story_pickup: tuple = ()
 
     @property
     def clip_duration_s(self) -> float:
@@ -367,25 +367,26 @@ class TTSEngine:
         # The rejected cache entry is evicted by transcription before the one retake.
         actor = self._speaker(sa.reply)
         def retake():
-            if sa.section == "Story" and sa.ending_pickup:
-                cut, ending, original = sa.ending_pickup
+            if sa.section == "Story" and sa.story_pickup:
+                cut, end, phrase, original = sa.story_pickup
                 if campaign.file_hash(sa.audio_path) != original:
-                    raise ValueError("Narration changed before ending repair")
+                    raise ValueError("Narration changed before sentence repair")
                 with sa.audio_path.open("rb") as source:
                     audio = AudioSegment.from_wav(source)
-                # Confirm the pause again on the source WAV before splicing.
-                if any(a <= cut <= b for a, b in detect_silence(
-                        audio, min_silence_len=220, silence_thresh=-38, seek_step=10)):
+                pauses = detect_silence(audio, min_silence_len=220, silence_thresh=-38, seek_step=10)
+                joins = (cut, end) if end < len(audio) else (cut,)
+                if 0 < cut < end <= len(audio) and all(any(a <= t <= b for a, b in pauses) for t in joins):
                     with tempfile.TemporaryDirectory(dir=sa.audio_path.parent) as folder:
-                        replacement = Path(folder) / "ending.wav"
-                        cache = actor.synthesize(ending, replacement, sa.section, pickup=True)
+                        replacement = Path(folder) / "phrase.wav"
+                        cache = actor.synthesize(phrase, replacement, sa.section, pickup=True)
                         with replacement.open("rb") as source:
-                            tail = AudioSegment.from_wav(source)
-                        joined = audio[:cut] + tail
+                            pickup = AudioSegment.from_wav(source)
+                        joined = audio[:cut] + pickup + audio[end:]
                         with replacement.open("wb") as target:
                             joined.export(target, format="wav")
                         replacement.replace(sa.audio_path)
-                    record("ENDING_PICKUP", segment=sa.scene_idx, cut_ms=cut, words=len(ending.split()))
+                    record("ENDING_PICKUP" if end == len(audio) else "INTERIOR_PICKUP",
+                           segment=sa.scene_idx, cut_ms=cut, end_ms=end, words=len(phrase.split()))
                     return cache
             return actor.synthesize(sa.sentence, sa.audio_path, sa.section, pickup=True)
 
@@ -396,7 +397,7 @@ class TTSEngine:
             sa.speech_cache_path = actor.cache_dir / name
         else:
             sa.speech_cache_path = retake()
-        sa.ending_pickup = ()
+        sa.story_pickup = ()
         sa.pickup = True
         sa.duration_s = self._duration(sa.audio_path)
         if sa.duration_s <= 0:

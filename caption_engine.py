@@ -214,19 +214,28 @@ def _story_retry_window(sa, exc, pauses, length):
     return cuts, {0: left, end: right}
 
 
-def _ending_pickup(sa, cuts, confirmed, length):
-    """Only reuse a complete, exact sentence prefix ending in measured silence."""
+def _story_pickup(sa, cuts, confirmed, length):
+    """Retake only complete sentences bounded by matching cues and measured pauses."""
     prefix = confirmed.get(0)
-    if not prefix or len(cuts) != 2 or confirmed.get(cuts[1]):
+    if not prefix or len(cuts) not in (2, 3):
         return ()
-    cut = cuts[1]
-    if cut < length / 2 or not 1000 <= length - cut <= 12000:
+    start = cuts[1]
+    end = cuts[2] if len(cuts) == 3 else length
+    suffix = confirmed.get(end)
+    if end < length and not suffix:
+        return ()
+    if not 1000 <= end - start <= min(12000, length / 2):
         return ()
     heard = spoken_tokens(" ".join(c["text"] for c in prefix), story=True)
-    for boundary in re.finditer(r"""[.!?…][’”"']?\s+""", sa.sentence):
-        ending = sa.sentence[boundary.end():]
-        if (tokens(ending) and spoken_tokens(sa.sentence[:boundary.end()], story=True) == heard):
-            return cut, ending, campaign.file_hash(sa.audio_path)
+    boundaries = [m.end() for m in re.finditer(r"""[.!?…][’”"']?\s+""", sa.sentence)]
+    stop = len(sa.sentence)
+    if suffix:
+        last = spoken_tokens(" ".join(c["text"] for c in suffix), story=True)
+        stop = next((i for i in boundaries if spoken_tokens(sa.sentence[i:], story=True) == last), 0)
+    for i in boundaries:
+        phrase = sa.sentence[i:stop].strip()
+        if tokens(phrase) and spoken_tokens(sa.sentence[:i], story=True) == heard:
+            return start, end, phrase, campaign.file_hash(sa.audio_path)
     return ()
 
 
@@ -303,7 +312,7 @@ def transcribe_voice(audios, engine=None, cache_dir=None, repair=None):
     for sa in audios:
         for attempt in range(2):
             sa.spoken_cues = ()
-            sa.ending_pickup = ()
+            sa.story_pickup = ()
             try:
                 _verify_take(sa, engine, cache_dir)
             except TranscriptMismatch as exc:
@@ -484,7 +493,7 @@ def _recognize_draft(sa, engine, clip, audio, story, key):
             draft = _aligned_cues(json.dumps(merged), sa, draft=True)
         except TranscriptMismatch:
             if story and not sa.pickup:
-                sa.ending_pickup = _ending_pickup(sa, cuts, confirmed, len(clip))
+                sa.story_pickup = _story_pickup(sa, cuts, confirmed, len(clip))
             raise
     return draft
 

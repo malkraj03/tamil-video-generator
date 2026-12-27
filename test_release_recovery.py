@@ -522,6 +522,43 @@ class SpeechRecovery(unittest.TestCase):
         self.assertAlmostEqual(self.sa.spoken_cues[1]["start"], 14.557)
         self.assertEqual(self.sa.spoken_cues[-1], first[-1])
 
+    def test_run_273_repairs_only_the_sentence_between_verified_pauses(self):
+        prefix = "கயிறு கீழே சென்றது."
+        middle = "மறுபக்கம் யாரோ இழுத்தார்கள்."
+        suffix = "மீனா விடவில்லை."
+        self.sa.sentence = f"{prefix} {middle} {suffix}"
+        self.sa.duration_s = 10
+        pause = AudioSegment.silent(duration=500, frame_rate=44100)
+        original = (Sine(220).to_audio_segment(duration=3750) + pause +
+                    Sine(330).to_audio_segment(duration=1500) + pause +
+                    Sine(550).to_audio_segment(duration=3750))
+        replacement = Sine(440).to_audio_segment(duration=1700)
+        def speak(text, path, section, pickup):
+            self.assertEqual((text, section, pickup), (middle, "Story", True))
+            with replacement.export(path, format="wav"):
+                pass
+            return self.root / "replacement.wav"
+
+        tts = TTSEngine.__new__(TTSEngine)
+        tts._narrator = Mock(purpose="story")
+        tts._narrator.synthesize.side_effect = speak
+        left = dict(start=.1, end=3.7, text=prefix, en="The cord went down.")
+        right = dict(start=6.3, end=9.9, text=suffix, en="Meena held on.")
+        wrong = dict(start=4.3, end=5.7, text="மறுபக்கம் யாரோ இழுிறார்கள்", en="Wrong")
+        fixed = dict(start=4.1, end=5.6, text=middle, en="Someone pulled.")
+        with original.export(self.sa.audio_path, format="wav"), patch(
+                "caption_engine._generate_with_retry", side_effect=[
+                    json.dumps([left, wrong, right]), cue("மறுபக்கம் யாரும் இழுத்தார்கள்", 1.9),
+                    json.dumps([left, fixed, dict(right, start=6, end=9.6)])]) as ask:
+            transcribe_voice([self.sa], engine=Mock(), repair=tts.repair_chapter)
+        self.assertEqual(ask.call_count, 3)
+        self.assertEqual(self.sa.spoken_cues[1], fixed)
+        with self.sa.audio_path.open("rb") as stream:
+            joined = AudioSegment.from_wav(stream)
+        self.assertAlmostEqual(self.sa.duration_s, 9.7, delta=.02)
+        self.assertEqual(joined[:3700].raw_data, original[:3700].raw_data)
+        self.assertEqual(joined[-3700:].raw_data, original[-3700:].raw_data)
+
     def test_run_262_repairs_only_the_disputed_ending_then_checks_the_joined_wav(self):
         prefix = "முதல் முறையாக ரவி மாமா அவள் கண்களைப் பார்த்தார்."
         warning = "‘மீனா, அந்த முடிச்சை அவிழ்க்க வேண்டாம்.’"

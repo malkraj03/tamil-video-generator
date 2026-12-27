@@ -455,6 +455,22 @@ class CampaignTests(unittest.TestCase):
         self.assertEqual(self.admit(), [])
         self.assertFalse(self.current()["approved"])
 
+    def test_run_273_short_waits_for_text_probe_after_research(self):
+        self.admit()
+        manager = Manager(clock=lambda: self.now, sleep=Mock())
+        with manager.transaction() as state:
+            manager.entry(state, "text/"+budget.CREATIVE).update(
+                circuit="OPEN", reason="transient", status_code=503, next_attempt=self.now+280)
+        with patch("fact_short.Manager", return_value=manager):
+            fact_short._wait_for_script_route()
+            manager.sleep.assert_called_once_with(281)
+            manager.sleep.reset_mock()
+            with manager.transaction() as state:
+                state["providers"]["text/"+budget.CREATIVE]["next_attempt"] = self.now+900
+            fact_short._wait_for_script_route()
+            manager.sleep.assert_not_called()
+            self.assertIsNone(manager.admit("text/"+budget.CREATIVE, True))
+
     def test_503_uses_local_question_not_local_evidence(self):
         self.admit()
         engine = Mock(used_topics=[])
