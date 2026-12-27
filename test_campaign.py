@@ -467,8 +467,11 @@ class CampaignTests(unittest.TestCase):
         self.worker(2)
         manager = Manager(clock=lambda: self.now)
         with manager.transaction() as state:
-            manager.entry(state, "text/"+budget.CREATIVE).update(circuit="OPEN", next_attempt=self.now+500)
-        self.assertEqual(self.admit(), ["instagram"])
+            manager.entry(state, "text/"+budget.CREATIVE).update(
+                circuit="OPEN", reason="transient", status_code=503, next_attempt=self.now+500)
+        with patch("time.sleep") as sleep:
+            self.assertEqual(self.admit(), ["instagram"])
+            sleep.assert_not_called()
         self.assertEqual(campaign.stage("render", "fixture", self.fail), {"render": "saved"})
         with self.assertRaises(RoutesExhausted):
             manager.run("text", [budget.CREATIVE], budget.CREATIVE, self.fail)
@@ -512,6 +515,89 @@ class CampaignTests(unittest.TestCase):
             engine.generate_topic.side_effect = error
             with self.assertRaises(type(error)):
                 fact_short._short_lead(engine, "Space and AI", {})
+
+    def test_shared_503_allows_research_question_but_not_a_disabled_route(self):
+        self.admit()
+        manager = Manager(clock=lambda: self.now)
+        key = "text/" + budget.CREATIVE
+        with manager.transaction() as state:
+            manager.entry(state, key).update(circuit="OPEN", reason="transient", status_code=503,
+                                             next_attempt=self.now+650)
+        engine = Mock(used_topics=[])
+        engine.generate_topic.side_effect = RoutesExhausted("text", None)
+        with patch("fact_short.Manager", return_value=manager):
+            lead = fact_short._short_lead(engine, "Space and AI", {})
+            self.assertEqual(set(lead), {"topic", "category"})
+            self.assertIsNone(manager.admit(key, True))
+            with manager.transaction() as state:
+                state["providers"][key]["enabled"] = False
+            with self.assertRaises(RoutesExhausted):
+                fact_short._short_lead(engine, "India explained", {})
+        self.assertFalse(self.state()["used"])
+
+    def test_run_278_waits_for_confirmed_overload_without_early_debits(self):
+        self.admit()
+        key = "text/" + budget.CREATIVE
+        with Manager().transaction() as health:
+            Manager.entry(health, key).update(circuit="OPEN", reason="transient", status_code=503,
+                                               next_attempt=self.now+600)
+            Manager.entry(health, "footage/unused").update(circuit="OPEN", next_attempt=self.now+7200)
+        for dest in ("instagram", "shorts"):
+            campaign.fail(dest, RoutesExhausted("text", None))
+        first = self.finalize()
+        self.assertEqual(first["next_retry_at"], self.now+600)
+        self.worker(2)
+        def advance(delay):
+            self.assertEqual(self.current()["worker"], "worker-1")
+            self.assertFalse(self.state()["used"])
+            self.now += delay
+        with patch("time.sleep", side_effect=advance) as sleep:
+            self.assertEqual(set(self.admit()), {"instagram", "shorts"})
+        sleep.assert_called_once_with(601)
+        self.assertEqual(self.current()["reservation_id"], first["reservation_id"])
+        self.assertIsNotNone(Manager(clock=lambda: self.now).admit(key, True)[1])
+
+    def test_fresh_revision_respects_existing_shared_overload(self):
+        with Manager().transaction() as health:
+            Manager.entry(health, "text/"+budget.CREATIVE).update(
+                circuit="OPEN", reason="transient", status_code=503, next_attempt=self.now+400)
+        with patch("time.sleep", side_effect=lambda delay: setattr(self, "now", self.now+delay)) as sleep:
+            self.assertEqual(set(self.admit()), {"instagram", "shorts"})
+        sleep.assert_called_once_with(401)
+        self.assertEqual(self.current()["attempts"], 1)
+        self.assertFalse(self.state()["used"])
+
+    def test_overload_wait_is_bounded_by_reset_and_rechecks_emergency_stop(self):
+        key = "text/" + budget.CREATIVE
+        with Manager().transaction() as health:
+            Manager.entry(health, key).update(circuit="OPEN", reason="transient", status_code=503,
+                                               next_attempt=self.now+901)
+        with patch("time.sleep") as sleep:
+            self.assertEqual(self.admit(), [])
+            sleep.assert_not_called()
+        self.worker(2)
+        self.now += 400
+        before = self.state()
+        with patch("production_budget.day_bounds", return_value=("same", self.now+500)), \
+                patch("time.sleep") as sleep, self.assertRaisesRegex(budget.BudgetHold, "not yet eligible"):
+            self.admit()
+        sleep.assert_not_called()
+        def stop(delay):
+            self.now += delay
+            with Manager().transaction() as health:
+                health["flags"]["emergency_shutdown"] = True
+        with patch("time.sleep", side_effect=stop) as sleep, self.assertRaises(WaitingForProvider):
+            self.admit()
+        sleep.assert_called_once_with(502)
+        self.assertEqual(self.state(), before)
+
+    def test_recovery_rejects_incomplete_or_unverified_quota_without_dispatch(self):
+        self.admit()
+        self.now += campaign.LEASE+1
+        for changes in ({"models": {}}, {"dedicated_project": False}, {"no_paid_overages": False},
+                        {"verified_at": "not-a-date"}, {"models": {budget.VOICE: {"free": True, "remaining": 5}}}):
+            with self.subTest(changes=changes):
+                self.assertFalse(due(self.state(), dict(self.observation, **changes), "revision", "test", self.now))
 
     def test_failed_editorial_revision_resumes_without_repeating_scorecard(self):
         self.admit()

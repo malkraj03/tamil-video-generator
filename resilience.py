@@ -25,6 +25,7 @@ class WaitingForProvider(RuntimeError):
 class RoutesExhausted(WaitingForProvider):
     def __init__(self, stage, last):
         self.stage = stage
+        self.held = last is None
         self.transient = bool(last and last[0] == "transient")
         self.permanent = bool(last and last[0] in ("configuration", "billing", "request"))
         super().__init__(f"{stage}: no eligible successful route; last={last or 'held'}")
@@ -140,6 +141,17 @@ class Manager:
     def entry(state, key):
         return state["providers"].setdefault(key, dict(enabled=True, circuit="CLOSED", generation=0,
             failure_count=0, consecutive_failures=0, recovered=0, trips=0, next_attempt=0, history=[], policy={}))
+
+    def overload_until(self, key):
+        """Read a confirmed overload without claiming the exclusive recovery probe."""
+        with self.transaction() as state:
+            route = state["providers"].get(key, {})
+            flags = state["flags"]
+            if (flags["automatic_recovery"] and not flags["emergency_shutdown"]
+                    and route.get("enabled") and route.get("circuit") == "OPEN"
+                    and route.get("reason") == "transient" and route.get("status_code") == 503):
+                return route["next_attempt"]
+        return 0
 
     def admit(self, key, primary):
         now = self.clock()

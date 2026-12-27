@@ -13,14 +13,12 @@ from zoneinfo import ZoneInfo
 import model_routing
 from daily_cycle import BUNDLES, enabled_formats, generation_enabled
 from daily_state import checkpoint
+from quota_limits import CREATIVE, STRUCTURED, VOICE, valid_limits
 from release_diagnostics import record
 from resilience import Manager, WaitingForProvider
 
 
 PACIFIC = ZoneInfo("America/Los_Angeles")
-CREATIVE = "gemini-3.8-flash"
-STRUCTURED = "gemini-3.5-flash-lite"
-VOICE = "gemini-3.8-flash-tts"
 # Two extra recognition rounds (full clip + two pause-delimited parts each).
 REEL_RECOVERY_LITE = 6
 STRUCTURED_TASKS = {"captions", "spoken_captions", "seo", "reference_selection", "metadata", "shot_list"}
@@ -123,8 +121,7 @@ def snapshot(now):
         key = os.environ["GEMINI_API_KEY"]
         verified = datetime.fromisoformat(d["verified_at"])
         assert_free = (key and d["key_sha256"] == hashlib.sha256(key.encode()).hexdigest()
-                       and d["billing"] == "unbilled" and d["dedicated_project"] is True
-                       and d["no_paid_overages"] is True and d["source"] == "Google AI Studio"
+                       and valid_limits(d)
                        and verified.tzinfo is not None and verified.timestamp() <= now
                        and day_bounds(verified.timestamp())[0] == day_bounds(now)[0]
                        and d["environment"] == ("staging" if os.getenv("DRY_RUN") == "true" else "production")
@@ -134,12 +131,6 @@ def snapshot(now):
         if os.getenv("GITHUB_ACTIONS") == "true":
             project = os.getenv("GEMINI_PROJECT_ID", "").strip()
             if not project or d.get("project_id") != project:
-                raise ValueError
-        for model in (CREATIVE, STRUCTURED, VOICE):
-            m = d["models"][model]
-            if (m["free"] is not True or not all(type(m[k]) is int and m[k] > 0 for k in
-                    ("rpm", "rpd", "tpm", "max_input_tokens")) or m["max_input_tokens"] > m["tpm"]
-                    or type(m["remaining"]) is not int or not 0 <= m["remaining"] <= m["rpd"]):
                 raise ValueError
         return d
     except (KeyError, ValueError, TypeError, OverflowError, AttributeError):

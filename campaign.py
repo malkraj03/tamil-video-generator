@@ -84,11 +84,15 @@ def expired(c, now):
     return now >= c["created"] + WINDOW or c["attempts"] >= MAX_WORKERS
 
 
+def _identity(formats, observation):
+    return digest([os.environ["GITHUB_SHA"], "staging", sorted(formats), observation["project_id"],
+                   observation["key_sha256"], bool(os.getenv("TAMIL_ASR_MODEL_DIR")),
+                   os.getenv("GEMINI_TTS_VOICE", "auto"), os.getenv("INSTAGRAM_GEMINI_TTS_VOICE", "auto")])
+
+
 def claim(state, formats, observation, resume, now):
     sha = os.environ["GITHUB_SHA"]
-    identity = digest([sha, "staging", sorted(formats), observation["project_id"], observation["key_sha256"],
-                       bool(os.getenv("TAMIL_ASR_MODEL_DIR")), os.getenv("GEMINI_TTS_VOICE", "auto"),
-                       os.getenv("INSTAGRAM_GEMINI_TTS_VOICE", "auto")])
+    identity = _identity(formats, observation)
     campaigns = state.setdefault("campaigns", {})
     c = campaigns.get(sha)
     if not c:
@@ -118,22 +122,42 @@ def claim(state, formats, observation, resume, now):
     return c
 
 
+def _admission_delay(formats, observation, resume, now):
+    """Only wait for a short, confirmed overload when no sibling can proceed."""
+    with budget.ledger() as state:
+        prior = state.get("campaigns", {}).get(os.environ["GITHUB_SHA"])
+    if resume:
+        if (not prior or prior["state"] not in WAIT or prior["lease_until"] > now
+                or expired(prior, now) or prior["id"] != _identity(formats, observation)):
+            return 0
+    elif prior:
+        return 0
+    deadline = prior["next_retry_at"] if prior else 0
+    pending = set(formats) - (prior or {}).get("approved", {}).keys()
+    text = "text/" + budget.CREATIVE
+    overload = Manager().overload_until(text)
+    if (now < overload <= now + 900 and deadline <= overload and pending
+            and all(text in budget._required_routes(d, budget._completed_stages(prior, d) if prior else set())
+                    for d in pending)):
+        deadline = overload
+    elif not 0 < deadline - now <= 90:
+        return 0
+    if deadline + 1 >= budget.day_bounds(now)[1] or (prior and expired(prior, deadline + 1)):
+        return 0
+    return deadline - now + 1
+
+
 def admit(formats, resume):
     now = time.time()
     observation = budget.snapshot(now)
     Manager().guard("automatic_recovery" if resume else None)
-    if resume:
-        # A dispatch can land just before cooldown expiry. Never sleep under the
-        # ledger lock, take over an active lease, or cross the daily reset.
-        with budget.ledger() as state:
-            prior = state.get("campaigns", {}).get(os.environ["GITHUB_SHA"], {})
-            delay = prior.get("next_retry_at", 0) - now
-        if (prior.get("state") in WAIT and prior.get("lease_until", 0) <= now
-                and 0 < delay <= 90 and now + delay + 1 < budget.day_bounds(now)[1]):
-            time.sleep(delay + 1)
-            now = time.time()
-            observation = budget.snapshot(now)
-            Manager().guard("automatic_recovery")
+    delay = _admission_delay(formats, observation, resume, now)
+    if delay:
+        print(f"Staging admission: waiting {delay:.0f}s before rechecking eligibility", flush=True)
+        time.sleep(delay)
+        now = time.time()
+        observation = budget.snapshot(now)
+        Manager().guard("automatic_recovery")
     with budget.ledger() as state:
         if any(state.get(field, observation[field]) != observation[field] for field in ("key_sha256", "project_id")):
             raise budget.BudgetHold("Quota project changed")
@@ -152,7 +176,7 @@ def admit(formats, resume):
             return []
     selected = budget.admit([d for d in needed if d != "youtube"] or ["youtube"], cycle=True,
                             campaign_id=c["id"])
-    retry = cooldown() if not selected else 0
+    retry = cooldown(needed, c) if not selected else 0
     with budget.ledger() as state:
         c = current(state)
         c.update(selected=selected, day=budget.day_bounds(now)[0])
@@ -169,10 +193,15 @@ def admit(formats, resume):
     return selected
 
 
-def cooldown():
+def cooldown(destinations, campaign=None):
+    routes = set()
+    for dest in destinations:
+        restored = budget._completed_stages(campaign, dest) if campaign else set()
+        routes.update(budget._required_routes(dest, restored))
     with Manager().transaction() as health:
-        return max((p["next_attempt"] for p in health["providers"].values()
-                    if p["circuit"] in ("OPEN", "HALF_OPEN") and p["next_attempt"] > time.time()), default=0)
+        return max((p["next_attempt"] for key, p in health["providers"].items()
+                    if key in routes and p["circuit"] in ("OPEN", "HALF_OPEN")
+                    and p["next_attempt"] > time.time()), default=0)
 
 
 class TransferHold(WaitingForProvider):
@@ -286,7 +315,7 @@ def fail(dest, exc, key=None):
     if not active():
         return
     status = budget.failure_status(exc)
-    retry = cooldown() if isinstance(exc, WaitingForProvider) else 0
+    retry = cooldown([dest]) if isinstance(exc, WaitingForProvider) else 0
     if status == "REQUIRES_REVIEW":
         status = "FAILED_PERMANENT"
     if getattr(exc, "permanent", False):

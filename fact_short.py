@@ -50,9 +50,12 @@ def _short_lead(engine, category, history):
         return engine.generate_topic(category=category, short=True)
     except RoutesExhausted as exc:
         question = EVERGREEN_QUESTIONS.get(category)
-        if not (campaign.active() and free_tier.enabled() and exc.stage == "text" and exc.transient and question):
+        if not (campaign.active() and free_tier.enabled() and exc.stage == "text" and question):
             raise
-        Manager().guard("automatic_fallback")
+        manager = Manager()
+        if not exc.transient and not (exc.held and manager.overload_until("text/" + CREATIVE) > manager.clock()):
+            raise
+        manager.guard("automatic_fallback")
         seen = [*engine.used_topics, *history.get("short_topics", [])]
         if fingerprint(question) in {fingerprint(old) for old in seen}:
             raise
@@ -251,12 +254,7 @@ def _wait_for_script_route():
     if not (campaign.active() and free_tier.enabled()):
         return
     manager = Manager()
-    with manager.transaction() as state:
-        route = state["providers"].get("text/" + CREATIVE, {})
-        if not (route.get("circuit") == "OPEN" and route["enabled"]
-                and route.get("reason") == "transient" and route.get("status_code") == 503):
-            return
-        retry = route["next_attempt"]
+    retry = manager.overload_until("text/" + CREATIVE)
     now = manager.clock()
     delay = retry - now + 1
     if not 1 < delay <= 600 or now + delay >= day_bounds(now)[1]:

@@ -248,6 +248,14 @@ three shorter recognition calls when real pauses permit. All calls count
 against the existing reservation. For staging text generation, a request gets
 at most two attempts. A final Gemini 503 opens the shared text/model circuit
 so the other format waits rather than spending its allowance immediately.
+During that verified 503 hold, Shorts can start from an unused local
+question, not a local answer. Source retrieval, evidence selection and
+creative approval remain mandatory. If every pending format needs the held
+text route, a fresh or resumed staging worker can wait up to 15 minutes
+before admission, without claiming a campaign lease or reserving requests.
+It rechecks the observation, controls and campaign before proceeding.
+It does not wait across the Pacific reset, override a lease or probe early.
+The scheduled recovery check also rejects incomplete quota observations.
 
 For an isolated story ending mismatch, the one pronunciation pickup can
 replace just the remaining sentences. The original must have a matching
