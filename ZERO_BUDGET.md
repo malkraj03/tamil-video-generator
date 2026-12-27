@@ -323,6 +323,54 @@ job alone is not a publication receipt; check the platform IDs in the journal.
 
 ## Benchmark and acceptance
 
+For local creative work during an outage, use an installed Ollama GGUF model
+on `127.0.0.1:11434`. Use the exact tag from `ollama list`. The audition
+does not download models, use Gemini, or call a publishing API. Example:
+
+```bash
+source .venv/bin/activate
+python creative_audition.py qwen3:8b trial-01
+python creative_audition.py qwen3:8b storyboard-01 --case shots
+python creative_audition.py qwen3:8b draft-01 --brief brief.txt
+python creative_audition.py qwen3:8b comparison-01 --case facts --reference reference.txt
+```
+
+Each run needs a new name. Look under `temp/creative-auditions/<run>/`.
+For `--case shots`, inspect `shot-draft.json`: proposed English direction
+is paired with the unchanged six pilot lines, not applied to the renderer.
+The default run writes four drafts and four editorial scorecards. The
+editorial cases use the actual review prompt and score schema. Compare
+`pilot` with `broken_handoff` (Ravi is the uncle, not the father; Meena
+must keep the knot tied), and `moon` with `false_moon` (the Moon rotates).
+Check the specific reasoning in the fixes and unsupported claims, not just
+the scores. A count of Tamil words is not a language quality verdict.
+The reference for a blind comparison must use the identical `*-brief.txt`
+prompt. Share only `blind/A.txt`, `blind/B.txt` and `blind/judge.json`.
+Trial reports pin the local model digest, never qualify a route and cannot
+produce a staging proof. Hosted Actions runners cannot access your Mac's
+loopback service. Do not expose it to the internet.
+
+### Optional reviewed pilot handoff
+
+Leave both settings below unset for normal staging. This option supplies
+only the six pilot camera directions to editorial and final export review.
+It does not generate new animation rigs, replace the locked Tamil dialogue,
+or authorize a release. It does not remove the Flash review requirement.
+
+1. Generate a `--case shots` draft. Check each action against the animation,
+   correct the `proposed_direction` fields as needed, and retain the original
+   file separately. Do not change scene numbers, narration or model identity.
+2. On the exact committed revision to be staged, run
+   `python pilot_handoff.py temp/creative-auditions/storyboard-01/shot-draft.json`
+   with the path to your corrected file. Review every printed line.
+3. Only if accepted, place that JSON in the Actions secret `STAGING_PILOT_DRAFT`
+   and its displayed fingerprint in the Actions variable `REVIEWED_PILOT_SHA256`.
+   The fingerprint identifies content and revision; it is not a signature.
+4. Start a fresh dry run for the unpublished Third Bell pilot. Neither
+   production nor later episodes import drafts. Keep both settings unchanged
+   for resumes. Remove both for other revisions or a different episode.
+   A mismatched file, revision or missing setting blocks preflight.
+
 Creative, final audiovisual and final SEO review stay on the previous Flash
 route. No alternative voice, local model or Lite creative writer has passed
 acceptance. For each format, generate original samples against identical

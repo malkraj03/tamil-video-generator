@@ -8,6 +8,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import Mock, patch
 
+import creative_audition
 import free_tier
 import production_budget as budget
 from editorial_review import CRITERIA, approve
@@ -68,6 +69,59 @@ class FreeTierTests(unittest.TestCase):
         for task in ("story_outline", "story_script", "text", "av_review", "seo_review"):
             self.assertEqual(free_tier.routes(task, budget.STRUCTURED, ["local"]), [budget.CREATIVE])
         self.assertEqual(free_tier.routes("metadata", budget.CREATIVE, []), [budget.STRUCTURED])
+
+    def test_local_audition_blocks_remote_changed_and_truncated_models(self):
+        session = Mock()
+        model = dict(name="trial:8b", details={"format": "gguf"}, digest="a"*64)
+        session.get.return_value.status_code = 200
+        for item in (dict(model, remote_host="remote"), dict(model, name="trial:cloud")):
+            session.get.return_value.json.return_value = {"models": [item]}
+            with self.assertRaises(ValueError):
+                creative_audition.LocalWriter(session, item["name"])
+        session.get.return_value.json.return_value = {"models": [model]}
+        writer = creative_audition.LocalWriter(session, model["name"])
+        self.assertFalse(session.trust_env)
+        model["digest"] = "b"*64
+        with self.assertRaisesRegex(ValueError, "changed"):
+            writer.generate("fixture")
+        session.post.assert_not_called()
+        model["digest"] = writer.digest
+        session.post.return_value.status_code = 200
+        session.post.return_value.json.return_value = dict(done=True, done_reason="length", response="partial")
+        with self.assertRaisesRegex(ValueError, "Incomplete"):
+            writer.generate("fixture")
+        self.assertEqual(session.post.call_args.args[0], "http://127.0.0.1:11434/api/generate")
+        self.assertFalse(session.post.call_args.kwargs["allow_redirects"])
+
+    def test_candidate_scorecard_is_never_release_approval(self):
+        writer = Mock(model="trial:8b", digest="a"*64)
+        writer.generate.side_effect = [
+            json.dumps(dict(scores=dict.fromkeys(CRITERIA, 10), fixes=[], warnings=[], unsupported_claims=[])),
+            '{"scores":{}}']
+        with tempfile.TemporaryDirectory() as tmp, patch("free_tier.reserve") as reserve:
+            result = creative_audition.audition(writer, Path(tmp)/"trial",
+                [("wrong", "unsupported assertion", True), ("invalid", "missing scores", True)])
+        reserve.assert_not_called()
+        self.assertFalse(result["release_eligible"])
+        self.assertEqual(result["trials"]["invalid"]["error"], "MalformedScorecard")
+        self.assertEqual(free_tier.routes("text", budget.CREATIVE, [writer.model]), [budget.CREATIVE])
+
+    def test_local_directions_cannot_change_narration_or_drop_scenes(self):
+        writer = Mock(model="trial:8b", digest="a"*64)
+        scenes = creative_audition.first_season.pilot()["scenes"]
+        directions = {str(s["scene_number"]): "Action " + str(s["scene_number"]) for s in reversed(scenes)}
+        writer.generate.side_effect = lambda prompt, schema: json.dumps(
+            {k: directions[k] for k in schema["required"] if k in directions})
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp) / "valid"
+            creative_audition.shot_draft(writer, folder)
+            result = json.loads((folder / "shot-draft.json").read_text())
+            self.assertFalse(result["release_eligible"])
+            self.assertEqual([s["narration"] for s in result["scenes"]], [s["narration"] for s in scenes])
+            self.assertEqual(result["scenes"][0]["proposed_direction"], "Action 1")
+            del directions["2"]
+            with self.assertRaisesRegex(ValueError, "scene directions"):
+                creative_audition.shot_draft(writer, Path(tmp) / "missing")
 
     def test_other_worker_cannot_spend_reserved_capacity_and_cancel_returns_only_unused(self):
         self.obs["models"][budget.VOICE]["remaining"] = 10

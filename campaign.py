@@ -100,9 +100,12 @@ def expired(c, now):
 
 
 def _identity(formats, observation):
-    return digest([os.environ["GITHUB_SHA"], "staging", sorted(formats), observation["project_id"],
-                   observation["key_sha256"], bool(os.getenv("TAMIL_ASR_MODEL_DIR")),
-                   os.getenv("GEMINI_TTS_VOICE", "auto"), os.getenv("INSTAGRAM_GEMINI_TTS_VOICE", "auto")])
+    inputs = [os.environ["GITHUB_SHA"], "staging", sorted(formats), observation["project_id"],
+              observation["key_sha256"], bool(os.getenv("TAMIL_ASR_MODEL_DIR")),
+              os.getenv("GEMINI_TTS_VOICE", "auto"), os.getenv("INSTAGRAM_GEMINI_TTS_VOICE", "auto")]
+    if pin := os.getenv("REVIEWED_PILOT_SHA256"):
+        inputs.append(pin)
+    return digest(inputs)
 
 
 def claim(state, formats, observation, resume, now):

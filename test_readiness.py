@@ -83,6 +83,11 @@ class ReadinessTests(unittest.TestCase):
                     redirect_stdout(StringIO()):
                 budget.staging_preflight()
             self.assertEqual((self.root/"pilot-probe").read_text().strip(), "probe_reel=true")
+            with patch.dict(os.environ, STAGING_CAMPAIGN="true", STAGING_PILOT_DRAFT="{}",
+                            GITHUB_SHA="b"*40, REVIEWED_PILOT_SHA256="b"*64), \
+                    self.assertRaisesRegex(budget.BudgetHold, "draft schema"):
+                budget.staging_preflight()
+            self.assertFalse((self.root/"budget-staging.json").exists())
             engine.return_value.load_state.return_value = {"pending_episode": {"part_number": 1}, "next_part_index": 0}
             with patch.dict(os.environ, GITHUB_ENV=str(self.root/"env")), redirect_stdout(StringIO()):
                 budget.staging_preflight()

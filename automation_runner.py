@@ -17,6 +17,7 @@ from datetime import datetime
 from pathlib import Path
 
 import pilot_motion
+import pilot_handoff
 import campaign
 import first_season
 from production_budget import CREATIVE, VOICE
@@ -83,8 +84,14 @@ def run_instagram_pipeline(skip_upload: bool = False, *, draft_file=None) -> dic
             raise ValueError("Pending episode needs a series title before SEO")
         if not episode.get("continuity_state"):
             raise ValueError("Pending episode needs a continuity handoff before production")
+        directions = pilot_handoff.reviewed_directions() if campaign.active() else None
+        if directions:
+            if not pilot_motion.matches(episode) or first_season.staging_pilot(state) is None:
+                raise RejectedOutput("Reviewed directions do not belong to this pilot")
+            record("REVIEWED_PILOT_DIRECTIONS", direction_id=campaign.digest(directions)[:16])
+
         def review(candidate):
-            candidate = pilot_motion.direct(candidate)
+            candidate = pilot_motion.direct(candidate, directions)
             validate = _check_directed_episode if candidate.get("continuity_state") else _check_episode
             approved = review_vertical(engine, candidate, {"series_bible": state.get("series_bible"),
                 "finale": candidate["part_number"] == len(state["parts"]),
@@ -99,7 +106,8 @@ def run_instagram_pipeline(skip_upload: bool = False, *, draft_file=None) -> dic
             engine.save_state(state)
             return approved
         stage = "episode editorial review"
-        episode = campaign.stage("editorial", episode, lambda: review(episode), model=CREATIVE)
+        review_inputs = [episode, directions] if directions else episode
+        episode = campaign.stage("editorial", review_inputs, lambda: review(episode), model=CREATIVE)
         if campaign.active():
             state["pending_episode"] = episode
             engine.save_state(state)

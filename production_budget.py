@@ -11,6 +11,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import model_routing
+import pilot_handoff
 from daily_cycle import BUNDLES, enabled_formats, generation_enabled
 from daily_state import checkpoint
 from quota_limits import CREATIVE, STRUCTURED, VOICE, valid_limits
@@ -69,12 +70,20 @@ def staging_preflight():
     if "youtube" in enabled_formats():
         require_motion_source()
     pending_formats = set(enabled_formats()) - approved.keys()
+    try:
+        directions = pilot_handoff.reviewed_directions()
+    except ValueError as exc:
+        raise BudgetHold(str(exc)) from None
+    if directions and "instagram" not in enabled_formats():
+        raise BudgetHold("Pilot draft requires Instagram staging")
     held = []
     if "instagram" in pending_formats:
         try:
             state = InstagramStoryEngine().load_state() or {}
             pending = state.get("pending_episode")
             source = first_season.staging_pilot(state) if os.getenv("STAGING_CAMPAIGN") == "true" else None
+            if directions and state and source is None:
+                raise BudgetHold("Pilot draft requires the unpublished Third Bell pilot")
             if source is not None:
                 _check_directed_episode(json.dumps(source), 1)
             elif pending:
@@ -84,6 +93,8 @@ def staging_preflight():
             if state.get("casting", {}).get("model", VOICE) != VOICE:
                 raise ValueError("Season voice model mismatch")
             select_narration_profile("story", voice_override=os.getenv("INSTAGRAM_GEMINI_TTS_VOICE"))
+        except BudgetHold:
+            raise
         except (KeyError, ValueError, TypeError, RuntimeError) as exc:
             held.append("instagram")
             print(f"::warning::Instagram preflight failed ({type(exc).__name__}); check handoff and casting")

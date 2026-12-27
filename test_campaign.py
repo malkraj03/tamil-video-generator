@@ -20,8 +20,9 @@ import first_season
 import free_tier
 import instagram_reel_engine
 import model_routing
+import pilot_handoff
 import production_budget as budget
-from automation_runner import _story_script
+from automation_runner import _story_script, run_instagram_pipeline
 from caption_engine import InvalidTranscript, TranscriptMismatch, transcribe_voice
 from daily_state import _cipher
 from editorial_review import CRITERIA, approve
@@ -222,6 +223,48 @@ class CampaignTests(unittest.TestCase):
         (self.root/"release-1"/"vertical.mp4").write_bytes(b"tampered")
         self.assertNotIn("instagram", self.finalize()["approved"])
         self.assertNotIn("staging-validation.json", self.saved)
+
+    def test_pilot_handoff_requires_review_and_cannot_override_editorial_veto(self):
+        revision = "a"*40
+        draft = dict(model="local:8b", digest="b"*64, release_eligible=False, scenes=[
+            dict(scene_number=i, narration=s["narration"], proposed_direction=f"Action {i}")
+            for i, s in enumerate(first_season.pilot()["scenes"], 1)])
+        raw = json.dumps(draft)
+        pin, directions = pilot_handoff.inspect_draft(raw, revision)
+        with patch.dict(os.environ, GITHUB_SHA=revision, STAGING_PILOT_DRAFT=raw,
+                        REVIEWED_PILOT_SHA256=pin, GEMINI_TTS_MODEL=budget.VOICE):
+            for change in (dict(DRY_RUN="false"), dict(GITHUB_SHA="b"*40),
+                           dict(REVIEWED_PILOT_SHA256=""), dict(STAGING_PILOT_DRAFT=""),
+                           dict(STAGING_PILOT_DRAFT=raw.replace("Action 1", "changed"))):
+                with self.subTest(change=list(change)), patch.dict(os.environ, change), self.assertRaises(ValueError):
+                    pilot_handoff.reviewed_directions()
+            self.admit()
+            engine = InstagramStoryEngine.__new__(InstagramStoryEngine)
+            engine.state_file = self.root / "series.json"
+            state = dict(first_season.outline(), series_id="third-bell-s1", next_part_index=0, published=[])
+            with patch("automation_runner.InstagramStoryEngine", return_value=engine), \
+                    patch.object(engine, "ensure_active_series", return_value=state), \
+                    patch("automation_runner.review_vertical", side_effect=RejectedOutput("veto")) as review, \
+                    patch("automation_runner.render_instagram_reel") as render:
+                result = run_instagram_pipeline(skip_upload=True)
+            self.assertTrue(result["rejected"])
+            self.assertEqual([s["camera"] for s in review.call_args.args[1]["scenes"]], directions)
+            render.assert_not_called()
+            self.assertFalse(self.current()["approved"])
+            self.now += campaign.LEASE + 1
+            self.worker(2)
+            with patch.dict(os.environ, REVIEWED_PILOT_SHA256="c"*64), self.assertRaises(budget.BudgetHold):
+                self.admit()
+
+    def test_pilot_handoff_rejects_changed_copy_order_and_release_fields(self):
+        scenes = [dict(scene_number=i, narration=s["narration"], proposed_direction=f"Action {i}")
+                  for i, s in enumerate(first_season.pilot()["scenes"], 1)]
+        draft = dict(model="trial:4b", digest="c"*64, release_eligible=False, scenes=scenes)
+        for change in (dict(scenes=scenes[::-1]), dict(release_eligible=True), dict(status="APPROVED"),
+                       dict(scenes=[dict(scenes[0], narration="altered"), *scenes[1:]]),
+                       dict(scenes=[dict(scenes[0], proposed_direction="Action 2"), *scenes[1:]])):
+            with self.assertRaises(ValueError):
+                pilot_handoff.inspect_draft(json.dumps({**draft, **change}), "a"*40)
 
     def test_new_campaign_uses_current_pilot_and_resume_uses_its_checkpoint(self):
         self.admit()

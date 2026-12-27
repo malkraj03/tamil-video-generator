@@ -33,11 +33,11 @@ def matches(episode):
             [sc["visual_query"] for sc in first_season.pilot()["scenes"]])
 
 
-def direct(episode):
+def direct(episode, directions=None):
     if not matches(episode):
         return episode
     shots = []
-    for scene, direction in zip(episode["scenes"], DIRECTIONS):
+    for scene, direction in zip(episode["scenes"], directions or DIRECTIONS, strict=True):
         prompt = "Original 9:16 cut-paper mystery illustration, teal rain and amber light. " + direction
         shots.append(dict(scene, visual_prompt=prompt, camera=direction, shot_direction=direction))
     return dict(episode, scenes=shots)
