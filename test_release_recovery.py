@@ -523,6 +523,22 @@ class SpeechRecovery(unittest.TestCase):
         self.assertAlmostEqual(self.sa.spoken_cues[1]["start"], 14.557)
         self.assertEqual(self.sa.spoken_cues[-1], first[-1])
 
+    def test_run_284_guides_story_delivery_without_accepting_dropped_endings(self):
+        line = "இந்தக் கயிறை இழுத்தால் மணி அடிக்கும்."
+        self.sa.sentence = line
+        for pickup in (False, True):
+            style = delivery_style("Story", "story", line, pickup=pickup)
+            self.assertIn("இந்தக்", style)
+            self.assertIn("கயிறை", style)
+            self.assertIn("இழுத்தால்", style)
+        self.assertNotIn("இழுத்தால்", delivery_style("Story", "story", "மணி அடிக்கும்."))
+        self.assertNotIn("இழுத்தால்", delivery_style("Hook", "short", line))
+        for changed in ("இந்த கயிரை இழுத்தால்", "இந்த கயிரை இழுத்தா",
+                        "இந்த கயிறை இழுத்தா", "இந்தக் கயிறை இழுத்தா"):
+            with self.subTest(changed=changed), self.assertRaises(TranscriptMismatch):
+                _aligned_cues(cue(changed + " மணி அடிக்கும்."), self.sa)
+        self.assertEqual(_aligned_cues(cue(line), self.sa)[0]["text"], line)
+
     def test_run_280_dialogue_pickup_keeps_pause_and_rechecks_every_word(self):
         left = "அது ஒரு மெல்லிய பருத்திக் கயிறு."
         line = "மின்சாரம் இல்லாமல் மணி எப்படி ஒலிக்கிறது என்று புரிகிறது."

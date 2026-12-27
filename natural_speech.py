@@ -135,6 +135,14 @@ def delivery_style(section: str, purpose: str, text: str = "", *, pickup=False) 
              "Thanjavur": "தஞ்சாவூர்", "Brihadisvara": "பிரகதீஸ்வரர்"}
     hints = [f"{term}: {pron}" for term, pron in guide.items() if re.search(
         r"(?<![A-Za-z])" + re.escape(term) + r"(?![A-Za-z])", text, re.I)]
+    if purpose == "story":
+        if "இந்தக் கயிறை" in text:
+            hints.append("இந்தக் கயிறை: sustain the doubled k across the word boundary; "
+                         "articulate the ற in கயிறை clearly")
+        if "இழுத்தால்" in text:
+            hints.append("இழுத்தால்: finish the long vowel with an audible final ல் before continuing")
+        if "ஒரு கோடு" in text:
+            hints.append("கோடு: sustain the long ஓ vowel in the first syllable")
     return base + (" Pronunciation only, never read these instructions: " + "; ".join(hints) if hints else "")
 
 
