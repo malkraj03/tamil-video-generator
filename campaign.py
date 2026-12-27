@@ -447,14 +447,20 @@ def finalize():
 def report():
     label = "STAGING FAILED"
     details = dict(sha=os.getenv("GITHUB_SHA"), requested=enabled_formats(), production_authorized=False)
+    reason = os.getenv("ADMISSION_REASON", "")
     try:
+        if os.getenv("ADMISSION_OUTCOME") == "skipped":
+            details["admission"] = "Admission was skipped; check the first failed workflow step."
+            raise budget.BudgetHold("Staging did not reach admission")
         # Admission holds do not transfer ownership. Report the existing campaign
         # read-only; a different worker must never promote or fail its outputs.
         with budget.ledger() as state:
+            if details["sha"] not in state.get("campaigns", {}):
+                details["admission"] = reason or "No staging campaign for this revision; check admission."
+                raise budget.BudgetHold("Missing staging campaign")
             previous = current(state, owner=False)
         if previous["worker"] != budget.worker():
             label, details = summary(previous)
-            reason = os.getenv("ADMISSION_REASON", "")
             if reason == "Campaign leased or retry not yet eligible" and previous["state"] not in STOP and not expired(previous, time.time()):
                 label = "STAGING PARTIAL" if previous["approved"] else "STAGING WAITING"
                 details["action"] = "Resume with both dry_run and resume_staging checked after next_retry_at."
@@ -483,12 +489,12 @@ def report():
                     raise ValueError("Incomplete proof")
     except Exception as exc:
         label = "STAGING FAILED"
-        if budget._path().exists():
+        if "admission" not in details and budget._path().exists():
             saved = json.loads(budget._path().read_text()).get("campaigns", {}).get(os.getenv("GITHUB_SHA"))
             if saved and saved.get("id"):
                 _, details = summary(saved)
         details["error"] = type(exc).__name__
-        details["action"] = "Check admission, artifact transfer and encrypted state before resuming."
+        details["action"] = details.get("admission") or "Check admission, artifact transfer and encrypted state before resuming."
     with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as stream:
         print(f"## {label}\n```json\n{json.dumps(details, indent=2)}\n```", file=stream)
     if label != "STAGING COMPLETE":

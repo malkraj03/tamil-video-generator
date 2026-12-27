@@ -491,6 +491,23 @@ class CampaignTests(unittest.TestCase):
         self.assertEqual(revise.call_count, 2)
         self.assertEqual((draft, receipt["status"]), ({"line":"fixed"}, "APPROVED"))
 
+    def test_skipped_admission_cannot_finalize_a_restored_campaign(self):
+        self.admit()
+        before = self.state()
+        with patch.dict(os.environ, ADMISSION_OUTCOME="skipped"), self.assertRaises(SystemExit):
+            campaign.report()
+        self.assertIn("Admission was skipped", (self.root/"summary").read_text())
+        self.assertEqual(self.state(), before)
+        self.assertNotIn("staging-validation.json", self.saved)
+
+    def test_missing_campaign_reports_admission_hold(self):
+        with patch.dict(os.environ, ADMISSION_REASON="WAITING_FOR_QUOTA"), self.assertRaises(SystemExit):
+            campaign.report()
+        summary = (self.root/"summary").read_text()
+        self.assertIn("WAITING_FOR_QUOTA", summary)
+        self.assertNotIn("KeyError", summary)
+        self.assertFalse(self.saved)
+
     def test_provider_preview_never_unlocks_staging(self):
         self.admit()
         campaign.fail("instagram", RoutesExhausted("text", ("transient", 503, 0)))

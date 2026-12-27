@@ -4,6 +4,8 @@ FROM python:3.12-slim
 RUN apt-get update && apt-get install -y \
     ffmpeg \
     imagemagick \
+    libegl1 \
+    libgl1 \
     libsm6 \
     libxext6 \
     libxrender-dev \
