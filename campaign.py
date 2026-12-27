@@ -467,6 +467,12 @@ def report():
         else:
             c = finalize()
             label, details = summary(c)
+            if (os.getenv("GITHUB_OUTPUT") and label in ("STAGING WAITING", "STAGING PARTIAL")
+                    and "instagram" in details["missing"]
+                    and (c["state"] == "WAITING_FOR_PROVIDER" or
+                         c["failures"].get("instagram", {}).get("status") == "WAITING_FOR_PROVIDER")):
+                with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+                    print("offline_preview=true", file=output)
         with budget.ledger() as state:
             details["quota"] = {k: v["status"] for k,v in state["jobs"].items()
                                 if v.get("reservation_id") == c["reservation_id"]}

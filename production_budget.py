@@ -68,7 +68,8 @@ def staging_preflight():
             if field in state and state[field] != observation[field]:
                 raise BudgetHold("Staging identity changed; reconcile the existing ledger before admission")
         approved = state.get("campaigns", {}).get(os.getenv("GITHUB_SHA"), {}).get("approved", {})
-    require_motion_source()
+    if "youtube" in enabled_formats():
+        require_motion_source()
     pending_formats = set(enabled_formats()) - approved.keys()
     held = []
     if "instagram" in pending_formats:
@@ -181,6 +182,41 @@ def ledger():
                 raise
 
 
+def _required_routes(dest, restored):
+    """Only schedule dependencies still needed; actual calls always check the circuit."""
+    if dest == "youtube":
+        restored = set()  # Documentary tranches have a separate recovery protocol.
+    if "approved_master" in restored:
+        return set()
+    routes = set()
+    if "seo" not in restored:
+        routes.update({f"seo/{STRUCTURED}", f"seo_review/{CREATIVE}"})
+    if "av_review" not in restored:
+        routes.add(f"av_review/{CREATIVE}")
+    if "render" not in restored:
+        routes.update({f"spoken_captions/{STRUCTURED}", f"speech/{VOICE}"})
+        if "editorial" not in restored:
+            routes.add(f"text/{CREATIVE}")
+            if dest == "instagram":
+                if "story_bible" not in restored:
+                    routes.add(f"story_outline/{CREATIVE}")
+                if "script" not in restored:
+                    routes.add(f"story_script/{CREATIVE}")
+            elif "research" not in restored:
+                routes.add(f"reference_selection/{STRUCTURED}")
+    return routes
+
+
+def _completed_stages(campaign, dest):
+    # Admission is a forecast only. stage() still verifies the exact inputs,
+    # downloads and file hashes before it can use any checkpoint.
+    from campaign import digest
+    return {e["stage"] for key, e in campaign["stages"].items()
+            if e["format"] == dest and e["status"] == "COMPLETE"
+            and e.get("version") == campaign["sha"] and e.get("input_sha256") == key
+            and e.get("value") is not None and e.get("sha256") == digest([e["value"], e.get("files")])}
+
+
 def admit(destinations, *, require_all=False, now=None, cycle=False, preview=False, campaign_id=None):
     if not set(destinations) <= set(enabled_formats()):
         raise BudgetHold("Cannot reserve disabled formats")
@@ -240,24 +276,16 @@ def admit(destinations, *, require_all=False, now=None, cycle=False, preview=Fal
         prior = {dest: max((j.get("approved_at", 0) for j in jobs.values() if j["format"] == dest), default=0)
                  for dest in destinations}
         for dest in sorted(destinations, key=lambda dest: (prior[dest], list(COSTS).index(dest))):
-            essential = {f"text/{CREATIVE}", f"av_review/{CREATIVE}", f"seo_review/{CREATIVE}",
-                         f"seo/{STRUCTURED}", f"spoken_captions/{STRUCTURED}", f"speech/{VOICE}"}
-            if dest == "instagram":
-                essential.update({f"story_outline/{CREATIVE}", f"story_script/{CREATIVE}"})
-            else:
-                essential.add(f"reference_selection/{STRUCTURED}")
-            if essential & held:
+            restored = _completed_stages(campaign, dest) if reservation else set()
+            if _required_routes(dest, restored) & held:
                 continue
             envelope = COSTS[dest].copy()
-            restored = set()
             if reservation:
                 # Move the unspent envelope, not a new full allowance per workflow run.
                 prior_jobs = [j for j in jobs.values() if j.get("reservation_id") == reservation
                               and j["format"] == dest and j["planned_day"] == day]
                 spent = {m: sum(j["used"].get(m, 0) for j in prior_jobs) for m in envelope}
                 envelope = {m: max(0, n - spent[m]) for m, n in envelope.items()}
-                restored = {e["stage"] for e in campaign["stages"].values()
-                            if e["format"] == dest and e["status"] == "COMPLETE"}
                 if "approved_master" in restored:
                     envelope = dict.fromkeys(envelope, 0)
                 elif "render" in restored:

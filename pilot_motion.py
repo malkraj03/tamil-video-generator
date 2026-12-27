@@ -15,12 +15,12 @@ INK, TEAL, LIGHT = "#08181e", "#21505a", "#619391"
 BRASS, GOLD, CREAM = "#b65e29", "#fab657", "#ffe1a0"
 SHOTS = ("bell", "balcony", "watch", "tea", "grille", "knot")
 DIRECTIONS = (
-    "Swinging brass bell, moving clapper and two ringing marks.",
-    "Pan across empty balcony seats to one amber-lit seat.",
-    "Silver wristwatch with a sweeping second hand.",
-    "A cotton cord shifts across ripples in spilled tea.",
-    "The taut cord moves beneath the amber-lit ticket grille.",
-    "Close on the knot tugging against the same grille.",
+    "Swinging brass bell, Meena cuts power, then the bell swings again.",
+    "Ravi looks away. Pan across balcony seats to one amber-lit empty seat.",
+    "Meena questions Ravi. Hold his reaction, then cut to a silver wristwatch.",
+    "Third bell. Meena looks down. A cotton cord shifts across ripples in spilled tea.",
+    "Meena questions the mechanism. Follow the taut cord beneath the amber-lit ticket grille.",
+    "Meena holds the knot, meets Ravi's eyes and hears his warning in close-up.",
 )
 
 

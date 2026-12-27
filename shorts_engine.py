@@ -46,7 +46,7 @@ def _font(size: int) -> ImageFont.FreeTypeFont:
 
 def _vertical_bg(video_path: Optional[Path], image_path: Optional[Path],
                  sa: SentenceAudio, theme: dict, dur: float, w: int, h: int,
-                 with_captions=True):
+                 with_captions=True, *, synchronized=False):
     """Build one vertical sentence clip with a blur-fill background.
 
     If a stock video is available, it is centre-cropped to 9:16 and used as
@@ -59,11 +59,13 @@ def _vertical_bg(video_path: Optional[Path], image_path: Optional[Path],
     if video_path and Path(video_path).exists():
         try:
             clip = VideoFileClip(str(video_path), audio=False)
-            if clip.duration < dur:
+            if synchronized and clip.duration + .02 < dur:
+                raise ValueError("Timed animation shorter than the verified scene")
+            if not synchronized and clip.duration < dur:
                 clip = clip.fx(vfx.loop, duration=dur)
             max_start = max(0.0, clip.duration - dur)
-            start_at = random.uniform(0.0, max_start) if max_start > 0.5 else 0.0
-            clip = clip.subclip(start_at, start_at + dur)
+            start_at = random.uniform(0.0, max_start) if not synchronized and max_start > 0.5 else 0.0
+            clip = clip.set_duration(dur) if synchronized else clip.subclip(start_at, start_at + dur)
             clip = _crop_vertical(clip, w, h)
             clip = clip.fx(vfx.colorx, 0.9)
         except Exception as e:
@@ -131,21 +133,61 @@ def _beat_card(text, theme, w):
     return ImageClip(np.array(image), transparent=True)
 
 
-def _vertical_narration_clip(scene_videos, sa, theme, w, h, *, scenes=None, opening=None):
+def _explain_motion(shot, scene, duration, theme, w, h):
+    """Animate the sourced image itself. Never generate a chart or infer a new claim."""
+    beat = scene.get("beat")
+    zoom = {"hook": .12, "curiosity": .06, "discovery": .10, "surprise": .16, "payoff": .08}.get(beat)
+    if zoom is None:
+        return shot
+    camera = scene.get("camera", "").casefold()
+    pan = -1 if "left" in camera else 1 if "right" in camera else 0
+    pull = beat == "payoff" or "pull back" in camera
+    color = tuple(theme["accent"])
+
+    def frame(get_frame, t):
+        u = min(1., max(0., t/duration))
+        progress = u*u*(3-2*u)
+        amount = zoom * (1-progress if pull else progress)
+        if beat == "surprise":
+            amount = zoom * min(1, t/.24) * (1-.6*progress)
+        dx, dy = int(amount*w/2), int(amount*h/2)
+        shift = round(pan * dx * (2*progress-1))
+        image = Image.fromarray(get_frame(t)).crop((dx+shift, dy, w-dx+shift, h-dy))
+        image = image.resize((w,h), Image.Resampling.BILINEAR)
+        draw = ImageDraw.Draw(image, "RGBA")
+        # A moving underline tracks the beat, not a numerical statistic.
+        y = round(.106*h)
+        x = round(.07*w)
+        stop = x + round(.74*w)
+        draw.line((x, y, stop, y), fill=(0,0,0,108), width=8)
+        draw.line((x, y, x+round((stop-x)*u), y), fill=color, width=6)
+        return np.asarray(image)
+
+    return shot.fl(frame)
+
+
+def _vertical_narration_clip(scene_videos, sa, theme, w, h, *, scenes=None, opening=None, synchronized=()):
     from caption_engine import caption_clip
     shots = []
     for idx, duration in sa.visual_shots:
-        shot = _vertical_bg(scene_videos[idx], None, sa, theme, duration, w, h, with_captions=False)
+        shot = _vertical_bg(scene_videos[idx], None, sa, theme, duration, w, h, with_captions=False,
+                            synchronized=idx in synchronized)
         if scenes:
+            if idx not in synchronized:
+                shot = _explain_motion(shot, scenes[idx], duration, theme, w, h)
             text = opening if idx == 0 else scenes[idx].get("overlay_text")
             if text:
                 # Reveal a clue, then clear it. Keep motion and recorded speech continuous.
                 parts = max(1, math.ceil(duration / 4))
                 length = duration / parts
                 start = 0 if idx == 0 or parts == 1 else length
-                card = _beat_card(text, theme, w).set_position((int(w*.07), int(h*.13)))
+                def position(t, span=length):
+                    entry = max(0, 1-t/.28)**3
+                    exit_offset = max(0, 1-(span-t)/.24)**3
+                    return (int(w*(.07-.045*entry)), int(h*(.13-.03*exit_offset)))
+                card = _beat_card(text, theme, w).set_position(position)
                 card = card.set_start(start).set_duration(length)
-                if parts >= 3:
+                if parts >= 3 and idx not in synchronized:
                     # Alternate a closer view of the moving subject with its wider context.
                     def detail(get_frame, t, interval=length):
                         frame = get_frame(t)

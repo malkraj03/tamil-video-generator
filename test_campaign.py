@@ -21,6 +21,7 @@ import production_budget as budget
 from automation_runner import _story_script
 from caption_engine import InvalidTranscript, TranscriptMismatch, transcribe_voice
 from daily_state import _cipher
+from editorial_review import CRITERIA, approve
 from gemini_engine import GeminiEngine, _generate_with_retry
 from instagram_story_engine import InstagramStoryEngine
 from reference_research import Abstained
@@ -434,6 +435,71 @@ class CampaignTests(unittest.TestCase):
         self.admit()
         with self.assertRaisesRegex(RejectedOutput, "both rejected"):
             campaign.rejected_take(inputs)
+
+    def test_rendered_reel_recovers_during_text_outage_but_never_skips_av_review(self):
+        self.admit()
+        campaign.stage("render", "fixture", lambda: {"render": "saved"})
+        self.now += campaign.LEASE + 1
+        self.worker(2)
+        manager = Manager(clock=lambda: self.now)
+        with manager.transaction() as state:
+            manager.entry(state, "text/"+budget.CREATIVE).update(circuit="OPEN", next_attempt=self.now+500)
+        self.assertEqual(self.admit(), ["instagram"])
+        self.assertEqual(campaign.stage("render", "fixture", self.fail), {"render": "saved"})
+        with self.assertRaises(RoutesExhausted):
+            manager.run("text", [budget.CREATIVE], budget.CREATIVE, self.fail)
+        self.now += campaign.LEASE + 1
+        self.worker(3)
+        with Manager().transaction() as state:
+            Manager.entry(state, "av_review/"+budget.CREATIVE).update(circuit="OPEN", next_attempt=self.now+500)
+        self.assertEqual(self.admit(), [])
+        self.assertFalse(self.current()["approved"])
+
+    def test_503_uses_local_question_not_local_evidence(self):
+        self.admit()
+        engine = Mock(used_topics=[])
+        category = "Everyday science and technology"
+        outage = RoutesExhausted("text", ("transient", 503, 0))
+        engine.generate_topic.side_effect = outage
+        lead = fact_short._short_lead(engine, category, {})
+        self.assertEqual(set(lead), {"category", "topic"})
+        self.assertIn(lead["topic"], engine.used_topics)
+        for cat in (category, "Trending Topics"):
+            with self.assertRaises(RoutesExhausted):
+                fact_short._short_lead(engine, cat, {})
+        for error in (budget.BudgetHold("quota"), RoutesExhausted("text", ("configuration", 404, 0)),
+                      RejectedOutput("rejected")):
+            engine.generate_topic.side_effect = error
+            with self.assertRaises(type(error)):
+                fact_short._short_lead(engine, "Space and AI", {})
+
+    def test_failed_editorial_revision_resumes_without_repeating_scorecard(self):
+        self.admit()
+        engine = Mock(model_name="fixture", fallback_models=[])
+        scores = dict.fromkeys(CRITERIA, 10)
+        verdict = dict(scores=scores, unsupported_claims=[], warnings=[], fixes=[])
+        revise = Mock(side_effect=[RoutesExhausted("text", ("transient", 503, 0)), {"line":"fixed"}])
+        with patch("editorial_review._generate_with_retry", side_effect=[
+                json.dumps(dict(verdict, fixes=["fix the opening"])), json.dumps(verdict)]) as ask:
+            with self.assertRaises(RoutesExhausted):
+                approve(engine, "fiction", {"line":"draft"}, {}, revise, factual=False)
+            self.now += campaign.LEASE + 1
+            self.worker(2)
+            self.admit()
+            draft, receipt = approve(engine, "fiction", {"line":"draft"}, {}, revise, factual=False)
+        self.assertEqual(ask.call_count, 2)
+        self.assertEqual(revise.call_count, 2)
+        self.assertEqual((draft, receipt["status"]), ({"line":"fixed"}, "APPROVED"))
+
+    def test_provider_preview_never_unlocks_staging(self):
+        self.admit()
+        campaign.fail("instagram", RoutesExhausted("text", ("transient", 503, 0)))
+        output = self.root/"outputs"
+        with patch.dict(os.environ, GITHUB_OUTPUT=str(output)), self.assertRaises(SystemExit):
+            campaign.report()
+        self.assertIn("offline_preview=true", output.read_text())
+        self.assertFalse(self.current()["approved"])
+        self.assertNotIn("staging-validation.json", self.saved)
 
     def test_full_outage_exhausts_policy_not_quota(self):
         self.admit()

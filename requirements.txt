@@ -9,6 +9,7 @@ audioop-lts>=0.2.2; python_version >= "3.13"
 
 # Image processing
 Pillow>=10.1.0
+skia-python==144.1
 requests>=2.31.0
 
 # AI content generation (Gemini free tier)

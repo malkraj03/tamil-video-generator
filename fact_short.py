@@ -8,12 +8,14 @@ from zoneinfo import ZoneInfo
 
 import free_tier
 import campaign
+import illustration
+import vertical_motion
 from production_budget import CREATIVE, STRUCTURED
 from config import SHORT_MIN_SECS, SHORT_MAX_SECS
 from gemini_engine import GeminiEngine, _clean_json, _generate_with_retry
 from instagram_reel_engine import ReelDurationError, render_instagram_reel
 from editorial_review import review_vertical
-from reference_research import Abstained
+from reference_research import Abstained, fingerprint
 from release_diagnostics import record
 from resilience import Manager, RejectedOutput, RoutesExhausted
 from seo_performance import creative_hint
@@ -26,6 +28,39 @@ CATEGORIES = (
     "Business and product inventions", "Myths versus scientific facts",
 )
 BEATS = ("hook", "curiosity", "discovery", "surprise", "payoff")
+
+# Research questions only, never evidence or substitutes for editorial approval.
+EVERGREEN_QUESTIONS = {
+    "Funny and unbelievable facts": "How does a gecko grip a smooth wall?",
+    "Surprising historical incidents": "How did the Rosetta Stone help scholars read hieroglyphs?",
+    "Inventions and their origins": "How does a safety elevator stop if its cable breaks?",
+    "Everyday science and technology": "How does a pressure cooker change the boiling point of water?",
+    "India explained": "How does a stepwell give access to water at different levels?",
+    "Tamil Nadu history and discoveries": "How does the Kallanai dam divert river water for irrigation?",
+    "Unusual places and traditions": "How does evaporation shape the salt flats of Salar de Uyuni?",
+    "Space and AI": "Why does the Moon show nearly the same face to Earth?",
+    "Everyday psychology": "How does the Stroop effect change the time it takes to name a color?",
+    "Business and product inventions": "How does a barcode scanner read the widths of bars and spaces?",
+    "Myths versus scientific facts": "What causes the seasons on Earth?",
+}
+
+
+def _short_lead(engine, category, history):
+    try:
+        return engine.generate_topic(category=category, short=True)
+    except RoutesExhausted as exc:
+        question = EVERGREEN_QUESTIONS.get(category)
+        if not (campaign.active() and free_tier.enabled() and exc.stage == "text" and exc.transient and question):
+            raise
+        Manager().guard("automatic_fallback")
+        seen = [*engine.used_topics, *history.get("short_topics", [])]
+        if fingerprint(question) in {fingerprint(old) for old in seen}:
+            raise
+        engine.used_topics.append(question)
+        engine._save_used_topics()
+        record("OFFLINE_RESEARCH_LEAD", category=category)
+        return {"topic": question, "category": category}
+
 
 class UnusableLead(RejectedOutput):
     pass
@@ -41,7 +76,7 @@ def _sheet_schema(trending):
     strings = {"type": "ARRAY", "items": text}
     scene = dict.fromkeys(("narration", "visual_prompt", "visual_query", "camera", "visual_style",
                            "overlay_text", "music", "sound_effect", "transition"), text)
-    scene.update(beat={"type": "STRING", "enum": list(BEATS)}, duration_seconds={"type": "NUMBER"},
+    scene.update(motion=illustration.SCHEMA, beat={"type": "STRING", "enum": list(BEATS)}, duration_seconds={"type": "NUMBER"},
                  evidence_ids={"type": "ARRAY", "items": {"type": "INTEGER"}})
     fields = dict.fromkeys(("topic", "why_interesting", "part_title", "thumbnail_text", "caption"), text)
     fields.update(hooks=strings, titles=strings, hashtags=strings,
@@ -133,6 +168,8 @@ def validate_sheet(sheet, topic, today):
         raise RejectedOutput("First narration must match a hook verbatim")
     if not re.search(r"[\u0b80-\u0bff]", " ".join(s["narration"] for s in scenes)):
         raise RejectedOutput("Missing Tamil-script narration")
+    if any("motion" in scene for scene in scenes):
+        vertical_motion.directed_plan(scenes)
     if topic["category"] == "Trending Topics":
         for key in ("event_date", "publication_date"):
             stamp = date.fromisoformat(sheet[key])
@@ -151,7 +188,8 @@ def produce(release_day=None, *, journal=None):
         today = day
     history = journal if journal is not None else {}
     draft = history.get("short_draft")
-    if draft and draft["category"] != "Trending Topics":
+    if (draft and draft["category"] != "Trending Topics" and draft.get("scenes")
+            and all("motion" in scene for scene in draft["scenes"])):
         try:
             return _render(draft)
         except (HookTimingError, ReelDurationError):
@@ -168,7 +206,7 @@ def produce(release_day=None, *, journal=None):
                 if offset and free_tier.enabled() and category != "Trending Topics":
                     return engine.reference_first_short(category)
                 lead = campaign.stage("lead", [category, str(day)],
-                                      lambda: engine.generate_topic(category=category, short=True), model=CREATIVE)
+                                      lambda: _short_lead(engine, category, history), model=CREATIVE)
                 try:
                     return engine.research_topic(lead, as_of=today.isoformat() if category == "Trending Topics" else None)
                 except Abstained:
@@ -225,16 +263,19 @@ discovery 9s, discovery 9s, surprise 10s, payoff 8.5s. Only repeat adjacent beat
 Give distinct approaches: a prediction, a counterintuitive observation and an everyday puzzle.
 Do not merely vary punctuation or reorder keywords. Each scene must add a new observation.
 Choose 2-4 concrete English search words per visual_query and a 2-4 word overlay.
+Only when explaining the Moon with cited evidence, you may request an illustrative diagram
+using visual_style "diagram" and visual_query "moon crater closeup" or "moon synchronous rotation".
+The latter shows a marked lunar face staying toward Earth during a circular orbit, not to scale.
 The first shot lasts 1-2 seconds: speak one hook verbatim in 2-4 short words. Show the concrete subject
 in frame one even on mute. Use a before/after, scale comparison or close detail that changes the guess.
 Give the viewer one useful explanation they could retell to a friend, not just a startling number.
 Each scene: beat, duration_seconds, narration, standalone vertical visual_prompt (action, location,
-lighting, no generated lettering), visual_query (specific stock subject), camera, visual_style,
+lighting, no generated lettering), visual_query (specific subject), camera, visual_style,
 overlay_text (short English caption), music, sound_effect, transition, evidence_ids (zero-based list).
 Give discovery and surprise explicit evidence IDs. Vary the framing: use illustrative recreations,
 maps, macro details, cutaways or playful diagrams where appropriate. Never label a recreation as footage
 of the actual event. End on the answer or a genuine discussion question, not a subscription pitch.
-EVIDENCE: """ + json.dumps(topic, ensure_ascii=False)
+""" + illustration.BRIEF + "\nEVIDENCE: " + json.dumps(topic, ensure_ascii=False)
     brief += creative_hint("YouTube", "Short", topic["category"])
     schema = _sheet_schema(topic["category"] == "Trending Topics")
     correction_available = True

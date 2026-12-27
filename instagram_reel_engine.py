@@ -20,12 +20,14 @@ from moviepy.editor import AudioFileClip, CompositeAudioClip, concatenate_videoc
 import campaign
 import first_season
 import pilot_motion
+import science_motion
+import vertical_motion
 from config import (DELIVERY_VIDEO_PARAMS, INSTAGRAM_REEL_MAX_SECS, INSTAGRAM_REEL_MIN_SECS,
                     SHORT_MIN_SECS, SHORT_MAX_SECS, VIDEO_DIR, TEMP_DIR)
 from shorts_engine import SHORT_HEIGHT, SHORT_WIDTH, _THEMES, _vertical_narration_clip
 from video_engine import dialogue_mix, _infer_music_mood, score_cues, sound_accents
 from tts_engine import TTSEngine, HookTimingError
-from visual_engine import fetch_scene_videos, footage_manifest, require_motion_coverage
+from visual_engine import footage_manifest, require_motion_coverage
 from caption_engine import transcribe_voice, write_srt
 from release_diagnostics import record
 from resilience import RejectedOutput
@@ -100,22 +102,26 @@ def _render(episode, run_id, purpose):
             record("PILOT_NARRATION", script_id=campaign.digest(lines)[:16],
                    edited_scenes=[i for i, (old, new) in enumerate(zip(original, lines)) if old != new])
 
-    queries = [sc.get("visual_query") or episode.get("theme", "cinematic drama")
-               for sc in episode.get("scenes", []) if (sc.get("narration") or "").strip()]
-    original = purpose == "story" and pilot_motion.matches(episode)
-    def acquire():
-        videos = (pilot_motion.render(TEMP_DIR / "third-bell-inserts") if original else
-                  fetch_scene_videos(queries, width=SHORT_WIDTH, height=SHORT_HEIGHT, distinct=True))
-        require_motion_coverage(videos, len(queries))
-        return dict(paths=[str(p) for p in videos], manifest=footage_manifest(videos))
+    native = (vertical_motion.character_plan(episode) if purpose == "story"
+              else science_motion.lunar_plan(episode))
+    plan = vertical_motion.directed_plan(episode["scenes"], native)
+    if len(plan) != len(scenes):
+        raise RejectedOutput("Illustration and spoken scene counts disagree")
 
-    footage = campaign.stage("visuals", [original, queries], acquire,
-        lambda data: [f for p in data["paths"] for f in (Path(p), Path(p).with_suffix(".json"))])
-    scene_videos = [Path(p) for p in footage["paths"]]
-    require_motion_coverage(scene_videos, len(queries))
-    episode["footage"] = footage_manifest(scene_videos)
-    if episode["footage"] != footage["manifest"]:
-        raise ValueError("Restored footage provenance mismatch")
+    def footage_for(key, generate):
+        def acquire():
+            videos = generate()
+            require_motion_coverage(videos, len(plan))
+            return dict(paths=[str(p) for p in videos], manifest=footage_manifest(videos))
+
+        footage = campaign.stage("visuals", key, acquire,
+            lambda data: [f for p in data["paths"] for f in (Path(p), Path(p).with_suffix(".json"))])
+        videos = [Path(p) for p in footage["paths"]]
+        require_motion_coverage(videos, len(plan))
+        episode["footage"] = footage_manifest(videos)
+        if episode["footage"] != footage["manifest"]:
+            raise ValueError("Restored footage provenance mismatch")
+        return videos
 
     tts = TTSEngine(voice=os.getenv("INSTAGRAM_TTS_VOICE", "ta-IN-PallaviNeural"),
                     purpose="story" if purpose == "story" else "short",
@@ -137,6 +143,11 @@ def _render(episode, run_id, purpose):
         raise ReelDurationError(total)
     if purpose == "facts" and not 1 <= sentence_audios[0].duration_s <= 2:
         raise HookTimingError(sentence_audios[0].duration_s)
+    chapters = [vertical_motion.align(sa, plan) for sa in sentence_audios]
+    audio_keys = [(campaign.file_hash(sa.audio_path), sa.gap_after_s) for sa in sentence_audios]
+    key = ["directed-motion", plan, chapters, audio_keys]
+    scene_videos = footage_for(key, lambda: vertical_motion.render(
+        TEMP_DIR / "character-motion" / campaign.digest(key), sentence_audios, chapters))
     elapsed = 0.0
     for audio in sentence_audios:
         for idx, duration in audio.visual_shots:
@@ -153,12 +164,15 @@ def _render(episode, run_id, purpose):
     clips = []
     identity = episode.get("series_id") or episode.get("category") or episode["part_title"]
     theme = _THEMES[int(hashlib.sha256(identity.encode()).hexdigest(), 16) % len(_THEMES)]
-    if original:
+    if purpose == "story":
         theme = dict(theme, accent=(250, 182, 87), label="ORIGINAL FICTION")
+    elif purpose == "facts":
+        theme = dict(theme, label="ILLUSTRATION / NOT TO SCALE")
     for sa in sentence_audios:
         clips.append(_vertical_narration_clip(
             scene_videos, sa, theme, SHORT_WIDTH, SHORT_HEIGHT,
-            scenes=episode["scenes"] if purpose == "facts" else None, opening=episode.get("thumbnail_text")))
+            scenes=episode["scenes"] if purpose == "facts" else None, opening=episode.get("thumbnail_text"),
+            synchronized=range(len(plan))))
 
     video = concatenate_videoclips(clips, method="compose")
     mood_text = f"{episode.get('theme', '')} {episode.get('part_title', '')}"

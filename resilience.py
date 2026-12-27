@@ -25,6 +25,7 @@ class WaitingForProvider(RuntimeError):
 class RoutesExhausted(WaitingForProvider):
     def __init__(self, stage, last):
         self.stage = stage
+        self.transient = bool(last and last[0] == "transient")
         self.permanent = bool(last and last[0] in ("configuration", "billing", "request"))
         super().__init__(f"{stage}: no eligible successful route; last={last or 'held'}")
 

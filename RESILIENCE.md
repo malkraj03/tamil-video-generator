@@ -1,5 +1,70 @@
 # Campaign and provider recovery
 
+## Work during a Gemini outage
+
+Run `source .venv/bin/activate` and `python offline_pilot.py` to watch the
+repository's six-scene Third Bell pilot without any cloud calls or credentials.
+Use FFmpeg, Pillow with RAQM and either the installed macOS Vani voice or
+eSpeak NG with Tamil (`ta`). The output is `temp/offline-preview/third-bell-preview.mp4`.
+This is a watermarked storyboard for checking pacing, script and visuals.
+Its captions are from the script, not recognized speech. It never becomes a
+release, fixes a failed review or changes a campaign, quota or episode cursor.
+It always shows the pilot, not necessarily the pending episode.
+
+For the 1080x1920 character animation, update the virtual environment with
+`python -m pip install -r requirements.txt`, then run `python motion_preview.py`. The
+separate `temp/offline-preview/third-bell-motion.mp4` is also preview only.
+
+`python motion_preview.py --neural` sends the pilot lines to Microsoft Edge
+TTS for an optional Tamil dub. It caches speech only under
+`temp/offline-preview/preview-voices` and produces `third-bell-neural.mp4`
+beside the offline cut. Neither voice nor mix is a release checkpoint.
+Use `python motion_preview.py --dramatic` for the scene-directed preview.
+
+## Release animation
+
+The vertical renderer shares the artwork, not preview media. It checks motion
+before synthesis and renders directed footage against verified speech, using
+cue timing and interpolating cuts within a phrase. Final footage still needs
+coverage, provenance, bilingual captions and review of the finished export.
+The pilot's 22 shots require matching copy, cast, setting and visual queries.
+Later Third Bell episodes can use single-character cinema portraits of Meena
+or Ravi with the original cast bible. New scenes include constrained vector
+layers and timed poses in the same script request. Named shapes can be
+reused but cannot be redefined within an episode. There is no code evaluation.
+
+Shorts use the same layered renderer and beat cards. An explicitly directed
+`diagram` with `moon crater closeup` or `moon synchronous rotation` can use
+original illustrative motion when the cited notes match. This selection
+is not factual approval. Diagrams
+are not to scale and are not presented as real footage.
+
+For vertical content, missing direction, a changed recurring prop, repeated
+compositions and camera-only motion block rendering instead of substituting
+stock. Custom scenes are sampled without camera, scenery or idle animation
+inside the action area before speech. These checks do not prove visual quality.
+Review both finished exports muted against the benchmark for physical contact,
+clear cause and effect, consistent characters, expressive movement and
+appropriate detail before authorizing any publication. A prior stock-only
+story draft needs new art direction. Long-form footage requirements are unchanged.
+
+For an optional Actions copy set repository variable
+`ENABLE_OFFLINE_PILOT_PREVIEW=true`. When a dry-run worker reports a provider
+wait with Instagram outstanding, the job can generate the storyboard with
+eSpeak NG and retain it for one day. This uses runner time and storage; keep
+overages disabled. It does not turn the failed proof step green.
+
+In staging, completed editorial requests are checkpointed against the exact
+prompt, schema and threshold within the current revision and destination.
+For a transient Shorts topic failure the worker can use an unused local
+evergreen question. It must still retrieve sources, select evidence and pass
+all mandatory reviews. A rendered vertical can continue to review while text
+generation is cooling down. A missing or invalid artifact still needs the
+original provider; no held route is forced open. Final speech, factual,
+audiovisual and SEO checks have no offline approval path.
+
+## Resuming staging
+
 The Actions workflow sets `STAGING_CAMPAIGN=true`. Start a verified dry run
 on main with `resume_staging=false`. For an interrupted campaign dispatch on
 the **same revision** with both `dry_run=true` and `resume_staging=true`.

@@ -551,6 +551,7 @@ jobs:
           python production_budget.py release
           python production_budget.py report >> "$GITHUB_STEP_SUMMARY"
       - name: Verify durable staging proof or fail closed
+        id: proof
         if: ${{ !cancelled() && env.DRY_RUN == 'true' }}
         env:
           ADMISSION_REASON: ${{ steps.admit.outputs.reason }}
@@ -558,6 +559,21 @@ jobs:
           STATE_ENCRYPTION_KEY: ${{ secrets.STATE_ENCRYPTION_KEY }}
           YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
         run: python campaign.py
+      - name: Build a watermarked offline pilot during provider outages
+        id: preview
+        if: ${{ failure() && !cancelled() && env.DRY_RUN == 'true' && steps.proof.outputs.offline_preview == 'true' && vars.ENABLE_OFFLINE_PILOT_PREVIEW == 'true' }}
+        continue-on-error: true
+        timeout-minutes: 5
+        run: |
+          sudo apt-get -o Acquire::Retries=2 install -y espeak-ng
+          python offline_pilot.py
+      - name: Keep offline storyboard separate from release artifacts
+        if: ${{ failure() && !cancelled() && env.DRY_RUN == 'true' && steps.preview.outcome == 'success' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: offline-pilot-preview-only-${{ github.run_id }}-${{ github.run_attempt }}
+          path: temp/offline-preview/third-bell-preview.mp4
+          retention-days: 1
       - name: Collect redacted checkpoint context for the alert
         id: diagnose
         if: ${{ !cancelled() && steps.schedule.outputs.ready == 'true' && env.DRY_RUN != 'true' && steps.plan.outputs.mode != 'done' }}

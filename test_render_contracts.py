@@ -86,7 +86,8 @@ class RenderContracts(unittest.TestCase):
             engine.client.files.upload.return_value.state.name = "ACTIVE"
             engine.client.models.generate_content.side_effect = [SimpleNamespace(text='{}'),
                 SimpleNamespace(text=json.dumps({"scores":score, "defects":["private example"]}))]
-            with patch("render_review.check_encoding", return_value=46), patch("render_review.playback_proxies", return_value={}), \
+            with patch("render_review.check_scene_motion"), patch("render_review.check_encoding", return_value=46), \
+                    patch("render_review.playback_proxies", return_value={}), \
                     patch("render_review.GeminiEngine", return_value=engine), self.assertRaisesRegex(ValueError, "editing"):
                 review_export(path, "vertical", {}, captions)
             self.assertEqual(engine.client.models.generate_content.call_count, 2)

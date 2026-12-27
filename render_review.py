@@ -9,6 +9,7 @@ import time
 from fractions import Fraction
 from pathlib import Path
 
+import numpy as np
 from google.genai import types
 
 import config
@@ -19,6 +20,20 @@ from production_budget import CREATIVE, before_upload
 DIMENSIONS = ("visual_quality", "scene_consistency", "character_consistency", "voice_naturalness",
               "pronunciation", "dialogue_clarity", "music_relevance", "sound_balance", "subtitles",
               "editing", "emotional_value", "platform_suitability")
+
+ILLUSTRATION_REVIEW = (
+    "For these vertical animations review every narrated scene for visual storytelling on mute. "
+    "Under visual_quality identify a timed physical action and its visible consequence; check active "
+    "subject motion independent of text, idle loops and camera movement. Require crafted, layered "
+    "illustration with readable poses, coherent shading, convincing contact, depth and environment "
+    "appropriate to the topic. Under scene_consistency track a specific clue or mechanism across cuts, "
+    "including object state, screen direction and cause before effect. Check factual depictions against "
+    "the cited notes. Under character_consistency check anatomy, age, clothing, gestures and gaze. "
+    "Report ANY generic stock substitute, slideshow, crude placeholder shapes, repeated gesture, frozen "
+    "demonstration, disappearing prop, confusing payoff or misleading animation as a timed defect even "
+    "if the narration explains it. Ignore incidental movement like a star twinkle. Judge the export, "
+    "not the ambition of the shot plan. Never claim comparison with a reference film you did not see."
+)
 
 
 def digest(path):
@@ -147,8 +162,40 @@ def verdict(raw):
     return {"scores": scores, "defects": []}
 
 
+def check_scene_motion(path, scenes):
+    """Inspect the encoded picture, excluding caption, title and platform rails."""
+    if not isinstance(scenes, list) or not scenes:
+        raise RejectedOutput("Missing timed scenes for illustrated export")
+    samples = subprocess.run(
+        ["ffmpeg", "-nostdin", "-v", "error", "-xerror", "-i", str(path), "-an",
+         "-vf", "fps=6,scale=180:320,crop=132:100:18:76,format=gray",
+         "-f", "rawvideo", "-"], capture_output=True, check=True, timeout=180,
+    )
+    frames = np.frombuffer(samples.stdout, dtype=np.uint8).reshape(-1, 100, 132)
+    elapsed = 0.
+    for i, scene in enumerate(scenes, 1):
+        start = scene.get("start_seconds")
+        length = scene.get("rendered_duration_seconds")
+        if (type(start) not in (float, int) or type(length) not in (float, int)
+                or not math.isfinite(start) or not math.isfinite(length)
+                or abs(start-elapsed) > .01 or length <= 0 or start+length > len(frames)/6+.15):
+            raise RejectedOutput(f"Missing or discontinuous rendered timeline at scene {i}")
+        elapsed = start + length
+        # Ignore adjacent edits and compression flicker; a single cut is not motion.
+        region = frames[math.ceil(start*6):math.floor(elapsed*6)]
+        delta = np.abs(np.diff(region.astype(np.int16), axis=0))
+        moving = np.count_nonzero(np.count_nonzero(delta > 10, axis=(1, 2)) >= 30)
+        if moving < max(2, len(region)//10):
+            raise RejectedOutput(f"Finished picture lacks sustained visible motion in scene {i}")
+    # A selectable end poster adds 0.6 seconds, plus sample rounding.
+    if len(frames)/6 - elapsed > .75:
+        raise RejectedOutput("Unaccounted footage after the illustrated timeline")
+
+
 def review_export(path, role, production, captions, *, portraits=None):
     duration = check_encoding(path, role)
+    if role in ("short", "vertical"):
+        check_scene_motion(path, production.get("scenes"))
     levels = playback_proxies(path)
     if not captions.is_file():
         raise ValueError("Missing speech-derived bilingual captions; regenerate this export")
@@ -183,6 +230,8 @@ def review_export(path, role, production, captions, *, portraits=None):
             "scores":{"type":"OBJECT", "properties":dict.fromkeys(DIMENSIONS, item), "required":list(DIMENSIONS)},
             "defects":{"type":"ARRAY", "items":{"type":"STRING"}}}}
         inputs = [asset, prompt]
+        if role in ("short", "vertical"):
+            inputs.append(ILLUSTRATION_REVIEW)
         if role == "vertical":
             inputs.append("Reject any portrait_of shot without a clear matching single character at its midpoint. "
                           "Compare recurring faces, clothing and expression against the named approved stills. "

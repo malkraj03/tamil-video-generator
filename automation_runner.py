@@ -69,8 +69,6 @@ def run_instagram_pipeline(skip_upload: bool = False, *, draft_file=None) -> dic
     }
     stage = "episode preparation"
     try:
-        from visual_engine import require_motion_source
-        require_motion_source()
         engine = InstagramStoryEngine()
         if draft_file:
             engine.state_file = draft_file

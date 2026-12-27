@@ -2,9 +2,10 @@
 import hashlib
 import json
 
+import campaign
 from config import EDITORIAL_MIN_SCORE
 from gemini_engine import _clean_json, _generate_with_retry
-from production_budget import can_revise_vertical
+from production_budget import CREATIVE, can_revise_vertical
 from resilience import RejectedOutput
 
 CRITERIA = ("hook_strength", "originality", "retention", "spoken_tamil_english",
@@ -26,10 +27,12 @@ def fingerprint(data):
 
 
 def request(engine, prompt, **options):
-    # Allow slow scorecards more time, but leave the shared Flash circuit's third
-    # attempt for the other format instead of retrying the same draft three times.
-    return _generate_with_retry(engine.client, engine.model_name, prompt, fallback_models=engine.fallback_models,
-                                max_attempts=2, timeout_ms=300_000, **options)
+    # Never replay a completed review or rewrite just because the next one
+    # hit an outage. Include the full brief and schema, not just a title.
+    key = [prompt, options.get("response_schema"), EDITORIAL_MIN_SCORE]
+    return campaign.stage("editorial_request", key, lambda: _generate_with_retry(
+        engine.client, engine.model_name, prompt, fallback_models=engine.fallback_models,
+        max_attempts=2, timeout_ms=300_000, **options), model=CREATIVE)
 
 
 def _scorecard(raw):

@@ -17,10 +17,12 @@ import daily_delivery as delivery
 import first_season
 import pilot_motion
 import production_budget as budget
+import science_motion
 import shorts_engine as vertical
+import vertical_motion as motion
 from caption_engine import TranscriptMismatch, transcribe_voice
 from seo_performance import creative_hint
-from render_review import DIMENSIONS, digest, validate_subtitles
+from render_review import DIMENSIONS, check_scene_motion, digest, validate_subtitles
 from tts_engine import HookTimingError, SentenceAudio, TTSEngine
 from visual_engine import footage_manifest
 
@@ -220,6 +222,108 @@ class ReadinessTests(unittest.TestCase):
             frames.add(a)
         self.assertEqual(len(frames), 6)
 
+    def test_animation_respects_script_cast_and_location(self):
+        episode = pilot_motion.direct(dict(first_season.pilot(), series_id="third-bell-s1"))
+        plan = motion.character_plan(episode)
+        self.assertEqual(sum(map(len, plan)), 22)
+        motion.preflight(plan)
+        episode["scenes"][-1]["narration"] = "A different ending"
+        self.assertIsNone(motion.character_plan(episode))
+        episode.update(part_number=2, series_bible=first_season.BIBLE)
+        scene = episode["scenes"][0]
+        scene.update(portrait_of="Meena", characters=["Meena"], speaker="Meena",
+                     location="inside the cinema", emotion="surprise")
+        plan = motion.character_plan(episode)
+        self.assertTrue(plan[0][0][0]["speaking"])
+        self.assertTrue(plan[0][0][0]["startled"])
+        self.assertIsNone(plan[1][0][0])
+        scene["location"] = "a beach"
+        self.assertIsNone(motion.character_plan(episode))
+        scene.update(location="cinema", characters=["Ravi"])
+        self.assertIsNone(motion.character_plan(episode))
+
+    def test_lunar_diagram_needs_explicit_direction_and_cited_evidence(self):
+        scene = dict(visual_query="moon synchronous rotation", visual_style="diagram",
+                     narration="நிலவு", evidence_ids=[0])
+        episode = dict(scenes=[scene, dict(scene, visual_query="night sky")],
+                       evidence=[dict(note="The Moon has craters."),
+                                 dict(note="The Moon is in synchronous rotation with Earth.")])
+        self.assertIsNone(science_motion.lunar_plan(episode))
+        scene["evidence_ids"] = [1]
+        plan = science_motion.lunar_plan(episode)
+        self.assertIsNone(plan[1][0][0])
+        motion.preflight([plan[0]])
+        scene["visual_style"] = "real footage"
+        self.assertIsNone(science_motion.lunar_plan(episode))
+
+    def test_directed_props_reuse_design_and_follow_their_grip(self):
+        actor = dict(name="Selvi", art="farmer", poses=[[150,520,1,0]]*2)
+        pot = dict(name="held:pot", art="E B35633 0 -40 41 40;E 8C3927 0 -77 29 7",
+                   poses=[[230,387,1,0],[238,345,1,6],[239,308,1,15]])
+        scene = dict(narration="ஒரு பானை", motion=dict(set="courtyard", move="locked", layers=[actor,pot]))
+        after = dict(scene, motion=dict(scene["motion"], layers=[
+            dict(actor, art="reuse"), dict(pot, art="reuse", poses=pot["poses"][::-1])]))
+        plan = motion.directed_plan([scene, after])
+        self.assertEqual(plan[1][0][0]["layers"][1]["art"], pot["art"])
+        after["motion"]["layers"][1]["art"] = "E 888888 0 0 48 34"
+        with self.assertRaisesRegex(ValueError, "changed recurring"):
+            motion.directed_plan([scene, after])
+        pot["poses"][-1][0] = 410
+        with self.assertRaisesRegex(ValueError, "out of reach"):
+            motion.directed_plan([scene])
+
+    def test_vertical_direction_rejects_stock_only_camera_only_and_hidden_motion(self):
+        with self.assertRaisesRegex(ValueError, "no stock"):
+            motion.directed_plan([dict(narration="கதை",visual_query="walking")])
+        actor = dict(name="lead",art="farmer",poses=[[132,525,1,0]]*2)
+        prop = dict(name="ball",art="E FFC341 0 0 41 41", poses=[[240,389,1,0]]*2)
+        scene = dict(narration="கதை",motion=dict(set="night",move="push",layers=[actor,prop]))
+        with self.assertRaisesRegex(ValueError,"only camera"):
+            motion.directed_plan([scene])
+        prop["poses"] = [[200,780,1,0],[410,780,1,15]]
+        with self.assertRaisesRegex(ValueError,"visible action"):
+            motion.directed_plan([scene])
+        prop["poses"] = [[220,315,1,0],[395,443,1,0]]
+        with self.assertRaisesRegex(ValueError, "Repeated"):
+            motion.directed_plan([scene, dict(scene,motion=dict(scene["motion"],move="tilt"))])
+
+    def test_visual_cuts_follow_the_recording_instead_of_word_count(self):
+        plan = [[("hook", "one two")], [("payoff", "three four")]]
+        audio = SentenceAudio("one two three four", self.root/"voice.wav", 7, 0, "Explanation",
+                              gap_after_s=.3, shot_weights=((0, 2), (1, 2)),
+                              spoken_cues=[dict(text="one", start=0, end=.4),
+                                           dict(text="two three", start=.4, end=2),
+                                           dict(text="four", start=2, end=7)])
+        motion.align(audio, plan)
+        self.assertAlmostEqual(audio.visual_shots[0][1], 1.2)
+        self.assertAlmostEqual(sum(duration for _, duration in audio.visual_shots), 7.3)
+        audio.spoken_cues[-1]["text"] = "five"
+        with self.assertRaisesRegex(ValueError, "verified speech"):
+            motion.align(audio, plan)
+
+    def test_character_animation_encodes_moving_credited_footage(self):
+        source = self.root/"voice.wav"
+        with source.open("wb") as stream:
+            subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i",
+                            "sine=frequency=440:duration=2", "-f", "wav", "-"], stdout=stream, check=True)
+        audio = SentenceAudio("மீனா", source, 2, 0, "Story", gap_after_s=0,
+                              spoken_cues=[dict(text="மீனா", start=0, end=2)])
+        cuts = motion.align(audio, [[("question", "மீனா")]])
+        videos = motion.render(self.root, [audio], [cuts])
+        self.assertEqual(footage_manifest(videos)[0]["source"], "film_art.py:question")
+        check_scene_motion(videos[0], [dict(start_seconds=0, rendered_duration_seconds=2)])
+        with vertical.VideoFileClip(str(videos[0]), audio=False) as clip:
+            self.assertEqual(tuple(clip.size), (1080, 1920))
+            self.assertFalse((clip.get_frame(.1) == clip.get_frame(1.7)).all())
+
+    def test_finished_motion_excludes_changing_captions(self):
+        path = self.root/"caption-only.mp4"
+        subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i",
+                        "testsrc2=size=270x480:rate=30:duration=2,drawbox=x=0:y=0:w=270:h=290:color=white:t=fill",
+                        "-c:v", "libx264", str(path)], check=True)
+        with self.assertRaisesRegex(ValueError, "visible motion"):
+            check_scene_motion(path, [dict(start_seconds=0, rendered_duration_seconds=2)])
+
     def test_hook_fails_before_body_synthesis(self):
         tts = TTSEngine.__new__(TTSEngine)
         tts._narrator = Mock(purpose="short")
@@ -247,7 +351,7 @@ class ReadinessTests(unittest.TestCase):
                               spoken_cues=[dict(start=.2, end=1.5, text="எப்படி?", en="How?")])
         with patch.object(vertical, "TEMP_DIR", self.root):
             clip = vertical._vertical_narration_clip([path], audio, vertical._THEMES[0], 1080, 1920,
-                                                    scenes=[{}], opening="எப்படி?")
+                                                    scenes=[dict(beat="hook", camera="pan left")], opening="எப்படி?")
             try:
                 self.assertEqual(clip.duration, 9)
                 first, caption, later = [clip.get_frame(t) for t in (0, 1, 6)]

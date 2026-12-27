@@ -18,6 +18,8 @@ from typing import Dict, List, Optional
 
 from google import genai
 import first_season
+import illustration
+import vertical_motion
 
 from config import (
     GEMINI_API_KEY, GEMINI_MODEL, GEMINI_FALLBACK_MODELS,
@@ -285,7 +287,7 @@ STRICT REQUIREMENTS:
    Latin words. For a borrowed noun with a Tamil ending, spell the entire
    inflected word in Tamil. Keep spoken forms consistent across scenes.
 5. Each scene must have a SHORT English overlay (2-5 words) and a concrete
-   English stock-video query (2-4 words, visible action, no cinematic adjectives).
+   English subject query (2-4 words, visible action, no cinematic adjectives).
 6. {ending}
 7. Do NOT use numbered lists or markdown in narration. JSON only.
 8. Open on a dilemma in the first 2 seconds. Establish emotional stakes, plant a
@@ -344,16 +346,21 @@ Return ONLY valid JSON:
       "emotion":"subtext", "camera":"angle and movement", "lighting":"colour and motivated light",
       "visual_prompt":"standalone 9:16 prompt repeating the cast reference and location; no generated text",
       "music":"score cue or silence", "sound_effect":"one motivated sound", "transition":"edit to next scene",
-      "visual_query": "english stock video query"
+      "visual_query": "english subject query",
+      "motion": {{"set":"cinema","move":"locked","layers":[]}}
     }}
   ]
-}}"""
+}}""" + illustration.BRIEF
         if state["series_id"] == "third-bell-s1" and idx == 0:
             episode = first_season.pilot()
         else:
+            def check_animation(raw):
+                _check_directed_episode(raw, part["part_number"])
+                vertical_motion.directed_plan(json.loads(_clean_json(raw))["scenes"])
+
             text = _generate_with_retry(
                 self.client, self.model_name, prompt, fallback_models=self.fallback_models,
-                route_kind="story_script", validate_response=lambda raw: _check_directed_episode(raw, part["part_number"]),
+                route_kind="story_script", validate_response=check_animation,
             )
             episode = json.loads(_clean_json(text))
         episode["continuity_state"].update(season_id=state["series_id"], episode_number=part["part_number"])
