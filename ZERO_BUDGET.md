@@ -248,6 +248,13 @@ three shorter recognition calls when real pauses permit. All calls count
 against the existing reservation. For staging text generation, a request gets
 at most two attempts. A final Gemini 503 opens the shared text/model circuit
 so the other format waits rather than spending its allowance immediately.
+For staging Flash text only, repeated 503s now default to an 8-minute
+backoff plus up to 96 seconds of jitter instead of doubling into hours.
+An existing deadline, explicit operator cooldown or maximum, and longer
+provider `Retry-After` still apply. If the first call was a recovery probe
+and returned 503, the worker can wait for a new exclusive probe within
+the same two attempts, provided its reservation and lease allow it.
+Each call is charged. This does not substitute Lite for editorial review.
 During that verified 503 hold, Shorts can start from an unused local
 question, not a local answer. Source retrieval, evidence selection and
 creative approval remain mandatory. If every pending format needs the held

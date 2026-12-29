@@ -413,6 +413,44 @@ class CampaignTests(unittest.TestCase):
             self.now += 370
             self.assertEqual(_generate_with_retry(client, budget.CREATIVE, "fixture"), "recovered")
 
+    def test_recurring_flash_overload_recovers_inside_one_worker(self):
+        self.admit()
+        key = "text/" + budget.CREATIVE
+        def wait(delay):
+            self.assertTrue(480 <= delay <= 576)
+            self.assertIsNone(manager.admit(key, True))
+            self.assertEqual(self.state()["used"][budget.CREATIVE], 1)
+            self.now += delay
+        manager = Manager(clock=lambda: self.now, sleep=wait)
+        with manager.transaction() as state:
+            manager.entry(state, key).update(circuit="OPEN", trips=6, next_attempt=self.now)
+        client = Mock()
+        client.models.generate_content.side_effect = [http(503), Mock(text="recovered")]
+        with patch("gemini_engine.Manager", return_value=manager):
+            self.assertEqual(_generate_with_retry(client, budget.CREATIVE, "fixture"), "recovered")
+        self.assertEqual(self.current()["attempts"], 1)
+        self.assertEqual(self.state()["used"][budget.CREATIVE], 2)
+        with manager.transaction() as state:
+            self.assertEqual(state["providers"][key]["circuit"], "HALF_OPEN")
+
+    def test_flash_reprobe_respects_provider_policy_and_reservation(self):
+        self.admit()
+        key = "text/" + budget.CREATIVE
+        manager = Manager(clock=lambda: self.now, sleep=Mock())
+        for policy, retry_after, remaining in [({}, 3600, 5), ({"cooldown": 900}, 0, 4),
+                                                ({"attempts": 1}, 0, 3), ({}, 0, 1)]:
+            with manager.transaction() as state:
+                manager.entry(state, key).update(circuit="OPEN", trips=0, next_attempt=self.now, policy=policy)
+            with budget.ledger() as state:
+                state["jobs"]["worker-1:instagram"]["reserved"][budget.CREATIVE] = remaining
+            client = Mock()
+            client.models.generate_content.side_effect = http(503, {"Retry-After": str(retry_after)})
+            with patch("gemini_engine.Manager", return_value=manager), self.assertRaises(RoutesExhausted):
+                _generate_with_retry(client, budget.CREATIVE, "fixture")
+            client.models.generate_content.assert_called_once()
+            manager.sleep.assert_not_called()
+            self.assertGreaterEqual(manager.overload_until(key), self.now + max(retry_after, policy.get("cooldown", 300)))
+
     def test_single_format_admission_explains_missing_short_without_spending(self):
         self.observe()
         self.observation["models"][budget.CREATIVE]["remaining"] = 16

@@ -16,6 +16,7 @@ import requests
 
 import model_routing
 from daily_state import save
+from quota_limits import CREATIVE
 
 
 class WaitingForProvider(RuntimeError):
@@ -205,6 +206,11 @@ class Manager:
             elif (token or retry_after or kind in ("rate_limit", "quota") or defer_overload
                   or p["consecutive_failures"] >= policy["threshold"]):
                 cooldown = min(policy["maximum"], policy["cooldown"] * 2**min(20, p["trips"]))
+                # Shared staging health survives campaign revisions. Keep default
+                # overload backoff inside the sibling's ten-minute probe window.
+                if (self.staging and key == f"text/{CREATIVE}" and (kind, code) == ("transient", 503)
+                        and not {"cooldown", "maximum"}.intersection(p["policy"])):
+                    cooldown = min(cooldown, 480)
                 wait = max(retry_after, 86400 if kind == "quota" else 0,
                            min(policy["maximum"], cooldown + random.uniform(0, cooldown * .2)))
                 p.update(circuit="OPEN", next_attempt=now+wait, trips=p["trips"]+1)
@@ -225,13 +231,15 @@ class Manager:
             p = state["providers"][key]
             if (state["flags"]["automatic_recovery"] and p["enabled"]
                     and p["circuit"] == "OPEN" and p["generation"] == ticket[0]+1
+                    and attempt < (DEFAULTS | p["policy"])["attempts"]
                     and p["reason"] == "transient"):
                 delay = max(0, p["next_attempt"] - self.clock())
                 if delay <= 600:
                     return delay
         return None
 
-    def run(self, stage, routes, primary, operation, attempts=3, base_delay=1, prefer=None, health=None):
+    def run(self, stage, routes, primary, operation, attempts=3, base_delay=1, prefer=None, health=None,
+            probe_budget=None):
         last, failures = None, []
         with self.transaction() as state:
             p = state["providers"].get(f"{stage}/{primary}", {})
@@ -276,11 +284,16 @@ class Manager:
                         logging.warning("Rejected %s response: %s", stage, exc)
                         if os.getenv("COST_MODE") == "ZERO_BUDGET":
                             raise
-                    if attempt >= min(ticket[2], attempts, 5):
+                    # A failed half-open probe consumed one ticket, not necessarily
+                    # the whole request budget. Re-enter via admit after cooldown.
+                    reprobe = (probe_budget is not None and self.staging and key == f"text/{CREATIVE}"
+                               and ticket[1] and attempt == 1 and attempts >= 2
+                               and failure[:2] == ("transient", 503))
+                    if not reprobe and attempt >= min(ticket[2], attempts, 5):
                         break
                     if failure[0] == "transient" and route.startswith("gemini-"):
                         delay = self._gemini_overload_delay(key, ticket, attempt, retry)
-                        if delay is None:
+                        if delay is None or (reprobe and not probe_budget(route, delay)):
                             break
                         logging.warning("Gemini transient: rechecking %s in %.1fs before attempt %d",
                                         key, delay, attempt+1)

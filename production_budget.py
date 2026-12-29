@@ -360,6 +360,18 @@ def can_revise_vertical():
         return job.get("reserved", {}).get(CREATIVE, 0) >= 4
 
 
+def can_wait_for_probe(model, delay):
+    """Do not keep a worker alive for a probe it cannot afford. charge() remains authoritative."""
+    ident = f"{worker()}:{os.getenv('PRODUCTION_FORMAT', '')}"
+    until = time.time() + delay + 60
+    with ledger() as state:
+        job = state["jobs"].get(ident, {})
+        campaign = state.get("campaigns", {}).get(os.getenv("GITHUB_SHA"), {})
+        return (campaign.get("worker") == worker() and campaign.get("state") == "RUNNING"
+                and campaign.get("lease_until", 0) > until and job.get("lease_until", 0) > until
+                and job.get("reserved", {}).get(model, 0) > 0)
+
+
 def charge(model, tokens=None):
     """Debit before network I/O; failed or ambiguous calls are never refunded."""
     ident = f"{worker()}:{os.getenv('PRODUCTION_FORMAT', '')}"

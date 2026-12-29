@@ -15,7 +15,7 @@ from google import genai
 import campaign
 import free_tier
 from model_routing import RouteWindow
-from production_budget import CREATIVE
+from production_budget import CREATIVE, can_wait_for_probe
 from reference_research import (Abstained, InsufficientResearch, InvalidSelection, check_selection,
                                 fetch_pages, fingerprint, numbered_pages, rank_pages, select_notes, terms)
 from release_diagnostics import record, safe_text
@@ -89,7 +89,8 @@ def _generate_with_retry(client, model_name: str, prompt: str,
             validate_response(text)
         return text
     return Manager().run(route_kind, window.routes, eligible[0], generate, max_attempts,
-                         base_delay, window.success, health=None if free_tier.enabled() else lambda m: client.models.get(model=m))
+                         base_delay, window.success, health=None if free_tier.enabled() else lambda m: client.models.get(model=m),
+                         probe_budget=can_wait_for_probe if free_tier.enabled() else None)
 
 
 class GeminiEngine:
