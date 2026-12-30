@@ -286,7 +286,7 @@ def _render(script):
 
 
 def _wait_for_script_route():
-    """Research can finish before the creative model's 503 cooldown expires."""
+    """Research can finish before the creative model's transient hold expires."""
     if not (campaign.active() and free_tier.enabled()):
         return
     manager = Manager()

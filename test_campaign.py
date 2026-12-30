@@ -413,6 +413,61 @@ class CampaignTests(unittest.TestCase):
             self.now += 370
             self.assertEqual(_generate_with_retry(client, budget.CREATIVE, "fixture"), "recovered")
 
+    def test_flash_504_resumes_only_unfinished_work_after_bounded_hold(self):
+        self.admit()
+        os.environ["PRODUCTION_FORMAT"] = "shorts"
+        key = "text/" + budget.CREATIVE
+        manager = Manager(clock=lambda: self.now, sleep=lambda delay: setattr(self, "now", self.now + delay))
+        with manager.transaction() as state:
+            manager.entry(state, key).update(circuit="OPEN", trips=6, next_attempt=self.now)
+        client = Mock()
+        send = client.models.generate_content
+        send.side_effect = [http(504), http(504), Mock(text="script")]
+        def write():
+            return _generate_with_retry(client, budget.CREATIVE, "brief")
+        campaign.stage("research", "topic", lambda: "saved evidence", model=budget.STRUCTURED)
+        with patch("gemini_engine.Manager", return_value=manager), self.assertRaises(RoutesExhausted):
+            campaign.stage("script_candidate", "brief", write, model=budget.CREATIVE)
+        self.assertEqual(send.call_count, 2)
+        for call in send.call_args_list:
+            self.assertEqual(call.kwargs["config"]["http_options"],
+                             {"timeout": 300_000, "retry_options": {"attempts": 1}})
+        self.assertEqual(self.state()["jobs"]["worker-1:instagram"]["used"], {})
+        retry = self.finalize()["next_retry_at"]
+        self.assertTrue(480 <= retry - self.now <= 576)
+        self.now = retry + 1
+        self.worker(2)
+        self.assertIn("shorts", self.admit())
+        self.assertEqual(campaign.stage("research", "topic", self.fail, model=budget.STRUCTURED), "saved evidence")
+        with patch("gemini_engine.Manager", return_value=Manager(clock=lambda: self.now)):
+            self.assertEqual(campaign.stage("script_candidate", "brief", write, model=budget.CREATIVE), "script")
+        self.assertEqual(self.state()["used"][budget.CREATIVE], 3)
+
+    def test_flash_transient_holds_include_transport_timeouts_and_creative_reviews(self):
+        self.admit()
+        manager = Manager(clock=lambda: self.now, sleep=Mock())
+        key = "seo_review/" + budget.CREATIVE
+        for error in [http(408), http(500), http(502), http(503), http(504), TimeoutError()]:
+            with self.subTest(error=error):
+                with manager.transaction() as state:
+                    manager.entry(state, key).update(circuit="OPEN", trips=8, next_attempt=self.now)
+                with self.assertRaises(RoutesExhausted):
+                    manager.run("seo_review", [budget.CREATIVE], budget.CREATIVE, Mock(side_effect=error), attempts=1)
+                self.assertTrue(480 <= manager.overload_until(key) - self.now <= 576)
+        manager.sleep.assert_not_called()
+
+    def test_flash_retry_does_not_outlive_job_lease(self):
+        self.admit()
+        with budget.ledger() as state:
+            state["jobs"]["worker-1:instagram"]["lease_until"] = self.now + 360
+        manager = Manager(clock=lambda: self.now, sleep=Mock())
+        client = Mock()
+        client.models.generate_content.side_effect = TimeoutError()
+        with patch("gemini_engine.Manager", return_value=manager), self.assertRaises(RoutesExhausted):
+            _generate_with_retry(client, budget.CREATIVE, "brief")
+        manager.sleep.assert_not_called()
+        client.models.generate_content.assert_called_once()
+
     def test_recurring_flash_overload_recovers_inside_one_worker(self):
         self.admit()
         key = "text/" + budget.CREATIVE

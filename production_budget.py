@@ -20,6 +20,7 @@ from resilience import Manager, WaitingForProvider
 
 
 PACIFIC = ZoneInfo("America/Los_Angeles")
+FLASH_TIMEOUT_MS = 300_000
 # Two extra recognition rounds (full clip + two pause-delimited parts each).
 REEL_RECOVERY_LITE = 6
 STRUCTURED_TASKS = {"captions", "spoken_captions", "seo", "reference_selection", "metadata", "shot_list"}
@@ -363,7 +364,8 @@ def can_revise_vertical():
 def can_wait_for_probe(model, delay):
     """Do not keep a worker alive for a probe it cannot afford. charge() remains authoritative."""
     ident = f"{worker()}:{os.getenv('PRODUCTION_FORMAT', '')}"
-    until = time.time() + delay + 60
+    # Leave room for the minute limiter and one complete Flash request.
+    until = time.time() + delay + 60 + FLASH_TIMEOUT_MS / 1000
     with ledger() as state:
         job = state["jobs"].get(ident, {})
         campaign = state.get("campaigns", {}).get(os.getenv("GITHUB_SHA"), {})

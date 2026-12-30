@@ -144,13 +144,13 @@ class Manager:
             failure_count=0, consecutive_failures=0, recovered=0, trips=0, next_attempt=0, history=[], policy={}))
 
     def overload_until(self, key):
-        """Read a confirmed overload without claiming the exclusive recovery probe."""
+        """Read a transient hold without claiming the exclusive recovery probe."""
         with self.transaction() as state:
             route = state["providers"].get(key, {})
             flags = state["flags"]
             if (flags["automatic_recovery"] and not flags["emergency_shutdown"]
                     and route.get("enabled") and route.get("circuit") == "OPEN"
-                    and route.get("reason") == "transient" and route.get("status_code") == 503):
+                    and route.get("reason") == "transient"):
                 return route["next_attempt"]
         return 0
 
@@ -208,7 +208,7 @@ class Manager:
                 cooldown = min(policy["maximum"], policy["cooldown"] * 2**min(20, p["trips"]))
                 # Shared staging health survives campaign revisions. Keep default
                 # overload backoff inside the sibling's ten-minute probe window.
-                if (self.staging and key == f"text/{CREATIVE}" and (kind, code) == ("transient", 503)
+                if (self.staging and key.endswith(f"/{CREATIVE}") and kind == "transient"
                         and not {"cooldown", "maximum"}.intersection(p["policy"])):
                     cooldown = min(cooldown, 480)
                 wait = max(retry_after, 86400 if kind == "quota" else 0,
@@ -275,8 +275,8 @@ class Manager:
                     last = failure
                     failures.append(exc)
                     # Don't send the sibling format straight into the same Flash outage.
-                    defer = (self.staging and stage == "text" and route.startswith("gemini-")
-                             and failure[:2] == ("transient", 503) and attempt >= attempts)
+                    flash_outage = self.staging and route == CREATIVE and failure[0] == "transient"
+                    defer = flash_outage and attempt >= min(ticket[2], attempts, 5)
                     retry = self.finish(key, ticket, failure, defer_overload=defer)
                     logging.warning("provider_failure job=%s stage=%s route=%s attempt=%d kind=%s code=%s elapsed=%.2f",
                                     os.getenv("GITHUB_RUN_ID", "local"), stage, route, attempt, *failure[:2], time.monotonic()-started)
@@ -286,14 +286,12 @@ class Manager:
                             raise
                     # A failed half-open probe consumed one ticket, not necessarily
                     # the whole request budget. Re-enter via admit after cooldown.
-                    reprobe = (probe_budget is not None and self.staging and key == f"text/{CREATIVE}"
-                               and ticket[1] and attempt == 1 and attempts >= 2
-                               and failure[:2] == ("transient", 503))
+                    reprobe = flash_outage and probe_budget and ticket[1] and attempt == 1 and attempts >= 2
                     if not reprobe and attempt >= min(ticket[2], attempts, 5):
                         break
                     if failure[0] == "transient" and route.startswith("gemini-"):
                         delay = self._gemini_overload_delay(key, ticket, attempt, retry)
-                        if delay is None or (reprobe and not probe_budget(route, delay)):
+                        if delay is None or (flash_outage and probe_budget and not probe_budget(route, delay)):
                             break
                         logging.warning("Gemini transient: rechecking %s in %.1fs before attempt %d",
                                         key, delay, attempt+1)

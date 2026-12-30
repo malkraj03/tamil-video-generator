@@ -216,7 +216,7 @@ the uploader does not automatically pin comments or set a Shorts thumbnail.
 Three review failures hold that destination for operator review. A provider
 hold (`WAITING_FOR_PROVIDER`) does not count as a rejected draft. Editorial
 Flash calls allow up to 300 seconds per attempt and one transient retry.
-For Gemini 503 overload, an eligible retry waits 60-90 seconds, then
+For transient Gemini failures, an eligible retry waits 60-90 seconds, then
 120-180 seconds if a third attempt is allowed. If `Retry-After` opens
 the circuit, the worker can wait up to 10 minutes for the existing
 cooldown and recheck probe eligibility within the same attempt budget.
@@ -245,17 +245,20 @@ drafts separately. Evidence may contain mismatches and is never approval:
 reassemble and verify every word before translation, validate final cues and
 apply any configured independent veto. Long disputed passages can use up to
 three shorter recognition calls when real pauses permit. All calls count
-against the existing reservation. For staging text generation, a request gets
-at most two attempts. A final Gemini 503 opens the shared text/model circuit
-so the other format waits rather than spending its allowance immediately.
-For staging Flash text only, repeated 503s now default to an 8-minute
-backoff plus up to 96 seconds of jitter instead of doubling into hours.
+against the existing reservation. Staging Flash creative requests default to
+300 seconds per attempt, with at most two attempts and no hidden SDK retries.
+A final transient failure opens the stage/model circuit so the other format
+waits rather than spending its allowance immediately on the same route.
+For staging Flash, repeated HTTP 408, 500, 502, 503, 504 and transport
+failures default to an 8-minute backoff plus up to 96 seconds of jitter
+instead of doubling into hours. This does not change 429 or billing holds.
 An existing deadline, explicit operator cooldown or maximum, and longer
 provider `Retry-After` still apply. If the first call was a recovery probe
-and returned 503, the worker can wait for a new exclusive probe within
-the same two attempts, provided its reservation and lease allow it.
+and failed transiently, the worker can wait for a new exclusive probe within
+the same two attempts, provided its reservation and lease allow time for
+the delay, minute limiter and full request deadline.
 Each call is charged. This does not substitute Lite for editorial review.
-During that verified 503 hold, Shorts can start from an unused local
+During a verified transient text hold, Shorts can start from an unused local
 question, not a local answer. Source retrieval, evidence selection and
 creative approval remain mandatory. If every pending format needs the held
 text route, a fresh or resumed staging worker can wait up to 15 minutes

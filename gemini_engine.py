@@ -15,7 +15,7 @@ from google import genai
 import campaign
 import free_tier
 from model_routing import RouteWindow
-from production_budget import CREATIVE, can_wait_for_probe
+from production_budget import CREATIVE, FLASH_TIMEOUT_MS, can_wait_for_probe
 from reference_research import (Abstained, InsufficientResearch, InvalidSelection, check_selection,
                                 fetch_pages, fingerprint, numbered_pages, rank_pages, select_notes, terms)
 from release_diagnostics import record, safe_text
@@ -65,14 +65,12 @@ def _generate_with_retry(client, model_name: str, prompt: str,
                          max_attempts: int = 3, base_delay: float = 15.0,
                          fallback_models=None, *, route_kind="text", validate_response=None, response_schema=None,
                          timeout_ms=None) -> str:
-    """Call generate_content with exponential backoff for transient errors.
-
-    Try the preferred model first. A 429 may be a rate or quota limit; switch
-    routes without waiting. Bound retries on transient server errors.
-    """
+    """Keep retries visible to the quota ledger and provider circuit."""
     eligible = free_tier.routes(route_kind, model_name, fallback_models)
-    if campaign.active() and route_kind == "text":
+    if campaign.active() and (route_kind == "text" or eligible[0] == CREATIVE):
         max_attempts = min(max_attempts, 2)
+        if eligible[0] == CREATIVE and timeout_ms is None:
+            timeout_ms = FLASH_TIMEOUT_MS
     window = RouteWindow(route_kind, eligible)
     def generate(model):
         options = {"config": {"response_mime_type": "application/json", "response_schema": response_schema}} if response_schema else {}
