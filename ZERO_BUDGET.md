@@ -247,6 +247,12 @@ apply any configured independent veto. Long disputed passages can use up to
 three shorter recognition calls when real pauses permit. All calls count
 against the existing reservation. Staging Flash creative requests default to
 300 seconds per attempt, with at most two attempts and no hidden SDK retries.
+After a transient `text` failure, the second staging Flash attempt uses
+streaming and `LOW` thinking to reduce the wait for the first response.
+It keeps the same model, prompt, schema, validators and quota charges.
+Only a complete stream ending in `STOP` can reach validation. A dropped
+stream is a provider failure, not a usable draft or a third attempt.
+This cannot restore service during a persistent provider outage.
 A final transient failure opens the stage/model circuit so the other format
 waits rather than spending its allowance immediately on the same route.
 For staging Flash, repeated HTTP 408, 500, 502, 503, 504 and transport

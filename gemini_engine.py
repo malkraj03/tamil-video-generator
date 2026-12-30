@@ -8,6 +8,8 @@ import json
 import logging
 import random
 import re
+import time
+from contextlib import closing
 from datetime import datetime
 from typing import Dict, List
 
@@ -61,6 +63,34 @@ def _clean_json(text: str) -> str:
     return text.strip()
 
 
+def _stream_flash_text(client, prompt, config):
+    """Never checkpoint a partial response, even when its prefix is valid JSON."""
+    deadline = time.monotonic() + config["http_options"]["timeout"] / 1000
+    parts = []
+    finished = False
+    with closing(client.models.generate_content_stream(
+            model=CREATIVE, contents=prompt, config=config)) as stream:
+        for chunk in stream:
+            if time.monotonic() >= deadline:
+                raise TimeoutError("Flash text stream exceeded request deadline")
+            if chunk.prompt_feedback and chunk.prompt_feedback.block_reason:
+                raise RejectedOutput("Flash blocked the prompt")
+            if not chunk.candidates:
+                continue
+            candidate = chunk.candidates[0]
+            if finished or len(chunk.candidates) != 1:
+                raise RejectedOutput("Unexpected Flash stream candidate")
+            if candidate.finish_reason:
+                if candidate.finish_reason != "STOP":
+                    raise RejectedOutput("Flash stopped without completing the response")
+                finished = True
+            if text := chunk.text:
+                parts.append(text)
+    if not finished:
+        raise ConnectionError("Flash text stream ended before completion")
+    return "".join(parts)
+
+
 def _generate_with_retry(client, model_name: str, prompt: str,
                          max_attempts: int = 3, base_delay: float = 15.0,
                          fallback_models=None, *, route_kind="text", validate_response=None, response_schema=None,
@@ -72,13 +102,23 @@ def _generate_with_retry(client, model_name: str, prompt: str,
         if eligible[0] == CREATIVE and timeout_ms is None:
             timeout_ms = FLASH_TIMEOUT_MS
     window = RouteWindow(route_kind, eligible)
+    retry_stream = False
     def generate(model):
+        nonlocal retry_stream
         options = {"config": {"response_mime_type": "application/json", "response_schema": response_schema}} if response_schema else {}
         if timeout_ms is not None:
             options.setdefault("config", {})["http_options"] = {
                 "timeout": timeout_ms, "retry_options": {"attempts": 1}}
         free_tier.reserve(model, len(prompt.encode()) + 32 if isinstance(prompt, str) else None)
-        text = client.models.generate_content(model=model, contents=prompt, **options).text
+        if retry_stream and model == CREATIVE:
+            logger.info("Retrying staging Flash text with streaming and LOW thinking")
+            options["config"]["thinking_config"] = {"thinking_level": "LOW"}
+            text = _stream_flash_text(client, prompt, options["config"])
+        else:
+            # Manager retries only transient failures. Change transport on that
+            # second ticket rather than submitting the same long request twice.
+            retry_stream = campaign.active() and route_kind == "text" and model == CREATIVE
+            text = client.models.generate_content(model=model, contents=prompt, **options).text
         if not isinstance(text, str) or not text.strip():
             if route_kind == "spoken_captions" and validate_response:
                 validate_response("")

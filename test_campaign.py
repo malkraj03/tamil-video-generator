@@ -10,6 +10,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
+from google.genai import types
 from pydub import AudioSegment
 from pydub.generators import Sine
 
@@ -399,14 +400,16 @@ class CampaignTests(unittest.TestCase):
     def test_staging_text_503_limits_shared_route_without_spending_sibling_reservation(self):
         self.admit()
         client = Mock()
-        client.models.generate_content.side_effect = [http(503), http(503), Mock(text="recovered")]
+        client.models.generate_content.side_effect = [http(503), Mock(text="recovered")]
+        client.models.generate_content_stream.side_effect = http(503)
         manager = Manager(clock=lambda: self.now, sleep=lambda delay: setattr(self, "now", self.now + delay))
         with patch("gemini_engine.Manager", return_value=manager):
             for dest in ("instagram", "shorts"):
                 os.environ["PRODUCTION_FORMAT"] = dest
                 with self.assertRaises(RoutesExhausted):
                     _generate_with_retry(client, budget.CREATIVE, "fixture")
-            self.assertEqual(client.models.generate_content.call_count, 2)
+            client.models.generate_content.assert_called_once()
+            client.models.generate_content_stream.assert_called_once()
             jobs = self.state()["jobs"]
             self.assertEqual(jobs["worker-1:instagram"]["used"][budget.CREATIVE], 2)
             self.assertEqual(jobs["worker-1:shorts"]["used"], {})
@@ -422,14 +425,17 @@ class CampaignTests(unittest.TestCase):
             manager.entry(state, key).update(circuit="OPEN", trips=6, next_attempt=self.now)
         client = Mock()
         send = client.models.generate_content
-        send.side_effect = [http(504), http(504), Mock(text="script")]
+        send.side_effect = [http(504), Mock(text="script")]
+        stream = client.models.generate_content_stream
+        stream.side_effect = http(504)
         def write():
             return _generate_with_retry(client, budget.CREATIVE, "brief")
         campaign.stage("research", "topic", lambda: "saved evidence", model=budget.STRUCTURED)
         with patch("gemini_engine.Manager", return_value=manager), self.assertRaises(RoutesExhausted):
             campaign.stage("script_candidate", "brief", write, model=budget.CREATIVE)
-        self.assertEqual(send.call_count, 2)
-        for call in send.call_args_list:
+        send.assert_called_once()
+        stream.assert_called_once()
+        for call in (send.call_args, stream.call_args):
             self.assertEqual(call.kwargs["config"]["http_options"],
                              {"timeout": 300_000, "retry_options": {"attempts": 1}})
         self.assertEqual(self.state()["jobs"]["worker-1:instagram"]["used"], {})
@@ -480,13 +486,38 @@ class CampaignTests(unittest.TestCase):
         with manager.transaction() as state:
             manager.entry(state, key).update(circuit="OPEN", trips=6, next_attempt=self.now)
         client = Mock()
-        client.models.generate_content.side_effect = [http(503), Mock(text="recovered")]
+        client.models.generate_content.side_effect = http(503)
+        client.models.generate_content_stream.return_value = (types.GenerateContentResponse(
+            candidates=[types.Candidate(content=types.Content(parts=[types.Part(text=text)]),
+                                         finish_reason=reason)]) for text, reason in [("recov", None), ("ered", "STOP")])
+        validate = Mock()
+        schema = {"type": "STRING"}
         with patch("gemini_engine.Manager", return_value=manager):
-            self.assertEqual(_generate_with_retry(client, budget.CREATIVE, "fixture"), "recovered")
+            self.assertEqual(_generate_with_retry(client, budget.CREATIVE, "fixture",
+                             response_schema=schema, validate_response=validate), "recovered")
+        validate.assert_called_once_with("recovered")
+        retry = client.models.generate_content_stream.call_args.kwargs
+        self.assertEqual(retry["model"], budget.CREATIVE)
+        self.assertEqual(retry["config"]["response_schema"], schema)
+        self.assertEqual(retry["config"]["thinking_config"]["thinking_level"], "LOW")
         self.assertEqual(self.current()["attempts"], 1)
         self.assertEqual(self.state()["used"][budget.CREATIVE], 2)
         with manager.transaction() as state:
             self.assertEqual(state["providers"][key]["circuit"], "HALF_OPEN")
+
+    def test_partial_flash_stream_never_reaches_validator(self):
+        self.admit()
+        manager = Manager(clock=lambda: self.now, sleep=Mock())
+        client = Mock()
+        client.models.generate_content.side_effect = http(504)
+        client.models.generate_content_stream.return_value = (types.GenerateContentResponse(
+            candidates=[types.Candidate(content=types.Content(parts=[types.Part(text="{}")]))]) for _ in range(1))
+        validate = Mock()
+        with patch("gemini_engine.Manager", return_value=manager), self.assertRaises(RoutesExhausted) as error:
+            _generate_with_retry(client, budget.CREATIVE, "brief", validate_response=validate)
+        self.assertTrue(error.exception.transient)
+        validate.assert_not_called()
+        self.assertEqual(self.state()["used"][budget.CREATIVE], 2)
 
     def test_flash_reprobe_respects_provider_policy_and_reservation(self):
         self.admit()
