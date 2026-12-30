@@ -105,6 +105,8 @@ def _identity(formats, observation):
               os.getenv("GEMINI_TTS_VOICE", "auto"), os.getenv("INSTAGRAM_GEMINI_TTS_VOICE", "auto")]
     if pin := os.getenv("REVIEWED_PILOT_SHA256"):
         inputs.append(pin)
+    if comparison := os.getenv("REVIEWED_EDITORIAL_BENCHMARK"):
+        inputs.append(["editorial-review", digest(comparison)])
     if "shorts" in formats and os.getenv("ENABLE_OLLAMA_SHORT_LEADS") == "true":
         inputs.append("ollama-short-leads-v1")
     return digest(inputs)
@@ -292,7 +294,7 @@ def _restore_files(entry, outputs):
     return True
 
 
-def stage(name, inputs, operation, paths=None, *, model=None):
+def stage(name, inputs, operation, paths=None, *, model=None, attempted_models=None):
     """JSON results live in the encrypted branch; binary files must be confirmed first."""
     if not active():
         return operation()
@@ -324,17 +326,19 @@ def stage(name, inputs, operation, paths=None, *, model=None):
         output = digest([value, hashes])
         ref = upload(files) if files else {"artifact": "encrypted:"+output}
     except Exception as exc:
-        fail(dest, exc, key)
+        fail(dest, exc, key, attempted_models=attempted_models)
         raise
     with budget.ledger() as state:
         c = current(state)
+        if attempted_models:
+            c["stages"][key].update(model=attempted_models[-1], attempted_models=attempted_models)
         c["stages"][key].update(status="COMPLETE", completed=time.time(), value=value,
                                  files=hashes, sha256=output, artifact=ref)
         c["failures"].pop(dest, None)
     return value
 
 
-def fail(dest, exc, key=None):
+def fail(dest, exc, key=None, *, attempted_models=None):
     if not active():
         return
     status = budget.failure_status(exc)
@@ -347,6 +351,8 @@ def fail(dest, exc, key=None):
         c = current(state)
         retry = retry or (state["reset"] if status == "WAITING_FOR_QUOTA" else time.time()+300)
         entry = c["stages"].get(key, {})
+        if attempted_models:
+            entry.update(model=attempted_models[-1], attempted_models=attempted_models)
         entry.update(status=status, failure=type(exc).__name__, next_retry_at=retry)
         prior = c["failures"].get(dest, {})
         if prior.get("worker") == budget.worker() and (
@@ -379,7 +385,9 @@ def summary(c):
               "FAILED" if c["state"] in STOP or expired(c, time.time()) else "PARTIAL" if c["approved"] else "WAITING")
     retry = max(c["lease_until"], c["next_retry_at"]) if status in ("WAITING", "PARTIAL") else 0
     return f"STAGING {status}", dict(campaign_id=c["id"], sha=c["sha"], requested=c["formats"],
-        proof=c.get("proof"),
+        proof=c.get("proof"), deferred=c.get("deferred", {}),
+        editorial_attempts=[{"format": e["format"], "models": e["attempted_models"], "status": e["status"]}
+                            for e in c.get("stages", {}).values() if e.get("attempted_models")],
         approved=sorted(c["approved"]), missing=missing, artifacts=c["approved"], state=c["state"],
         failures=c["failures"], retry_eligible=c["state"] in WAIT and not expired(c, time.time()) and retry <= time.time(),
         next_retry_at=datetime.fromtimestamp(retry, timezone.utc).isoformat() if retry else None,

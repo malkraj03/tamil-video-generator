@@ -263,7 +263,9 @@ provider `Retry-After` still apply. If the first call was a recovery probe
 and failed transiently, the worker can wait for a new exclusive probe within
 the same two attempts, provided its reservation and lease allow time for
 the delay, minute limiter and full request deadline.
-Each call is charged. This does not substitute Lite for editorial review.
+Each call is charged. By default Flash remains the only editorial reviewer.
+The staging-only scorecard exception below replaces the second Flash attempt,
+not an additional request.
 During a verified transient text hold, Shorts can start from an unused local
 question, not a local answer. Source retrieval, evidence selection and
 creative approval remain mandatory. If every pending format needs the held
@@ -411,7 +413,47 @@ or authorize a release. It does not remove the Flash review requirement.
    for resumes. Remove both for other revisions or a different episode.
    A mismatched file, revision or missing setting blocks preflight.
 
-Creative, final audiovisual and final SEO review stay on the previous Flash
+### Optional staging scorecard comparison
+
+Only the Instagram and Shorts **scorecard** can use a second reviewer. Do
+not set `REVIEWED_EDITORIAL_BENCHMARK` without a real independent review.
+The offline tool prepares prompts or checks evidence; it never calls an API,
+changes GitHub settings, or approves content.
+
+```bash
+source .venv/bin/activate
+python editorial_benchmark.py prepare temp/editorial-review-01
+# Complete the comparison as described below, then:
+python editorial_benchmark.py check temp/editorial-review-01
+```
+
+1. Use the four UTF-8 prompts and `schema.json` with each exact model named
+   in `comparison.json`. Use approved, unbilled quota separate from the
+   dedicated automation project or existing responses to the identical prompts.
+   Keep the original JSON scorecards under their respective model keys.
+2. Give an independent Tamil-English judge each prompt and randomly labelled
+   pair without model names. Check all ten scores, specificity of fixes, the
+   broken handoff and false lunar claim, and false alarms on the controls.
+   Record the judge's observations in `judge_note` and set `accepted` to true
+   only for a pair they accept. The operator attests to provenance and human
+   review; the checker cannot authenticate the source of pasted responses.
+3. `check` requires the current suite, complete cards, agreement at each
+   8.5 cutoff, agreement on mandatory findings, and the targeted vetoes.
+   After a pass, put the **complete comparison.json**, not its digest,
+   in the Actions secret `REVIEWED_EDITORIAL_BENCHMARK` before the first
+   staging dispatch on a new revision. Keep it unchanged on resumes.
+   Absent, invalid or stale comparisons leave Flash as the only reviewer.
+4. In an admitted dry run, a transient Flash failure or active transient
+   hold can route the scorecard directly to Lite. This requires operator
+   fallback controls, a healthy or probe-eligible route, and more than three
+   reserved Lite calls. Each model gets at most one attempt in this mode.
+   No route switch on a veto, malformed card, quota, billing or operator hold.
+   The same schema, revision rules and threshold apply. Admission still checks
+   Flash for writing; AV and SEO approval still require Flash. Check
+   `editorial_attempts` and `deferred` in the campaign summary. A complete
+   Flash outage can still block the release.
+
+Creative writing, final audiovisual and final SEO review stay on the previous Flash
 route. No alternative voice, local model or Lite creative writer has passed
 acceptance. For each format, generate original samples against identical
 briefs/evidence with the reference and candidate under a verified quota.

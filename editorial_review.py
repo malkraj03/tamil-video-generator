@@ -30,9 +30,11 @@ def request(engine, prompt, **options):
     # Never replay a completed review or rewrite just because the next one
     # hit an outage. Include the full brief and schema, not just a title.
     key = [prompt, options.get("response_schema"), EDITORIAL_MIN_SCORE]
+    attempts = []
     return campaign.stage("editorial_request", key, lambda: _generate_with_retry(
         engine.client, engine.model_name, prompt, fallback_models=engine.fallback_models,
-        max_attempts=2, timeout_ms=300_000, **options), model=CREATIVE)
+        max_attempts=2, timeout_ms=300_000, on_attempt=attempts.append, **options),
+        model=CREATIVE, attempted_models=attempts)
 
 
 def _scorecard(raw):
@@ -86,7 +88,8 @@ def approve(engine, brand, draft, context, revise, *, factual, vertical=False):
         prompt = review_prompt(brand, draft, context)
         while True:
             try:
-                raw = request(engine, prompt, response_schema=_VERDICT_SCHEMA, validate_response=_scorecard)
+                raw = request(engine, prompt, response_schema=_VERDICT_SCHEMA, validate_response=_scorecard,
+                              vertical_scorecard=vertical)
                 verdict = _scorecard(raw)
                 break
             except MalformedScorecard as exc:

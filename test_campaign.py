@@ -16,6 +16,7 @@ from pydub.generators import Sine
 
 import campaign
 import daily_delivery as delivery
+import editorial_benchmark
 import fact_short
 import first_season
 import free_tier
@@ -397,6 +398,108 @@ class CampaignTests(unittest.TestCase):
         self.assertEqual(sa.spoken_cues[-1]["en"], "pulled the rope")
         self.assertEqual(sa.spoken_cues[-1]["start"], 5.2)
 
+    def reviewed_benchmark(self):
+        report = editorial_benchmark.template()
+        for name, pair in report["cases"].items():
+            pair.update(judge_note="Offline fixture: checked handoff and lunar rotation", accepted=True)
+            for model in (budget.CREATIVE, budget.STRUCTURED):
+                card = dict(scores=dict.fromkeys(CRITERIA, 9), fixes=[], unsupported_claims=[], warnings=[])
+                if name == "broken_handoff":
+                    card["scores"]["scene_continuity"] = 3
+                    card["fixes"] = ["Restore the knot"]
+                if name == "false_moon":
+                    card["scores"]["factual_accuracy"] = 2
+                    card["fixes"] = ["Correct the rotation"]
+                    card["unsupported_claims"] = ["Moon never turns"]
+                pair[model] = card
+        os.environ["REVIEWED_EDITORIAL_BENCHMARK"] = json.dumps(report)
+        return report
+
+    def test_vertical_scorecard_switches_once_and_reuses_validated_checkpoint(self):
+        report = self.reviewed_benchmark()
+        self.admit()
+        engine = Mock(model_name=budget.CREATIVE, fallback_models=[])
+        send = engine.client.models.generate_content
+        send.side_effect = [http(503), Mock(text=json.dumps(report["cases"]["pilot"][budget.STRUCTURED]))]
+        manager = Manager(clock=lambda: self.now, sleep=Mock())
+        with patch("gemini_engine.Manager", return_value=manager):
+            for _ in range(2):
+                _, receipt = approve(engine, "serialized fiction", {"script": "draft"}, {},
+                                     self.fail, factual=False, vertical=True)
+                self.assertEqual(receipt["status"], "APPROVED")
+        manager.sleep.assert_not_called()
+        self.assertEqual([c.kwargs["model"] for c in send.call_args_list], [budget.CREATIVE, budget.STRUCTURED])
+        self.assertEqual(send.call_args_list[0].kwargs["config"], send.call_args_list[1].kwargs["config"])
+        self.assertEqual(self.state()["used"], {budget.CREATIVE: 1, budget.STRUCTURED: 1})
+        self.assertEqual(campaign.summary(self.current())[1]["editorial_attempts"], [
+            dict(format="instagram", models=[budget.CREATIVE, budget.STRUCTURED], status="COMPLETE")])
+        self.assertGreater(manager.overload_until("text/" + budget.CREATIVE), self.now)
+        self.assertEqual(free_tier.routes("text", budget.CREATIVE, [budget.STRUCTURED]), [budget.CREATIVE])
+
+    def test_invalid_comparison_or_missing_lite_budget_keeps_flash_only(self):
+        report = self.reviewed_benchmark()
+        self.admit()
+        def routes():
+            return free_tier.routes("vertical_scorecard", budget.CREATIVE, [])
+        self.assertEqual(routes(), [budget.CREATIVE, budget.STRUCTURED])
+        for name, change in [("pilot", {"accepted": False}), ("false_moon", {
+                budget.STRUCTURED: report["cases"]["moon"][budget.STRUCTURED]})]:
+            with patch.dict(report["cases"][name], change), patch.dict(
+                    os.environ, REVIEWED_EDITORIAL_BENCHMARK=json.dumps(report)):
+                self.assertEqual(routes(), [budget.CREATIVE])
+        with patch.dict(os.environ, DRY_RUN="false"):
+            self.assertEqual(routes(), [budget.CREATIVE])
+        with budget.ledger() as state:
+            state["jobs"]["worker-1:instagram"]["reserved"][budget.STRUCTURED] = 3
+        self.assertEqual(routes(), [budget.CREATIVE])
+
+    def test_held_flash_short_uses_qualified_reviewer_but_never_ignores_its_veto(self):
+        report = self.reviewed_benchmark()
+        self.admit()
+        os.environ["PRODUCTION_FORMAT"] = "shorts"
+        manager = Manager(clock=lambda: self.now, sleep=Mock())
+        with manager.transaction() as state:
+            manager.entry(state, "text/" + budget.CREATIVE).update(
+                circuit="OPEN", reason="transient", next_attempt=self.now + 450)
+        engine = Mock(model_name=budget.CREATIVE, fallback_models=[])
+        send = engine.client.models.generate_content
+        send.return_value.text = json.dumps(report["cases"]["false_moon"][budget.STRUCTURED])
+        revise = Mock(side_effect=RejectedOutput("unsupported claim"))
+        with patch("gemini_engine.Manager", return_value=manager), self.assertRaisesRegex(
+                RejectedOutput, "unsupported claim"):
+            approve(engine, "facts Short", {"script": "fixture"}, {"evidence": ["rotation"]},
+                    revise, factual=True, vertical=True)
+        send.assert_called_once()
+        self.assertEqual(send.call_args.kwargs["model"], budget.STRUCTURED)
+        self.assertEqual(self.state()["used"], {budget.STRUCTURED: 1})
+        manager.sleep.assert_not_called()
+
+    def test_qualified_alternate_respects_operator_disable(self):
+        self.reviewed_benchmark()
+        self.admit()
+        manager = Manager(clock=lambda: self.now, sleep=Mock())
+        with manager.transaction() as state:
+            manager.entry(state, "text/" + budget.CREATIVE).update(enabled=False)
+        engine = Mock(model_name=budget.CREATIVE, fallback_models=[])
+        with patch("gemini_engine.Manager", return_value=manager), self.assertRaises(RoutesExhausted):
+            approve(engine, "serialized fiction", {"script": "fixture"}, {}, self.fail,
+                    factual=False, vertical=True)
+        engine.client.models.generate_content.assert_not_called()
+        self.assertFalse(self.state()["used"])
+
+    def test_benchmark_does_not_override_flash_veto_or_quota_hold(self):
+        report = self.reviewed_benchmark()
+        self.admit()
+        engine = Mock(model_name=budget.CREATIVE, fallback_models=[])
+        send = engine.client.models.generate_content
+        send.side_effect = [Mock(text=json.dumps(report["cases"]["broken_handoff"][budget.CREATIVE])), http(429)]
+        revise = Mock(side_effect=RejectedOutput("veto"))
+        for error in (RejectedOutput, budget.BudgetHold):
+            with self.assertRaises(error):
+                approve(engine, "serialized fiction", {"script": error.__name__}, {}, revise, factual=False, vertical=True)
+        revise.assert_called_once()
+        self.assertEqual([c.kwargs["model"] for c in send.call_args_list], [budget.CREATIVE]*2)
+
     def test_staging_text_503_limits_shared_route_without_spending_sibling_reservation(self):
         self.admit()
         client = Mock()
@@ -549,6 +652,7 @@ class CampaignTests(unittest.TestCase):
         self.assertEqual((detail["destination"], detail["reason"]), ("shorts", "insufficient_quota"))
         self.assertEqual(detail["available"][budget.CREATIVE], 8)
         self.assertEqual(detail["required"][budget.CREATIVE], 9)
+        self.assertEqual(campaign.summary(self.current())[1]["deferred"]["shorts"]["reason"], "insufficient_quota")
         self.assertFalse(self.state()["used"])
 
     def test_reel_lite_recovery_respects_sibling_and_headroom(self):

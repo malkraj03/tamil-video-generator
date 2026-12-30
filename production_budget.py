@@ -346,8 +346,11 @@ def admit(destinations, *, require_all=False, now=None, cycle=False, preview=Fal
                                reserved=allocation[dest].copy() if dest in chosen else {}, used={},
                                lease_until=min(reset, now+4*3600), verified_at=d["verified_at"])
         state.update(forecast=chosen, verified_at=d["verified_at"])
+        if reservation:
+            campaign["deferred"] = deferred
     if reservation:
         for dest, detail in deferred.items():
+            print(f"FORMAT_DEFERRED {dest}: {json.dumps(detail, sort_keys=True)}", flush=True)
             record("FORMAT_DEFERRED", destination=dest, **detail)
     return chosen
 

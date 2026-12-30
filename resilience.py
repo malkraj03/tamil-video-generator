@@ -238,8 +238,16 @@ class Manager:
                     return delay
         return None
 
+    def fallback_ready(self, key):
+        with self.transaction() as state:
+            p = state["providers"].get(key, {})
+            return (state["flags"]["automatic_fallback"] and p.get("enabled", True)
+                    and (p.get("circuit", "CLOSED") == "CLOSED" or
+                         (p["circuit"] in ("OPEN", "HALF_OPEN") and state["flags"]["automatic_recovery"]
+                          and p["next_attempt"] <= self.clock())))
+
     def run(self, stage, routes, primary, operation, attempts=3, base_delay=1, prefer=None, health=None,
-            probe_budget=None):
+            probe_budget=None, transient_only=False):
         last, failures = None, []
         with self.transaction() as state:
             p = state["providers"].get(f"{stage}/{primary}", {})
@@ -247,6 +255,11 @@ class Manager:
                     and primary in routes):
                 routes = [primary, *(r for r in routes if r != primary)]
         for route in routes:
+            if transient_only and route != primary:
+                # A veto, operator block or bad request must never seek a second opinion.
+                if not (last and last[0] == "transient" or
+                        not last and self.overload_until(f"{stage}/{primary}") > self.clock()):
+                    break
             key = f"{stage}/{route}"
             for attempt in range(1, min(5, max(1, attempts))+1):
                 ticket = self.admit(key, route == primary)

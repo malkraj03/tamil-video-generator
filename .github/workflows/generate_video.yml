@@ -296,6 +296,7 @@ jobs:
         if: steps.plan.outputs.mode == 'new' || steps.plan.outputs.mode == 'resume'
         env:
           REVIEWED_PILOT_SHA256: ${{ inputs.dry_run && vars.REVIEWED_PILOT_SHA256 || '' }}
+          REVIEWED_EDITORIAL_BENCHMARK: ${{ inputs.dry_run && secrets.REVIEWED_EDITORIAL_BENCHMARK || '' }}
           GEMINI_API_KEY: ${{ secrets[inputs.dry_run && 'STAGING_GEMINI_API_KEY' || 'GEMINI_API_KEY'] }}
           STATE_ENCRYPTION_KEY: ${{ secrets.STATE_ENCRYPTION_KEY }}
           YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
@@ -328,6 +329,7 @@ jobs:
         env:
           STAGING_PILOT_DRAFT: ${{ inputs.dry_run && secrets.STAGING_PILOT_DRAFT || '' }}
           REVIEWED_PILOT_SHA256: ${{ inputs.dry_run && vars.REVIEWED_PILOT_SHA256 || '' }}
+          REVIEWED_EDITORIAL_BENCHMARK: ${{ inputs.dry_run && secrets.REVIEWED_EDITORIAL_BENCHMARK || '' }}
           NODE_PATH: ${{ runner.temp }}/checkpoints/node_modules
           GH_TOKEN: ${{ github.token }}
           RESERVED_FORMATS: ${{ steps.admit.outputs.formats }}

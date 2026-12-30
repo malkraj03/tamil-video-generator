@@ -94,14 +94,21 @@ def _stream_flash_text(client, prompt, config):
 def _generate_with_retry(client, model_name: str, prompt: str,
                          max_attempts: int = 3, base_delay: float = 15.0,
                          fallback_models=None, *, route_kind="text", validate_response=None, response_schema=None,
-                         timeout_ms=None) -> str:
+                         timeout_ms=None, vertical_scorecard=False, on_attempt=None) -> str:
     """Keep retries visible to the quota ledger and provider circuit."""
-    eligible = free_tier.routes(route_kind, model_name, fallback_models)
+    manager = Manager()
+    scorecard = vertical_scorecard and campaign.active() and free_tier.enabled() and route_kind == "text"
+    eligible = free_tier.routes("vertical_scorecard" if scorecard else route_kind, model_name, fallback_models)
+    if scorecard and len(eligible) > 1 and not manager.fallback_ready(f"text/{eligible[1]}"):
+        eligible = eligible[:1]
+    paired = scorecard and len(eligible) > 1
+    if scorecard:
+        logger.info("Editorial scorecard routes: %s", ", ".join(eligible))
+        record("EDITORIAL_ROUTES", models=eligible)
     if campaign.active() and (route_kind == "text" or eligible[0] == CREATIVE):
         max_attempts = min(max_attempts, 2)
         if eligible[0] == CREATIVE and timeout_ms is None:
             timeout_ms = FLASH_TIMEOUT_MS
-    window = RouteWindow(route_kind, eligible)
     retry_stream = False
     def generate(model):
         nonlocal retry_stream
@@ -110,6 +117,11 @@ def _generate_with_retry(client, model_name: str, prompt: str,
             options.setdefault("config", {})["http_options"] = {
                 "timeout": timeout_ms, "retry_options": {"attempts": 1}}
         free_tier.reserve(model, len(prompt.encode()) + 32 if isinstance(prompt, str) else None)
+        if on_attempt:
+            on_attempt(model)
+        if scorecard:
+            logger.info("Editorial scorecard attempt: %s", model)
+            record("EDITORIAL_ATTEMPT", model=model)
         if retry_stream and model == CREATIVE:
             logger.info("Retrying staging Flash text with streaming and LOW thinking")
             options["config"]["thinking_config"] = {"thinking_level": "LOW"}
@@ -126,9 +138,14 @@ def _generate_with_retry(client, model_name: str, prompt: str,
         if validate_response:
             validate_response(text)
         return text
-    return Manager().run(route_kind, window.routes, eligible[0], generate, max_attempts,
-                         base_delay, window.success, health=None if free_tier.enabled() else lambda m: client.models.get(model=m),
-                         probe_budget=can_wait_for_probe if free_tier.enabled() else None)
+    if paired:
+        # Spend the second ticket on the alternate without persisting a
+        # preference that could put Lite first on subsequent requests.
+        return manager.run(route_kind, eligible, CREATIVE, generate, attempts=1, transient_only=True)
+    window = RouteWindow(route_kind, eligible)
+    return manager.run(route_kind, window.routes, eligible[0], generate, max_attempts,
+                       base_delay, window.success, health=None if free_tier.enabled() else lambda m: client.models.get(model=m),
+                       probe_budget=can_wait_for_probe if free_tier.enabled() else None)
 
 
 class GeminiEngine:
