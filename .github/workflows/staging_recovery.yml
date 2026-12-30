@@ -20,13 +20,14 @@ jobs:
           python-version: '3.12'
       - name: Inspect confirmed campaign without probing a provider
         env:
+          CHECKPOINT_STORAGE: ${{ secrets.CHECKPOINT_STORAGE }}
           STATE_ENCRYPTION_KEY: ${{ secrets.STATE_ENCRYPTION_KEY }}
           YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
           GH_TOKEN: ${{ github.token }}
           GEMINI_PROJECT_ID: ${{ vars.STAGING_GEMINI_PROJECT_ID }}
           ZERO_BUDGET_SNAPSHOT: ${{ vars.STAGING_QUOTA_OBSERVATION }}
         run: |
-          pip install -q 'cryptography>=42'
+          pip install -q 'cryptography>=42' 'boto3>=1.36,<2'
           git fetch --depth=1 origin refs/heads/automation-state
           git cat-file -e FETCH_HEAD:budget-staging.json.enc || exit 0
           git show FETCH_HEAD:budget-staging.json.enc | python recovery_check.py

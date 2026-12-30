@@ -116,6 +116,53 @@ The staging worker persists a separate encrypted campaign/usage ledger,
 provider health and validation proof. It never advances the public episode
 cursor. See `RESILIENCE.md` for recovery semantics and bounds.
 
+### Private checkpoint storage
+
+The default remains encrypted Git snapshots for existing installations. To
+keep newly generated ciphertext out of Git, configure **before dispatch**:
+
+1. Create a dedicated, unbilled Supabase Free project with no paid overages.
+   Create a **private** Storage bucket named `automation-state`. Do not enable
+   public access or automatic object expiration. Supabase S3 access keys have
+   full storage access across the project, so never share this project with
+   other data. See [S3 configuration](https://supabase.com/docs/guides/storage/s3/authentication).
+2. Add a repository Actions **secret** named `CHECKPOINT_STORAGE` containing
+   the JSON below, with actual values from Storage > S3 Configuration. The
+   plan and privacy fields are operator attestations, not live billing checks.
+   Leave the existing encryption key and its fallback unchanged.
+
+```json
+{
+  "plan": "free",
+  "private_bucket": true,
+  "dedicated_project": true,
+  "project_ref": "<20-character project ref, not a URL>",
+  "region": "<S3 region>",
+  "access_key_id": "<S3 access key ID>",
+  "secret_access_key": "<S3 secret access key>"
+}
+```
+
+3. Run a dry run first. Each save encrypts locally, uploads under a new
+   content-addressed key, reads back and verifies the ciphertext, then pushes
+   a reference to `automation-state`. Only the confirmed Git head is current.
+   Unchanged legacy snapshots still decrypt locally. Restore, deadline checks,
+   controls and scheduled recovery all understand both formats. Verify a
+   subsequent fresh worker restores successfully before enabling production.
+4. Once references exist, keep the project, bucket and secret available.
+   Removing the secret or reverting to an older reader is **not** a rollback.
+   Back up the bucket and branch together. Monitor free storage and egress;
+   snapshots accumulate, including orphan uploads from interrupted pushes.
+   There is no automatic cleanup. Never expire an object referenced by a
+   current head or required recovery point. Stop automation before free limits.
+
+For `GH013` or `CHECKPOINT_UNCONFIRMED`, review the first checkpoint error,
+not the downstream reservation cleanup. Keep push protection enabled. Do not
+force-push, clear reservations, or trust the failed worker's local retry time.
+Use a fresh worker to restore the confirmed head and respect its lease.
+An existing campaign on the same revision requires `resume_staging=true`;
+a new revision requires a new campaign and a newly reviewed pilot fingerprint.
+
 For the unpublished Third Bell pilot and standalone Shorts, staging resolves
 `auto` to Gemini Charon. `INSTAGRAM_GEMINI_TTS_VOICE` (pilot) and
 `GEMINI_TTS_VOICE` (Shorts) can explicitly pin Charon or Sulafat. Continuing

@@ -7,7 +7,7 @@ import time
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
-from daily_state import _cipher
+from daily_state import decrypt_snapshot
 from quota_limits import CREATIVE, STRUCTURED, VOICE, valid_limits
 
 
@@ -35,7 +35,7 @@ def due(state, observation, sha, project, now):
 
 
 if __name__ == "__main__":
-    ledger = json.loads(_cipher().decrypt(sys.stdin.buffer.read()))
+    ledger = json.loads(decrypt_snapshot(sys.stdin.buffer.read(), "budget-staging.json"))
     if due(ledger, json.loads(os.environ["ZERO_BUDGET_SNAPSHOT"]), os.environ["GITHUB_SHA"],
            os.environ["GEMINI_PROJECT_ID"], time.time()):
         workflow = "generate_video.yml"

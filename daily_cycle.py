@@ -8,7 +8,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from config import STATE_DIR
-from daily_state import _cipher, save
+from daily_state import decrypt_snapshot, save
 
 IST = ZoneInfo("Asia/Kolkata")
 BUNDLES = {"A": ["instagram", "shorts"], "B": ["youtube"]}
@@ -218,7 +218,7 @@ def cli():
     action = sys.argv[1]
     if action == "check":
         encrypted = sys.stdin.buffer.read()
-        journal = json.loads(_cipher().decrypt(encrypted)) if encrypted else {}
+        journal = json.loads(decrypt_snapshot(encrypted, "delivery.json")) if encrypted else {}
         created = datetime.fromisoformat(os.environ["RUN_CREATED_AT"].replace("Z", "+00:00")).astimezone(IST)
         ready = check_schedule(journal, datetime.now(IST), created, os.environ["DRY_RUN"] == "true")
         with Path(os.environ["GITHUB_OUTPUT"]).open("a") as out:

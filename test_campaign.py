@@ -1182,6 +1182,16 @@ class CampaignTests(unittest.TestCase):
         self.worker(2)
         self.assertEqual(next(iter(self.current()["stages"].values()))["status"], "RUNNING")
 
+    def test_checkpoint_rejection_does_not_advertise_unconfirmed_retry(self):
+        self.admit()
+        (self.root / ".checkpoint-unconfirmed").write_text("GH013: rejected")
+        with patch.dict(os.environ, QUOTA_STATE_GIT=str(self.root)), self.assertRaises(SystemExit):
+            campaign.report()
+        report = (self.root / "summary").read_text()
+        self.assertIn("GH013", report)
+        self.assertNotIn("next_retry_at", report)
+        self.assertNotIn("WAITING_FOR_QUOTA", report)
+
     def test_no_outputs_fail_closed_and_stop_after_deadline(self):
         self.admit()
         campaign.fail("instagram", RoutesExhausted("text", ("transient", 503, 0)))

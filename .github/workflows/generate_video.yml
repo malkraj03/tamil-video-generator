@@ -115,9 +115,10 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
+          CHECKPOINT_STORAGE: ${{ secrets.CHECKPOINT_STORAGE }}
           STATE_ENCRYPTION_KEY: ${{ secrets.STATE_ENCRYPTION_KEY }}
         run: |
-          python -m pip install -q 'cryptography>=42'
+          python -m pip install -q 'cryptography>=42' 'boto3>=1.36,<2'
           RUN_CREATED_AT=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" --jq .created_at)
           export RUN_CREATED_AT
           echo "RUN_CREATED_AT=$RUN_CREATED_AT" >> "$GITHUB_ENV"
@@ -213,6 +214,7 @@ jobs:
         if: steps.schedule.outputs.ready == 'true'
         env:
           YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
+          CHECKPOINT_STORAGE: ${{ secrets.CHECKPOINT_STORAGE }}
           STATE_ENCRYPTION_KEY: ${{ secrets.STATE_ENCRYPTION_KEY }}
         run: |
           dir="$RUNNER_TEMP/media-state"
@@ -242,6 +244,7 @@ jobs:
         env:
           GEMINI_API_KEY: ${{ secrets[inputs.dry_run && 'STAGING_GEMINI_API_KEY' || 'GEMINI_API_KEY'] }}
           YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
+          CHECKPOINT_STORAGE: ${{ secrets.CHECKPOINT_STORAGE }}
           STATE_ENCRYPTION_KEY: ${{ secrets.STATE_ENCRYPTION_KEY }}
         run: python daily_cycle.py plan
       - name: Bind worker to claimed cycle
@@ -298,6 +301,7 @@ jobs:
           REVIEWED_PILOT_SHA256: ${{ inputs.dry_run && vars.REVIEWED_PILOT_SHA256 || '' }}
           REVIEWED_EDITORIAL_BENCHMARK: ${{ inputs.dry_run && secrets.REVIEWED_EDITORIAL_BENCHMARK || '' }}
           GEMINI_API_KEY: ${{ secrets[inputs.dry_run && 'STAGING_GEMINI_API_KEY' || 'GEMINI_API_KEY'] }}
+          CHECKPOINT_STORAGE: ${{ secrets.CHECKPOINT_STORAGE }}
           STATE_ENCRYPTION_KEY: ${{ secrets.STATE_ENCRYPTION_KEY }}
           YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
           MODE: ${{ steps.plan.outputs.mode }}
@@ -340,6 +344,7 @@ jobs:
           PEXELS_API_KEY: ${{ secrets.PEXELS_API_KEY }}
           PIXABAY_API_KEY: ${{ secrets.PIXABAY_API_KEY }}
           YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
+          CHECKPOINT_STORAGE: ${{ secrets.CHECKPOINT_STORAGE }}
           STATE_ENCRYPTION_KEY: ${{ secrets.STATE_ENCRYPTION_KEY }}
         with:
           script: |
@@ -363,6 +368,7 @@ jobs:
         env:
           WORK_NAME: documentary-work-${{ github.run_id }}-${{ github.run_attempt }}
           YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
+          CHECKPOINT_STORAGE: ${{ secrets.CHECKPOINT_STORAGE }}
           STATE_ENCRYPTION_KEY: ${{ secrets.STATE_ENCRYPTION_KEY }}
         run: |
           if [[ "$DRY_RUN" == true ]]; then python production_budget.py stage-work; else python daily_cycle.py work; fi
@@ -374,6 +380,7 @@ jobs:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           PEXELS_API_KEY: ${{ secrets.PEXELS_API_KEY }}
           PIXABAY_API_KEY: ${{ secrets.PIXABAY_API_KEY }}
+          CHECKPOINT_STORAGE: ${{ secrets.CHECKPOINT_STORAGE }}
           STATE_ENCRYPTION_KEY: ${{ secrets.STATE_ENCRYPTION_KEY }}
           YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
           DISABLE_3D_PREMIERE: ${{ steps.animation.outcome != 'success' }}
@@ -416,12 +423,14 @@ jobs:
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
+          CHECKPOINT_STORAGE: ${{ secrets.CHECKPOINT_STORAGE }}
           STATE_ENCRYPTION_KEY: ${{ secrets.STATE_ENCRYPTION_KEY }}
         run: python daily_delivery.py freeze
       - name: Check all outputs in dry-run mode
         if: env.DRY_RUN == 'true' && steps.admit.outputs.ready == 'true' && steps.prepare.outputs.waiting != 'true'
         env:
           FROZEN_ID: ${{ steps.frozen.outputs.artifact-id }}
+          CHECKPOINT_STORAGE: ${{ secrets.CHECKPOINT_STORAGE }}
           STATE_ENCRYPTION_KEY: ${{ secrets.STATE_ENCRYPTION_KEY }}
           YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
         run: python production_budget.py validated
@@ -434,6 +443,7 @@ jobs:
           YOUTUBE_DATA_API_KEY: ${{ secrets.YOUTUBE_DATA_API_KEY }}
           PEXELS_API_KEY: ${{ secrets.PEXELS_API_KEY }}
           PIXABAY_API_KEY: ${{ secrets.PIXABAY_API_KEY }}
+          CHECKPOINT_STORAGE: ${{ secrets.CHECKPOINT_STORAGE }}
           STATE_ENCRYPTION_KEY: ${{ secrets.STATE_ENCRYPTION_KEY }}
           YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
         run: python short_inventory.py fill
@@ -449,6 +459,7 @@ jobs:
       - name: Checkpoint first release before starting the other platform
         if: steps.plan.outputs.mode == 'inventory'
         env:
+          CHECKPOINT_STORAGE: ${{ secrets.CHECKPOINT_STORAGE }}
           STATE_ENCRYPTION_KEY: ${{ secrets.STATE_ENCRYPTION_KEY }}
           YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
         run: python short_inventory.py commit fill
@@ -470,6 +481,7 @@ jobs:
         if: steps.plan.outputs.mode == 'inventory'
         env:
           GH_TOKEN: ${{ github.token }}
+          CHECKPOINT_STORAGE: ${{ secrets.CHECKPOINT_STORAGE }}
           STATE_ENCRYPTION_KEY: ${{ secrets.STATE_ENCRYPTION_KEY }}
           YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
         run: |
@@ -513,6 +525,7 @@ jobs:
           YOUTUBE_REFRESH_TOKEN: ${{ secrets.YOUTUBE_REFRESH_TOKEN }}
           INSTAGRAM_IG_USER_ID: ${{ secrets.INSTAGRAM_IG_USER_ID }}
           INSTAGRAM_ACCESS_TOKEN: ${{ secrets.INSTAGRAM_ACCESS_TOKEN }}
+          CHECKPOINT_STORAGE: ${{ secrets.CHECKPOINT_STORAGE }}
           STATE_ENCRYPTION_KEY: ${{ secrets.STATE_ENCRYPTION_KEY }}
           PLAN_MODE: ${{ steps.plan.outputs.mode }}
         run: |
@@ -539,6 +552,7 @@ jobs:
       - name: Checkpoint future releases after artifact confirmation
         if: ${{ !cancelled() && steps.refill.outcome == 'success' && (steps.refill.outputs.created != 'true' || steps.stock_upload.outcome == 'success') }}
         env:
+          CHECKPOINT_STORAGE: ${{ secrets.CHECKPOINT_STORAGE }}
           STATE_ENCRYPTION_KEY: ${{ secrets.STATE_ENCRYPTION_KEY }}
           YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
         run: python short_inventory.py commit refill
@@ -555,6 +569,7 @@ jobs:
       - name: Release unused reservations and report per-format usage
         if: always() && steps.admit.outputs.ready == 'true'
         env:
+          CHECKPOINT_STORAGE: ${{ secrets.CHECKPOINT_STORAGE }}
           STATE_ENCRYPTION_KEY: ${{ secrets.STATE_ENCRYPTION_KEY }}
           YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
         run: |
@@ -567,6 +582,7 @@ jobs:
           ADMISSION_OUTCOME: ${{ steps.admit.outcome }}
           ADMISSION_REASON: ${{ steps.admit.outputs.reason }}
           GH_TOKEN: ${{ github.token }}
+          CHECKPOINT_STORAGE: ${{ secrets.CHECKPOINT_STORAGE }}
           STATE_ENCRYPTION_KEY: ${{ secrets.STATE_ENCRYPTION_KEY }}
           YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
         run: python campaign.py
@@ -602,6 +618,7 @@ jobs:
           ADMITTED: ${{ steps.admit.outputs.ready }}
           BUDGET_REASON: ${{ steps.admit.outputs.reason }}
           YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
+          CHECKPOINT_STORAGE: ${{ secrets.CHECKPOINT_STORAGE }}
           STATE_ENCRYPTION_KEY: ${{ secrets.STATE_ENCRYPTION_KEY }}
         run: python daily_cycle.py report
 

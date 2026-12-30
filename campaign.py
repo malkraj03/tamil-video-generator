@@ -15,7 +15,7 @@ from cryptography.fernet import InvalidToken
 import model_routing
 import production_budget as budget
 from daily_cycle import IST, enabled_formats
-from daily_state import _cipher, checkpoint
+from daily_state import _cipher, checkpoint, checkpoint_failure
 from resilience import Manager, RejectedOutput, WaitingForProvider
 
 
@@ -555,6 +555,11 @@ def report():
                 _, details = summary(saved)
         details["error"] = type(exc).__name__
         details["action"] = details.get("admission") or "Check admission, artifact transfer and encrypted state before resuming."
+        if checkpoint_failure() or budget._path().with_suffix(".unconfirmed").exists():
+            details = dict(sha=os.getenv("GITHUB_SHA"), production_authorized=False,
+                           error=checkpoint_failure() or "CHECKPOINT_UNCONFIRMED",
+                           action="Check the first checkpoint error. Restore the confirmed state on a fresh worker; "
+                                  "do not rely on this worker's local quota or retry time.")
     with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as stream:
         print(f"## {label}\n```json\n{json.dumps(details, indent=2)}\n```", file=stream)
     if label != "STAGING COMPLETE":

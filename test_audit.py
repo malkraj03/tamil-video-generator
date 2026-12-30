@@ -1,4 +1,5 @@
 """Regression checks use isolated state and never send mail or publish media."""
+import io
 import json
 import os
 import subprocess
@@ -11,7 +12,8 @@ from unittest.mock import patch
 from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier
 
-from daily_state import save
+import checkpoint_storage
+from daily_state import CheckpointError, checkpoint_failure, decrypt_snapshot, save
 from database import VideoDatabase
 from scripts.email_failure import notify
 from scripts.failure_context import describe
@@ -22,6 +24,7 @@ class AuditTests(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
+        self.enterContext(patch.dict(os.environ, CHECKPOINT_STORAGE=""))
 
     def test_database_retains_publication_id_after_status_only_update_and_restart(self):
         path = str(self.root / "videos.db")
@@ -48,7 +51,7 @@ class AuditTests(unittest.TestCase):
             self.assertFalse(Path("videos/old.mp4").exists())
             self.assertTrue(all(Path(p).is_file() for p in ("videos/shared.mp4", "videos/pending.mp4", "config.json")))
 
-    def test_local_git_checkpoint_roundtrip_on_fresh_worker(self):
+    def git_workers(self):
         origin, writer, reader = (self.root / p for p in ("origin", "writer", "reader"))
         def git(*args):
             subprocess.run(["git", *map(str, args)], check=True, capture_output=True)
@@ -58,9 +61,14 @@ class AuditTests(unittest.TestCase):
         git("-C", writer, "config", "user.name", "fixture")
         git("-C", writer, "config", "commit.gpgsign", "false")
         git("-C", writer, "remote", "add", "origin", origin)
+        self.enterContext(patch.dict(os.environ, AUTOMATION_STATE_GIT=str(writer),
+                                    QUOTA_STATE_GIT="", STATE_ENCRYPTION_KEY="fixture"))
+        return git, origin, writer, reader
+
+    def test_local_git_checkpoint_roundtrip_on_fresh_worker(self):
+        git, origin, writer, reader = self.git_workers()
         journal = {"pending": {"receipts": {"instagram": {"status": "publishing", "sha256": "fixture"}}}}
-        with patch.dict(os.environ, AUTOMATION_STATE_GIT=str(writer), STATE_ENCRYPTION_KEY="fixture"):
-            save(self.root / "delivery.json", journal)
+        save(self.root / "delivery.json", journal)
         git("clone", "-b", "automation-state", origin, reader)
         snapshot = reader / "delivery.json.enc"
         self.assertNotIn(b"receipts", snapshot.read_bytes())
@@ -69,6 +77,60 @@ class AuditTests(unittest.TestCase):
                        env=dict(os.environ, AUTOMATION_STATE_GIT=str(reader), AUTOMATION_STATE_DIR=str(dest),
                                 STATE_ENCRYPTION_KEY="fixture"))
         self.assertEqual(json.loads((dest / "delivery.json").read_text()), journal)
+
+    def test_mixed_restore_and_unverified_object_does_not_advance_git(self):
+        git, origin, writer, reader = self.git_workers()
+        save(self.root / "delivery.json", {"legacy": True})
+        objects = {}
+        def put(Bucket, Key, Body, **kwargs):
+            self.assertEqual(Bucket, "automation-state")
+            objects[Key] = Body
+        with patch("checkpoint_storage._client") as client:
+            os.environ["CHECKPOINT_STORAGE"] = "mock"
+            client.return_value.put_object.side_effect = put
+            client.return_value.get_object.side_effect = lambda Bucket, Key: {"Body": io.BytesIO(objects[Key])}
+            path = self.root / "budget-staging.json"
+            save(path, {"used": 1})
+            ref = (writer / "budget-staging.json.enc").read_bytes()
+            self.assertTrue(ref.startswith(checkpoint_storage.PREFIX))
+            self.assertNotIn(b'"used"', next(iter(objects.values())))
+            client.return_value.get_object.side_effect = lambda **kw: {"Body": io.BytesIO(b"corrupt")}
+            with self.assertRaisesRegex(CheckpointError, "digest"):
+                save(path, {"used": 2})
+            with self.assertRaisesRegex(CheckpointError, "fresh state"):
+                save(path, {"used": 3})
+            git("clone", "-b", "automation-state", origin, reader)
+            client.return_value.get_object.side_effect = lambda Bucket, Key: {"Body": io.BytesIO(objects[Key])}
+            restored = {p.stem: json.loads(decrypt_snapshot(p.read_bytes(), p.stem))
+                        for p in reader.glob("*.json.enc")}
+            self.assertEqual(restored, {"budget-staging.json": {"used": 1}, "delivery.json": {"legacy": True}})
+        os.environ.update(AUTOMATION_STATE_GIT=str(reader), CHECKPOINT_STORAGE="")
+        with self.assertRaisesRegex(CheckpointError, "CHECKPOINT_STORAGE"):
+            decrypt_snapshot(ref, path.name)
+        with self.assertRaisesRegex(CheckpointError, "downgrade"):
+            save(self.root / "new.json", {"used": 3})
+
+    def test_checkpoint_rejection_is_terminal_for_local_worker(self):
+        _, _, writer, _ = self.git_workers()
+        run = subprocess.run
+        def reject(cmd, **kwargs):
+            if "push" in cmd:
+                return subprocess.CompletedProcess(cmd, 1, stderr=b"GH013: test-private-link")
+            return run(cmd, **kwargs)
+        with patch("daily_state.subprocess.run", side_effect=reject):
+            with self.assertRaisesRegex(CheckpointError, "GH013"):
+                save(self.root / "budget-staging.json", {"used": 1})
+        self.assertEqual(checkpoint_failure(), "GH013")
+        self.assertNotIn("test-private-link", (writer / ".checkpoint-unconfirmed").read_text())
+        with self.assertRaisesRegex(CheckpointError, "fresh state"):
+            save(self.root / "delivery.json", {})
+
+    def test_invalid_storage_policy_never_contacts_object_store(self):
+        with patch("checkpoint_storage.boto3.client") as client, patch.dict(
+                os.environ, CHECKPOINT_STORAGE='{"plan":"paid"}'):
+            with self.assertRaises(CheckpointError):
+                checkpoint_storage.store(b"fixture", "delivery.json")
+            client.assert_not_called()
 
     def test_notifications_link_incident_without_raw_provider_text(self):
         (self.root / "delivery.json").write_text(json.dumps({"pending": {"day": "2026-12-13",

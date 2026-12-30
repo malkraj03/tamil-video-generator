@@ -13,7 +13,7 @@ from zoneinfo import ZoneInfo
 import model_routing
 import pilot_handoff
 from daily_cycle import BUNDLES, enabled_formats, generation_enabled
-from daily_state import checkpoint
+from daily_state import checkpoint, checkpoint_failure
 from quota_limits import CREATIVE, STRUCTURED, VOICE, valid_limits
 from release_diagnostics import record
 from resilience import Manager, WaitingForProvider
@@ -163,6 +163,8 @@ def ledger():
     path = _path()
     with path.with_suffix(".lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
+        if failure := checkpoint_failure():
+            raise BudgetHold(f"{failure}: state checkpoint unconfirmed; restore a fresh worker")
         if path.with_suffix(".unconfirmed").exists():
             raise BudgetHold("Quota checkpoint unconfirmed; restore a confirmed ledger")
         data = json.loads(path.read_text()) if path.exists() else {"version": 1, "jobs": {}, "minute": {}}
@@ -567,6 +569,8 @@ def cli():
             print(json.dumps(dict(worker=worker(), reset=state.get("reset"), jobs=jobs), indent=2))
         return
     if action == "release":
+        if checkpoint_failure() or _path().with_suffix(".unconfirmed").exists():
+            raise SystemExit("Release blocked: unconfirmed state checkpoint; do not clear reservations locally")
         for dest in COSTS:
             finish(dest, "INTERRUPTED")
         return

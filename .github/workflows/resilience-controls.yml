@@ -33,12 +33,13 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - run: pip install --retries 2 requests cryptography Pillow
+      - run: pip install --retries 2 requests cryptography Pillow 'boto3>=1.36,<2'
       - name: Restore encrypted controls and execute operator request
         env:
           ACTION: ${{ inputs.action }}
           KEY: ${{ inputs.key }}
           POLICY: ${{ inputs.policy }}
+          CHECKPOINT_STORAGE: ${{ secrets.CHECKPOINT_STORAGE }}
           STATE_ENCRYPTION_KEY: ${{ secrets.STATE_ENCRYPTION_KEY }}
           YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
         run: |
