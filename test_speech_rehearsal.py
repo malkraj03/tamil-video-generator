@@ -6,7 +6,7 @@ import tempfile
 import unittest
 import wave
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import numpy as np
 from cryptography.fernet import InvalidToken
@@ -24,6 +24,32 @@ def recording(peak=4000):
 
 
 class SpeechRehearsalTests(unittest.TestCase):
+    def test_second_opinion_is_blind_and_cannot_approve(self):
+        text = trial.CASES["measurement"][0]
+        heard = text.replace("பன்னிரண்டு", "22")
+        item = trial.assess(text, recording(), [dict(start=0, end=1, text=heard)])
+        reader = Mock(return_value=text)
+        result = speech_diagnostics.diagnose(text, item, reader)
+        reader.assert_called_once_with(item["wav"])
+        self.assertIn("second ASR numbers match", result)
+        self.assertIn("Whisper differs", result)
+        self.assertFalse(item["matched"])
+        reader.return_value = heard
+        self.assertIn("same mismatch", speech_diagnostics.diagnose(text, item, reader))
+        self.assertNotIn("22", speech_diagnostics.diagnose(text, item, reader))
+        with self.assertRaisesRegex(ValueError, "digest"):
+            speech_diagnostics.diagnose(text, dict(item, sha256="bad"), reader)
+
+    def test_mixed_script_does_not_use_tamil_only_recognizer(self):
+        text = trial.CASES["mixed"][0]
+        heard = text.replace("audio file", "ஆடியோ ஃபைல்")
+        item = trial.assess(text, recording(), [dict(start=0, end=1, text=heard)])
+        reader = Mock()
+        result = speech_diagnostics.diagnose(text, item, reader)
+        reader.assert_not_called()
+        self.assertIn("possible Tamil transliteration", result)
+        self.assertFalse(item["matched"])
+
     def test_archived_diagnostics_show_reasons_without_private_text(self):
         def sample(case, heard, peak=4000):
             return trial.assess(trial.CASES[case][0], recording(peak),
