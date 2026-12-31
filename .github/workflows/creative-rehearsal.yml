@@ -116,6 +116,7 @@ jobs:
       - name: Preserve inspected preview even on speech hold
         if: >-
           !cancelled() && matrix.test == 'motion' && vars.ENABLE_PRIVATE_PREVIEW == 'true' &&
+          !contains(github.event.head_commit.message, '[no archive]') &&
           github.ref == 'refs/heads/autonomous-local-studio'
         env:
           CHECKPOINT_STORAGE: ${{ secrets.CHECKPOINT_STORAGE }}
