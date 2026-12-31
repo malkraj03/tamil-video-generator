@@ -481,8 +481,12 @@ def finalize():
                     del c["approved"][dest]
                     c["failures"][dest] = dict(stage="artifact", status="WAITING_FOR_PROVIDER",
                                                next_retry_at=time.time()+300)
+            terminal = any(f["status"] in STOP for f in c["failures"].values())
             for dest in c["selected"]:
                 if dest not in c["approved"] and dest not in c["failures"]:
+                    if terminal:
+                        c.setdefault("deferred", {})[dest] = {"reason": "terminal_campaign_failure"}
+                        continue
                     status = state["jobs"][f"{c['worker']}:{dest}"]["status"]
                     wait = status if status in WAIT else "WAITING_FOR_PROVIDER"
                     c["failures"][dest] = dict(stage="interrupted",

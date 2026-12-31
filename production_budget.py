@@ -300,6 +300,11 @@ def admit(destinations, *, require_all=False, now=None, cycle=False, preview=Fal
                     envelope[VOICE] = 0
                     envelope[CREATIVE] = min(envelope[CREATIVE], 2 if "av_review" in restored else 4)
                     envelope[STRUCTURED] = min(envelope[STRUCTURED], 3)
+                elif (dest == "shorts" and os.getenv("ENABLE_OLLAMA_SHORT_LEADS") == "true"
+                      and 7 <= free[CREATIVE] < envelope[CREATIVE]):
+                    # Local questions save the two discovery calls. Keep a script,
+                    # correction, review, revision + review, AV and SEO in budget.
+                    envelope[CREATIVE] = free[CREATIVE]
                 if cycle and dest == "instagram" and "approved_master" not in restored:
                     limit = COSTS[dest][STRUCTURED] + REEL_RECOVERY_LITE - spent[STRUCTURED]
                     if "render" in restored:
@@ -409,6 +414,10 @@ def charge(model, tokens=None):
                        allocated=job.get("allocated", {}).get(model, 0), worker_used=job.get("used", {}).get(model, 0),
                        day_used=state.get("used", {}).get(model, 0))
                 raise BudgetHold("WAITING_FOR_QUOTA: reservation absent, exhausted or expired")
+            if (model == VOICE and job.get("reservation_id") and job["format"] in ("instagram", "shorts")
+                    and job["reserved"].get(CREATIVE, 0) < 2):
+                record("RESERVATION_HOLD", reason="insufficient_final_reviews", model=CREATIVE)
+                raise BudgetHold("WAITING_FOR_QUOTA: preserve speech until AV and SEO review fit")
             recent = [[t,n] for t,n in state["minute"].get(model, []) if t > now-60]
             if len(recent) < m["rpm"] and sum(n for _,n in recent)+estimate <= m["tpm"]:
                 job["reserved"][model] -= 1

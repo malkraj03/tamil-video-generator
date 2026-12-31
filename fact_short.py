@@ -47,14 +47,22 @@ EVERGREEN_QUESTIONS = {
 }
 
 
-def _ranked_lead(engine, category, history):
-    if not (campaign.active() and free_tier.enabled() and os.getenv("ENABLE_OLLAMA_SHORT_LEADS") == "true"
-            and os.getenv("PRODUCTION_FORMAT") == "shorts" and category in EVERGREEN_QUESTIONS
-            and category in ollama_leads.ALTERNATIVES):
-        return None
+def _local_discovery():
+    return (campaign.active() and free_tier.enabled() and os.getenv("ENABLE_OLLAMA_SHORT_LEADS") == "true"
+            and os.getenv("PRODUCTION_FORMAT") == "shorts")
+
+
+def _unused_questions(engine, category, history):
     seen = {fingerprint(old) for old in [*engine.used_topics, *history.get("short_topics", [])]}
-    choices = [EVERGREEN_QUESTIONS[category], ollama_leads.ALTERNATIVES[category]]
-    if any(fingerprint(q) in seen for q in choices):
+    return [bank[category] for bank in (EVERGREEN_QUESTIONS, ollama_leads.ALTERNATIVES)
+            if category in bank and fingerprint(bank[category]) not in seen]
+
+
+def _ranked_lead(engine, category, history):
+    if not _local_discovery():
+        return None
+    choices = _unused_questions(engine, category, history)
+    if len(choices) != 2:
         return None
     manager = Manager()
     manager.guard()
@@ -70,6 +78,19 @@ def _ranked_lead(engine, category, history):
         return None
     record("OLLAMA_LEAD_SELECTED", category=category, model=ollama_leads.MODEL, choice=choices.index(question))
     return {"topic": question, "category": category}
+
+
+def _research_lead(engine, category, history, rank):
+    choices = _unused_questions(engine, category, history)
+    if not choices:
+        return None
+    if rank and (lead := _ranked_lead(engine, category, history)):
+        return lead
+    # Ranking is optional; a tie is not a reason to spend scarce creative
+    # quota. These are questions, never source material or approved scripts.
+    Manager().guard("automatic_fallback")
+    record("CURATED_RESEARCH_LEAD", category=category, remaining=len(choices))
+    return {"topic": choices[0], "category": category}
 
 
 def _short_lead(engine, category, history):
@@ -229,20 +250,25 @@ def produce(release_day=None, *, journal=None):
     categories = [c for c in CATEGORIES[start:] + CATEGORIES[:start]
                   if (c != "Trending Topics" or (day <= today and not free_tier.enabled()))
                   and c != history.get("last_short_category")]
+    if _local_discovery():
+        # Freeze the order before saving any chosen question to used_topics.
+        # A resumed worker must revisit the same evidence and script checkpoints.
+        categories = campaign.stage("research_order", str(day), lambda: sorted(
+            categories, key=lambda c: not _unused_questions(engine, c, history)))
     for offset in range(2):
         category = categories[offset]
         try:
             def research():
-                if offset and free_tier.enabled() and category != "Trending Topics":
-                    return engine.reference_first_short(category)
                 lead = None
-                if os.getenv("ENABLE_OLLAMA_SHORT_LEADS") == "true" and campaign.active():
+                if _local_discovery():
                     lead = campaign.stage("ollama_lead", [category, str(day), ollama_leads.DIGEST],
-                                          lambda: _ranked_lead(engine, category, history))
+                                          lambda: _research_lead(engine, category, history, rank=not offset))
                 if lead:
                     if lead["topic"] not in engine.used_topics:
                         engine.used_topics.append(lead["topic"])
                         engine._save_used_topics()
+                elif offset and free_tier.enabled() and category != "Trending Topics":
+                    return engine.reference_first_short(category)
                 else:
                     lead = campaign.stage("lead", [category, str(day)],
                                           lambda: _short_lead(engine, category, history), model=CREATIVE)

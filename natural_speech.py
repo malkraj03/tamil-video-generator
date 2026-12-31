@@ -136,6 +136,8 @@ def delivery_style(section: str, purpose: str, text: str = "", *, pickup=False) 
     hints = [f"{term}: {pron}" for term, pron in guide.items() if re.search(
         r"(?<![A-Za-z])" + re.escape(term) + r"(?![A-Za-z])", text, re.I)]
     if purpose == "story":
+        if "தனியாக" in text.split():
+            hints.append("தனியாக: voice the final க syllable gently before the next word")
         if "இந்தக் கயிறை" in text:
             hints.append("இந்தக் கயிறை: sustain the doubled k across the word boundary; "
                          "articulate the ற in கயிறை clearly")
@@ -189,7 +191,11 @@ class GeminiNarrator:
             self.model = model
             return self._synthesize(text, output, style)
         try:
-            Manager().run("speech", window.routes, self.primary_model, speak, prefer=window.success,
+            # A provider outage must not spend all three vertical voice calls
+            # on the first chapter. A verified pronunciation pickup is separate.
+            staged = campaign.active() and free_tier.enabled() and self.purpose in ("story", "short")
+            Manager().run("speech", window.routes, self.primary_model, speak, attempts=1 if staged else 3,
+                          prefer=window.success,
                           health=None if free_tier.enabled() else lambda m: self.client.models.get(model=m) if not m.startswith("cloud:") else None)
             return self._cache_path(self.model, style, text)
         except BudgetHold:

@@ -135,6 +135,28 @@ class CampaignTests(unittest.TestCase):
         with patch.object(delivery, "validate"), patch.object(delivery, "validate_subtitles"):
             return campaign.finalize()
 
+    def test_no_sibling_generation_after_terminal_speech_failure(self):
+        self.admit()
+        plan = {"day": "2026-12-30", "errors": []}
+        with patch("daily_delivery.story", side_effect=TranscriptMismatch("changed dialogue")), \
+                patch("daily_delivery.facts_short") as short:
+            delivery._brand_assets(plan, ["instagram", "shorts"])
+        short.assert_not_called()
+        final = self.finalize()
+        self.assertEqual(final["state"], "FAILED_PERMANENT")
+        self.assertEqual(final["deferred"]["shorts"]["reason"], "terminal_campaign_failure")
+        self.assertNotIn("shorts", final["failures"])
+        self.assertFalse(self.state()["used"])
+
+    def test_transient_story_outage_still_allows_independent_short(self):
+        self.admit()
+        plan = {"day": "2026-12-30", "errors": []}
+        with patch("daily_delivery.story", side_effect=WaitingForProvider("offline")), \
+                patch("daily_delivery.facts_short", side_effect=WaitingForProvider("held")) as short:
+            delivery._brand_assets(plan, ["instagram", "shorts"])
+        short.assert_called_once()
+        self.assertEqual(self.finalize()["state"], "WAITING_FOR_PROVIDER")
+
     def test_503_short_survives_restart_final_proof_and_production_gate(self):
         self.assertEqual(set(self.admit()), {"instagram", "shorts"})
         reservation = self.current()["reservation_id"]
@@ -336,6 +358,40 @@ class CampaignTests(unittest.TestCase):
             transcribe_voice([sa], engine=Mock())
             self.assertEqual(ask.call_count, 3)
             self.assertEqual(sa.spoken_cues, json.loads(good))
+
+    def test_staging_story_rechecks_uncut_audio_before_spending_voice(self):
+        self.admit()
+        text = "மீனா வரவில்லை"
+        path = self.root / "take.wav"
+        sa = SentenceAudio(text, path, 1, 0, "Story", take_inputs=(text, "Story"))
+        def cue(line):
+            return json.dumps([dict(start=0, end=1, text=line, en="She did not come")])
+        repair = Mock()
+        pcm = Sine(400, sample_rate=24000).to_audio_segment(duration=1000)
+        with pcm.export(path, format="wav"), \
+                patch("caption_engine.subprocess.run", return_value=SimpleNamespace(stdout=pcm.raw_data, stderr=b"")), \
+                patch.dict(os.environ, TAMIL_ASR_MODEL_DIR=""), \
+                patch("caption_engine._generate_with_retry", side_effect=[cue("மீனாவரவில்லை"), cue(text)]) as ask:
+            transcribe_voice([sa], engine=Mock(), repair=repair)
+            transcribe_voice([sa], engine=Mock(), repair=repair)
+        self.assertEqual(ask.call_count, 2)
+        self.assertNotIn(text, ask.call_args.args[2][0])
+        self.assertEqual(sa.spoken_cues[0]["text"], text)
+        repair.assert_not_called()
+
+    def test_uncut_real_word_change_cannot_use_spacing_retry(self):
+        self.admit()
+        path = self.root / "take.wav"
+        sa = SentenceAudio("மீனா வரவில்லை", path, 1, 0, "Story", take_inputs=("script", "Story"))
+        pcm = Sine(400, sample_rate=24000).to_audio_segment(duration=1000)
+        wrong = json.dumps([dict(start=0, end=1, text="மீனா வந்தாள்", en="She came")])
+        with pcm.export(path, format="wav"), \
+                patch("caption_engine.subprocess.run", return_value=SimpleNamespace(stdout=pcm.raw_data, stderr=b"")), \
+                patch("caption_engine._generate_with_retry", return_value=wrong) as ask, \
+                self.assertRaises(TranscriptMismatch):
+            campaign.stage("narration", sa.take_inputs, lambda: "cached")
+            transcribe_voice([sa], engine=Mock())
+        ask.assert_called_once()
 
     def test_verified_pickup_checkpoint_is_bound_to_replacement_audio(self):
         self.admit()
@@ -577,7 +633,33 @@ class CampaignTests(unittest.TestCase):
         manager.sleep.assert_not_called()
         client.models.generate_content.assert_called_once()
 
-    def test_recurring_flash_overload_recovers_inside_one_worker(self):
+    def test_half_open_503_defers_instead_of_spending_another_flash_ticket(self):
+        self.admit()
+        manager = Manager(clock=lambda: self.now, sleep=Mock())
+        key = "text/" + budget.CREATIVE
+        with manager.transaction() as state:
+            manager.entry(state, key).update(circuit="OPEN", trips=6, next_attempt=self.now)
+        client = Mock()
+        client.models.generate_content.side_effect = http(503)
+        with patch("gemini_engine.Manager", return_value=manager), self.assertRaises(RoutesExhausted):
+            _generate_with_retry(client, budget.CREATIVE, "fixture")
+        client.models.generate_content_stream.assert_not_called()
+        manager.sleep.assert_not_called()
+        self.assertGreater(manager.overload_until(key), self.now)
+        self.assertEqual(self.state()["used"], {budget.CREATIVE: 1})
+
+    def test_tts_outage_preserves_remaining_chapter_and_pickup_quota(self):
+        self.admit()
+        with patch("natural_speech.GEMINI_API_KEY", "fixture"), patch("natural_speech.genai.Client") as client:
+            engine = TTSEngine(output_dir=self.root, purpose="story", expressive_voice="Charon", provider="gemini")
+            send = client.return_value.interactions.create
+            send.side_effect = http(503)
+            with self.assertRaises(RoutesExhausted):
+                engine._narrator.synthesize("மணி சத்தம் கேட்டது", self.root / "clip.wav", "Story")
+        send.assert_called_once()
+        self.assertEqual(self.state()["used"], {budget.VOICE: 1})
+
+    def test_recurring_flash_timeout_recovers_inside_one_worker(self):
         self.admit()
         key = "text/" + budget.CREATIVE
         def wait(delay):
@@ -589,7 +671,7 @@ class CampaignTests(unittest.TestCase):
         with manager.transaction() as state:
             manager.entry(state, key).update(circuit="OPEN", trips=6, next_attempt=self.now)
         client = Mock()
-        client.models.generate_content.side_effect = http(503)
+        client.models.generate_content.side_effect = http(504)
         client.models.generate_content_stream.return_value = (types.GenerateContentResponse(
             candidates=[types.Candidate(content=types.Content(parts=[types.Part(text=text)]),
                                          finish_reason=reason)]) for text, reason in [("recov", None), ("ered", "STOP")])
@@ -654,6 +736,25 @@ class CampaignTests(unittest.TestCase):
         self.assertEqual(detail["required"][budget.CREATIVE], 9)
         self.assertEqual(campaign.summary(self.current())[1]["deferred"]["shorts"]["reason"], "insufficient_quota")
         self.assertFalse(self.state()["used"])
+
+    @patch.dict(os.environ, ENABLE_OLLAMA_SHORT_LEADS="true")
+    def test_local_discovery_allows_short_with_seven_flash_without_spending_headroom(self):
+        self.observe()
+        self.observation["models"][budget.CREATIVE]["remaining"] = 15
+        with patch.dict(os.environ, ZERO_BUDGET_SNAPSHOT=json.dumps(self.observation)):
+            self.assertEqual(self.admit(), ["instagram", "shorts"])
+        jobs = self.state()["jobs"]
+        self.assertEqual(jobs["worker-1:shorts"]["reserved"][budget.CREATIVE], 7)
+        self.assertEqual(jobs["worker-1:instagram"]["reserved"][budget.CREATIVE], 7)
+        self.assertFalse(self.state()["used"])
+
+    def test_speech_not_debited_when_final_reviews_would_be_impossible(self):
+        self.admit()
+        for _ in range(6):
+            budget.charge(budget.CREATIVE, 100)
+        with self.assertRaisesRegex(budget.BudgetHold, "AV and SEO"):
+            budget.charge(budget.VOICE, 100)
+        self.assertNotIn(budget.VOICE, self.state()["used"])
 
     def test_reel_lite_recovery_respects_sibling_and_headroom(self):
         self.observe(25)
@@ -881,7 +982,7 @@ class CampaignTests(unittest.TestCase):
             self.assertFalse(self.current()["approved"])
 
     @patch.dict(os.environ, ENABLE_OLLAMA_SHORT_LEADS="true", PRODUCTION_FORMAT="shorts")
-    def test_ollama_skip_and_failure_keep_normal_discovery(self):
+    def test_ollama_abstention_saves_flash_and_propagates_research_quota_hold(self):
         self.admit()
         self.enterContext(patch("fact_short.Manager", return_value=Manager(clock=lambda: self.now)))
         engine = Mock(used_topics=[])
@@ -895,12 +996,52 @@ class CampaignTests(unittest.TestCase):
             self.assertIsNone(fact_short._ranked_lead(engine, "Space and AI", {
                 "short_topics": [fact_short.EVERGREEN_QUESTIONS["Space and AI"]]}))
             rank.assert_not_called()
-            engine.generate_topic.side_effect = budget.BudgetHold("quota")
+            engine.research_topic.side_effect = budget.BudgetHold("quota")
             with self.assertRaises(budget.BudgetHold):
                 fact_short.produce("2026-12-18")
             rank.assert_called_once()
-            engine.generate_topic.assert_called_once()
-            engine.research_topic.assert_not_called()
+            engine.generate_topic.assert_not_called()
+            engine.research_topic.assert_called_once()
+            lead = engine.research_topic.call_args.args[0]
+            self.assertEqual(lead["topic"], fact_short.EVERGREEN_QUESTIONS[lead["category"]])
+            self.assertEqual(set(lead), {"topic", "category"})
+
+    @patch.dict(os.environ, ENABLE_OLLAMA_SHORT_LEADS="true", PRODUCTION_FORMAT="shorts")
+    def test_curated_leads_skip_used_question_and_require_evidence_after_abstention(self):
+        self.admit()
+        day = "2026-12-30"
+        first = "Funny and unbelievable facts"
+        engine = Mock(used_topics=[fact_short.EVERGREEN_QUESTIONS[first]])
+        engine.research_topic.side_effect = [Abstained("no evidence"), {"evidence": ["verified"]}]
+        with patch("fact_short.GeminiEngine", return_value=engine), patch("ollama_leads.rank") as rank, \
+                patch("fact_short._produce_topic", return_value="approved") as render:
+            self.assertEqual(fact_short.produce(day), "approved")
+        self.assertEqual(engine.research_topic.call_count, 2)
+        self.assertEqual(engine.research_topic.call_args_list[0].args[0]["topic"], ollama_leads.ALTERNATIVES[first])
+        self.assertEqual(render.call_args.args[1], {"evidence": ["verified"]})
+        engine.generate_topic.assert_not_called()
+        engine.reference_first_short.assert_not_called()
+        rank.assert_not_called()
+
+    @patch.dict(os.environ, ENABLE_OLLAMA_SHORT_LEADS="true", PRODUCTION_FORMAT="shorts")
+    def test_two_exhausted_questions_rotate_before_metered_discovery(self):
+        self.admit()
+        category = "Funny and unbelievable facts"
+        history = {"short_topics": [ollama_leads.ALTERNATIVES[category].upper()]}
+        engine = Mock(used_topics=[fact_short.EVERGREEN_QUESTIONS[category]])
+        engine.research_topic.side_effect = WaitingForProvider("research unavailable")
+        with patch("fact_short.GeminiEngine", return_value=engine), patch("ollama_leads.rank", return_value=None), \
+                patch("fact_short.Manager", return_value=Manager(clock=lambda: self.now)):
+            for worker in (1, 2):
+                if worker == 2:
+                    self.now += campaign.LEASE + 1
+                    self.worker(2)
+                    self.admit()
+                with self.assertRaises(WaitingForProvider):
+                    fact_short.produce("2026-12-30", journal=history)
+        engine.generate_topic.assert_not_called()
+        self.assertEqual(engine.research_topic.call_args_list[0], engine.research_topic.call_args_list[1])
+        self.assertNotEqual(engine.research_topic.call_args.args[0]["category"], category)
 
     def test_503_uses_local_question_not_local_evidence(self):
         self.admit()

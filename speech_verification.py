@@ -76,6 +76,8 @@ def spoken_tokens(text, story=False):
             word = "கீழே"
         if word == "முறையா" and i and words[i-1] == "முதல்":
             word = "முறையாக"
+        if word == "தனியா" and i and words[i-1] == "மட்டும்" and following == "இருந்தது":
+            word = "தனியாக"
         if word == "இல்ல" and i and words[i-1] in {"மின்சாரம்", "பதில்", "பார்க்கவே"}:
             word = "இல்லை"
         result.extend(STORY_FORMS.get(word, word).split())

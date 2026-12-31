@@ -221,6 +221,14 @@ def _brand_assets(plan, needed):
                 print(f"::error title={dest} not prepared::Generation or review stopped at {where}: {reason}")
             if issue not in plan["errors"]:
                 plan["errors"].append(issue)
+            if campaign.active() and free_tier.enabled():
+                # A terminal staging failure prevents promotion of the whole
+                # revision. Don't spend the other format's quota on a dead run.
+                with budget.ledger() as state:
+                    failure = campaign.current(state)["failures"].get(dest, {})
+                if failure.get("status") in campaign.STOP:
+                    LOG.warning("Stopping staging after terminal %s failure; preserving unused quota", dest)
+                    break
         else:
             if free_tier.enabled():
                 budget.finish(dest, "APPROVED")

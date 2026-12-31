@@ -236,7 +236,11 @@ Staged Reels may reserve up to six additional Lite calls for caption recovery
 only from surplus after base reservations and headroom. This covers two extra
 full-clip plus split recognition rounds. The 16-call Reel Lite ceiling is shared
 across workers in the same campaign and Pacific day, not renewed on resume.
-Flash and TTS limits are unchanged. `RESERVATION_HOLD` diagnostics distinguish
+With local Shorts discovery enabled, a staging worker can reserve 7 or 8
+Flash calls for Shorts when 9 do not fit after headroom. Seven covers a
+script, one correction, review, one revision and recheck, AV and SEO. This
+does not waive any checks or guarantee completion if a provider fails.
+The daily limits are unchanged. `RESERVATION_HOLD` diagnostics distinguish
 exhaustion from an expired lease, missing job or identity mismatch.
 Day B may reserve a smaller positive speech tranche; no partial film is
 published. On a normal quota stop, a separate 14-day artifact carries the
@@ -306,8 +310,9 @@ For staging Flash, repeated HTTP 408, 500, 502, 503, 504 and transport
 failures default to an 8-minute backoff plus up to 96 seconds of jitter
 instead of doubling into hours. This does not change 429 or billing holds.
 An existing deadline, explicit operator cooldown or maximum, and longer
-provider `Retry-After` still apply. If the first call was a recovery probe
-and failed transiently, the worker can wait for a new exclusive probe within
+provider `Retry-After` still apply. A 503 during an exclusive Flash recovery
+probe reopens the circuit without a second same-worker attempt on that request.
+For other transient probe failures, the worker can wait for a new exclusive probe within
 the same two attempts, provided its reservation and lease allow time for
 the delay, minute limiter and full request deadline.
 Each call is charged. By default Flash remains the only editorial reviewer.
@@ -351,6 +356,13 @@ again. The complete merged recording
 must still match the approved narration after conservative normalization;
 similarity is diagnostic only. The recognizer never receives the script.
 Each pronunciation pickup has its own audio-bound validation checkpoint.
+Without a safe pause, a staged story can retry recognition once for a pure
+word-boundary disagreement. The script is never sent to the recognizer and
+the complete result must match. Only in fiction, `மட்டும் தனியா இருந்தது`
+and `மட்டும் தனியாக இருந்தது` compare alike; the recorded cues are preserved.
+New staged vertical speech requires capacity for both final Flash reviews.
+A failed TTS request is not automatically repeated in the same synthesis
+call; valid takes and verified caption work are restored on resume.
 `FULL_CLIP_MISMATCH` in staging diagnostics describes the first pass, not
 necessarily a failed take; `TRANSCRIPT_MISMATCH` reports a rejected take.
 Missing, malformed or incomplete caption timing is not proof of a bad take.
@@ -369,8 +381,9 @@ caption cache until the final bilingual cues pass validation.
 Staging checkpoints the declined first Shorts lead, fallback subject, retrieved
 pages and question responses separately. After a provider outage a resumable
 campaign can reuse those steps, but still requires independent evidence selection.
-A permanent rejection on another destination still prevents promotion and retry
-of that campaign. Only waiting or partial campaigns have a retry deadline.
+A terminal staging rejection prevents promotion and retry of that campaign;
+remaining formats are deferred rather than spending more quota. Transient
+holds still allow sibling work. Only waiting or partial campaigns have a retry deadline.
 
 Shorts correct planned timing and hook metadata before editorial review. A
 malformed plan gets one targeted rewrite on the same evidence before switching
@@ -430,10 +443,13 @@ capacity and paid overages blocked. No model cache is shared across workers.
 The model scores two questions separately for visual motion, familiarity
 and simplicity. A second pass in reverse order must agree on the winner.
 Only the chosen index is used, never generated claims.
-Ties, unavailable runners and malformed scores keep normal Gemini discovery.
+Ties, unavailable runners and malformed scores use an unused curated research
+question instead of spending Flash on topic discovery. Both question banks
+are checked against history, and the category order is frozen across resumes.
+The second research attempt can also use a fresh curated question without a
+second ranking run. Metered discovery remains available when questions run out.
 `OLLAMA_LEAD_SELECTED` or `OLLAMA_LEAD_ABSTAINED` appear in staging diagnostics
-when attempted. The selection is checkpointed. Success can avoid a topic call
-but does not lower admission requirements. Retrieval, evidence selection,
+when attempted. The selection is checkpointed. Retrieval, evidence selection,
 script generation, editorial review, speech checks, audiovisual review and
 SEO remain mandatory. Production promotes the approved artifact unchanged;
 there is no model invocation during publishing. Qualify the resulting topics

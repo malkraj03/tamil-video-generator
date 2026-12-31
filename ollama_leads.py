@@ -80,7 +80,7 @@ def rank(questions):
             return questions[index]
     except (OSError, subprocess.SubprocessError, ValueError):
         pass
-    logging.warning("Ollama ranking unavailable; using the normal metered topic route")
+    logging.warning("Ollama ranking unavailable; retaining the curated research questions")
     return None
 
 

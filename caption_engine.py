@@ -476,6 +476,13 @@ def _recognize_draft(sa, engine, clip, audio, story, key):
                 if len(cuts) == 1 and isinstance(exc, InvalidTranscript):
                     record("RETRY_CAPTION_FORMAT", segment=sa.scene_idx, pickup=sa.pickup)
                     prompt += " Return complete, non-overlapping timed phrases from the first to last spoken word."
+                elif (len(cuts) == 1 and checkpointed and story and isinstance(exc, TranscriptMismatch)
+                      and "".join(tokens(sa.sentence)) == "".join(tokens(exc.heard))):
+                    # Spacing alone can justify a second blind listen, not a pass.
+                    # Never shop for a different reading of changed dialogue.
+                    record("RECHECK_UNSPLIT_SPEECH", segment=sa.scene_idx, pickup=sa.pickup)
+                    prompt += (" Listen from scratch. Check Tamil word boundaries, especially adjacent words "
+                               "spoken together. Preserve every word ending and negation.")
                 elif len(cuts) < 2 or len(cuts) > 8:
                     raise
             if len(cuts) > 1:

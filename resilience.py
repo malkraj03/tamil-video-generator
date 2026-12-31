@@ -299,7 +299,10 @@ class Manager:
                             raise
                     # A failed half-open probe consumed one ticket, not necessarily
                     # the whole request budget. Re-enter via admit after cooldown.
-                    reprobe = flash_outage and probe_budget and ticket[1] and attempt == 1 and attempts >= 2
+                    # A 503 on an exclusive recovery probe confirms the outage.
+                    # Save the next debit for a later worker, not another transport.
+                    reprobe = (flash_outage and probe_budget and ticket[1] and attempt == 1
+                               and attempts >= 2 and failure[1] != 503)
                     if not reprobe and attempt >= min(ticket[2], attempts, 5):
                         break
                     if failure[0] == "transient" and route.startswith("gemini-"):
