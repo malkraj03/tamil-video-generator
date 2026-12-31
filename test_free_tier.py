@@ -70,6 +70,15 @@ class FreeTierTests(unittest.TestCase):
             self.assertEqual(free_tier.routes(task, budget.STRUCTURED, ["local"]), [budget.CREATIVE])
         self.assertEqual(free_tier.routes("metadata", budget.CREATIVE, []), [budget.STRUCTURED])
 
+    def test_local_screen_catches_entity_drift_even_with_correct_numbers(self):
+        line = "1990ல் 12 கிணறுகள், 2020ல் 7 மட்டுமே. காரணம் இன்னும் தெரியவில்லை."
+        self.assertFalse(creative_audition.screen_issues("wells", line))
+        for changed in (line.replace("கிணறுகள்", "பூங்காக்கள்"), line.replace("கிணறுகள்", "குளங்கள்"),
+                        line.replace("12", "13"), line.replace("தெரியவில்லை", "வறட்சி")):
+            self.assertTrue(creative_audition.screen_issues("wells", changed))
+        self.assertTrue(creative_audition.screen_issues("key", "ஒரே ஒரு பித்தளை சாவி " * 3))
+        self.assertTrue(creative_audition.screen_issues("eclipse", "நிலவின் மீது நிழல். நிலநிழல் குறைவு. எப்போதும் நடக்காது."))
+
     def test_local_audition_blocks_remote_changed_and_truncated_models(self):
         session = Mock()
         model = dict(name="trial:8b", details={"format": "gguf"}, digest="a"*64)

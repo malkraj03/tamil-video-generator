@@ -1,4 +1,6 @@
 """No network, model downloads or live platform actions."""
+import base64
+import io
 import json
 import os
 import sqlite3
@@ -6,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import wave
 from contextlib import closing
 from pathlib import Path
 from types import SimpleNamespace
@@ -22,6 +25,7 @@ import seo_package
 import studio
 import studio_ai as ai
 import studio_feedback
+import studio_media
 from seo_performance import creative_hint
 from resilience import RejectedOutput, WaitingForProvider
 from video_engine import score_cues
@@ -71,6 +75,21 @@ class StudioTests(unittest.TestCase):
             with patch.object(ai, "_ollama", return_value="text") as send:
                 ai.invoke("writer", {})
                 self.assertEqual(send.call_args.args[0], "backup")
+
+    def test_asr_decodes_recording_without_metadata_or_script(self):
+        clip = io.BytesIO()
+        with wave.open(clip, "wb") as wav:
+            wav.setparams((1, 2, 24000, 0, "NONE", ""))
+            wav.writeframes(b"\x00\x20" * 24000)
+        recognizer = Mock()
+        recognizer.transcribe.return_value = ([SimpleNamespace(words=[
+            SimpleNamespace(start=.1, end=.9, word=" நிலா")])], None)
+        with patch.dict(sys.modules, faster_whisper=SimpleNamespace(WhisperModel=Mock(return_value=recognizer))):
+            result = studio_media.transcribe(self.root, dict(audio=base64.b64encode(clip.getvalue())))
+        samples, = recognizer.transcribe.call_args.args
+        self.assertEqual(samples.shape, (16000,))
+        self.assertAlmostEqual(float(samples[500]), .25, places=4)
+        self.assertEqual(json.loads(result)[0]["text"], "நிலா")
 
     def test_import_without_google_genai(self):
         subprocess.run([sys.executable, "-c", """

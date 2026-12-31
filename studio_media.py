@@ -4,6 +4,7 @@ import io
 import importlib.util
 import json
 import os
+import subprocess
 import sys
 from pathlib import Path
 
@@ -29,10 +30,20 @@ def speech(model, job):
 
 
 def transcribe(model, job):
+    import numpy as np
     from faster_whisper import WhisperModel
 
+    # Feed Whisper its native 16 kHz waveform. This also avoids the PyAV 19
+    # metadata_errors incompatibility in faster-whisper's file decoder.
+    raw = subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-xerror", "-i", "pipe:0",
+                          "-map", "0:a:0", "-ac", "1", "-ar", "16000", "-f", "f32le", "pipe:1"],
+                         input=base64.b64decode(job["audio"], validate=True), capture_output=True,
+                         check=True, timeout=120).stdout
+    samples = np.frombuffer(raw, dtype="<f4")
+    if not samples.size or not np.isfinite(samples).all():
+        raise ValueError("Invalid speech samples")
     recognizer = WhisperModel(str(model), local_files_only=True)
-    segments, _ = recognizer.transcribe(io.BytesIO(base64.b64decode(job["audio"])), language="ta",
+    segments, _ = recognizer.transcribe(samples, language="ta",
                                        beam_size=5, word_timestamps=True, condition_on_previous_text=False)
     cues = []
     for segment in segments:

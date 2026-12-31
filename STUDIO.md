@@ -152,6 +152,24 @@ documentary test, 12 wells in 1990 and 7 in 2020 became ponds, parks or an
 empty response. Numeric agreement alone is insufficient. None advertised
 vision support. These observations are not general model rankings.
 
+Repeat the screen with `python creative_audition.py qwen3:32b trial-01 --case screen`
+using a fresh run name. This uses only loopback inference. The short probes
+flag known omissions, substitutions and repetition, not all factual errors.
+Even a clean screen never changes the model policy. Qwen3 32B (Ollama ID
+`030ee887880f`) lost the brass key, used incorrect eclipse terminology and
+substituted boreholes for wells. A Tamil-language follow-up preserved the
+wells but dropped uncertainty. Neither attempt qualifies it for production.
+
+An isolated Tamil-only audition compared macOS Vani with two voices from
+[Indic Tiny TTS Tamil](https://huggingface.co/sulabhkatiyar/indic-tiny-tts-tamil)
+(CC BY 4.0; trained on [AI4Bharat Rasa](https://huggingface.co/datasets/ai4bharat/Rasa),
+Varadhan, Sankar, Raju and Khapra, INTERSPEECH 2024). The trial used the
+ONNX graphs with native Tamil text, not an expressive or bilingual voice
+qualification. Whisper Small recovered the three quantities but did not
+produce an exact normalized transcript for any take. Do not infer the
+speaker was at fault from one recognizer. Neither voice engine is a studio
+fallback. ASR workers need FFmpeg on PATH for mono 16 kHz decoding.
+
 Local model calls are charged before execution to `usage.db` (rolling minute,
 UTC day and month). Provider failures cool exponentially up to 64 minutes or
 longer for numeric Retry-After. A list of local alternatives can absorb a

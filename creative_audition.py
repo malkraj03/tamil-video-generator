@@ -3,6 +3,7 @@ import argparse
 import hashlib
 import json
 import re
+import unicodedata
 from pathlib import Path
 
 import requests
@@ -27,6 +28,45 @@ BRIEFS = {
     "documentary": "Write a five-scene documentary opening about synchronous rotation. "
                    "Show how to demonstrate the motion with a ball. Evidence: " + MOON,
 }
+SCREEN = {
+    "key": "Write a fresh Tamil micro-story: a missing brass key, a fair visual clue, and an earned surprise "
+           "that explains the clue. No supernatural elements.",
+    "eclipse": "Explain a lunar eclipse in conversational Tamil. Only use these facts: Earth moves between "
+               "Sun and Moon. Earth casts a shadow on the Moon. It does not happen at every full moon. "
+               "Preserve the negation.",
+    "wells": "Write a documentary opening in Tamil: contrast two measurements from an imaginary village: "
+             "12 wells in 1990; 7 wells in 2020. Preserve all four numbers in digits. No known cause; "
+             "do not invent one.",
+}
+
+
+def screen_issues(name, text):
+    """Conservative smoke-test signals, never sufficient for creative approval."""
+    text = unicodedata.normalize("NFC", text)
+    words = text.split()
+    if not re.search(r"[\u0b80-\u0bff]", text):
+        return ["missing Tamil"]
+    issues = []
+    phrases = [tuple(words[i:i+4]) for i in range(len(words)-3)]
+    if len(phrases) != len(set(phrases)):
+        issues.append("repeated phrase")
+    if name == "wells":
+        if sorted(re.findall(r"\d+", text)) != sorted(["1990", "12", "2020", "7"]):
+            issues.append("changed measurements")
+        if "கிணற" not in text or re.search("குளங்|பூங்கா", text):
+            issues.append("missing or substituted wells")
+        if not re.search("தெரிய|அறிய|தெளிவில்லை|உறுதியில்லை", text):
+            issues.append("missing uncertainty")
+    elif name == "eclipse":
+        if "நிலநிழல் குறைவு" in text:
+            issues.append("incorrect eclipse terminology")
+        if not re.search("நிலா|நிலவ|சந்திர", text) or "நிழ" not in text:
+            issues.append("missing Moon or shadow")
+        if not re.search("ல்லை|ஆகாது|நடக்காது|நிகழாது|வராது|ஏற்படாது", text):
+            issues.append("missing negation")
+    elif name == "key" and not ("பித்தளை" in text and ("சாவி" in text or "திறவுகோ" in text)):
+        issues.append("missing brass key")
+    return issues
 
 
 class IncompleteGeneration(ValueError):
@@ -85,7 +125,7 @@ class LocalWriter:
                     return item["digest"]
         raise ValueError("Select an installed local GGUF model by its exact tag; no downloads or cloud calls")
 
-    def generate(self, prompt, *, review=False, schema=None):
+    def generate(self, prompt, *, review=False, schema=None, screen=False):
         if self.local_digest() != self.digest:
             raise ValueError("Model changed during audition")
         context = 16384 if self.think else 8192
@@ -94,6 +134,10 @@ class LocalWriter:
                                  temperature=0 if review else .6, seed=280))
         if review:
             body["format"] = json_schema(_VERDICT_SCHEMA)
+        elif screen:
+            context = 2048
+            body["options"] = dict(num_ctx=context, num_predict=260, temperature=.3, seed=42)
+            body["format"] = {"type": "object", "properties": {"text": {"type": "string"}}, "required": ["text"]}
         elif schema:
             body["format"] = schema
         response = self.session.post(API + "generate", json=body, timeout=(5, 240), allow_redirects=False)
@@ -138,7 +182,11 @@ def audition(writer, folder, cases, reference=None):
         trial = {"prompt_sha256": hashlib.sha256(prompt.encode()).hexdigest()}
         report["trials"][name] = trial
         try:
-            text = writer.generate(prompt, review=review)
+            if name in SCREEN:
+                text = json.loads(writer.generate(prompt, screen=True))["text"]
+                trial["issues"] = screen_issues(name, text)
+            else:
+                text = writer.generate(prompt, review=review)
             candidate = folder / (name + ".txt")
             candidate.write_text(text, encoding="utf-8")
             if review:
@@ -167,13 +215,18 @@ def main():
     parser.add_argument("run", help="New directory name under temp/creative-auditions")
     parser.add_argument("--think", action="store_true", help="Use extended inference on a compatible model")
     selection = parser.add_mutually_exclusive_group()
-    selection.add_argument("--case", choices=[*BRIEFS, "review", "shots", "all"], default="all")
+    selection.add_argument("--case", choices=[*BRIEFS, "review", "shots", "screen", "all"], default="all")
     selection.add_argument("--brief", type=Path, help="One custom writing brief including supporting evidence")
     parser.add_argument("--reference", type=Path, help="Reference written to the same single writing brief")
     args = parser.parse_args()
     if not re.fullmatch(r"[A-Za-z0-9_-]+", args.run) or (args.reference and not args.brief and args.case not in BRIEFS):
         parser.error("Use a simple run name; --reference requires a single writing case")
-    if args.brief:
+    if args.case == "screen":
+        if args.think:
+            parser.error("The short comparison screen uses non-thinking mode")
+        cases = [(name, brief + " Use 3 short sentences in natural spoken Tamil script only. "
+                  "Return JSON with one field text.", False) for name, brief in SCREEN.items()]
+    elif args.brief:
         brief = args.brief.read_text(encoding="utf-8").strip()
         if not brief or len(brief.encode()) > 5000:
             parser.error("Supply a non-empty UTF-8 brief up to 5000 bytes")
@@ -189,8 +242,8 @@ def main():
         if args.case == "shots":
             return shot_draft(writer, folder)
         report = audition(writer, folder, cases, args.reference)
-    if any("error" in t for t in report["trials"].values()):
-        raise SystemExit("Incomplete trials; see report.json. No routing changes.")
+    if any("error" in t or t.get("issues") for t in report["trials"].values()):
+        raise SystemExit("Incomplete or flagged trials; see report.json. No routing changes.")
 
 
 if __name__ == "__main__":
