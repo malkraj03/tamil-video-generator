@@ -1,8 +1,10 @@
 import json
+import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import Mock, patch
 
-from creative_rehearsal import CRITERIA, IncompleteGeneration, Reader, evaluate, run, screen, write_draft
+from creative_rehearsal import CRITERIA, IncompleteGeneration, Reader, evaluate, evidence_trial, run, screen, write_draft
 
 
 class CreativeChecks(unittest.TestCase):
@@ -26,7 +28,8 @@ class CreativeChecks(unittest.TestCase):
         with patch("builtins.print"), self.assertRaises(IncompleteGeneration):
             write_draft(writer, "key", "brief")
         self.assertEqual(writer.generate.call_count, 2)
-        for lines in (["சாவி எங்கே?"], ["சாவி எங்கே?", "தேடினாள்.", "கிடைக்க"]):
+        for lines in (["சாவி எங்கே?"], ["சாவி எங்கே?", "தேடினாள்.", "கிடைக்க"],
+                      ["சாவி எங்கே?", "தேடினாள்.", "தேடினாள்!"]):
             writer = Mock()
             writer.generate.return_value = json.dumps({"sentences": lines})
             with patch("builtins.print"), self.assertRaises(ValueError):
@@ -59,6 +62,26 @@ class CreativeChecks(unittest.TestCase):
         self.assertEqual(screen("wells", good), [])
         swapped = good.replace("12 கிணறுகள்", "7 கிணறுகள்").replace("2020ல் 7", "2020ல் 12")
         self.assertIn("ambiguous or swapped year and quantity", screen("wells", swapped))
+
+    def test_review_failure_does_not_hide_other_results(self):
+        editor = Mock()
+        editor.generate.side_effect = ["{}", IncompleteGeneration("length"), json.dumps(dict(
+            scores=dict.fromkeys(CRITERIA, 10), fixes=[], warnings=[], unsupported_claims=[]))]
+        with patch("builtins.print"):
+            held = evaluate(dict(key="draft", eclipse="draft", wells="draft"), editor)
+        self.assertIn("MalformedScorecard", held["key"])
+        self.assertIn("IncompleteGeneration", held["eclipse"])
+        self.assertIn("missing Tamil", held["wells"])
+        self.assertEqual(editor.generate.call_count, 3)
+
+    def test_evidence_controls_reject_a_rubber_stamp(self):
+        editor = Mock(model="fixture", digest="test")
+        editor.generate.return_value = json.dumps(dict(checks=[
+            dict(scene=i, status="supported", sources=[0], issues=[]) for i in range(6)]))
+        with tempfile.TemporaryDirectory() as folder, patch("builtins.print"), self.assertRaises(SystemExit):
+            evidence_trial(editor, Path(folder) / "controls")
+        checks = editor.generate.call_args.kwargs["schema"]["properties"]["checks"]
+        self.assertEqual((checks["minItems"], checks["maxItems"]), (6, 6))
 
     def test_editor_cannot_override_failed_screen_or_hide_a_veto(self):
         card = dict(scores=dict.fromkeys(CRITERIA, 10), fixes=[], warnings=[], unsupported_claims=[])

@@ -83,7 +83,9 @@ def evidence_trial(writer, folder):
     )]
     folder.mkdir(parents=True, exist_ok=False)
     prompt = claim_prompt(scenes, notes)
-    raw = writer.generate(prompt, schema=_CLAIM_SCHEMA)
+    schema = json_schema(_CLAIM_SCHEMA)
+    schema["properties"]["checks"].update(minItems=len(scenes), maxItems=len(scenes))
+    raw = writer.generate(prompt, schema=schema)
     failures = claim_issues(raw, scenes, notes)
     expected = {1, 2, 3, 5}
     flagged = {idx for idx, _ in failures}
@@ -91,7 +93,7 @@ def evidence_trial(writer, folder):
                   prompt_sha256=hashlib.sha256(prompt.encode()).hexdigest(), checks=json.loads(raw)["checks"],
                   missed=sorted(expected - flagged), false_alarms=sorted(flagged - expected))
     (folder / "report.json").write_text(json.dumps(report, indent=2, ensure_ascii=False))
-    print("Missed:", report["missed"], "False alarms:", report["false_alarms"])
+    print(f"::notice::Evidence controls: missed={report['missed']}, false alarms={report['false_alarms']}")
     if expected != flagged:
         raise SystemExit("Evidence trial failed. No routing changes.")
 

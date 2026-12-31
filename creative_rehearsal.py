@@ -9,7 +9,8 @@ import tempfile
 from pathlib import Path
 
 from creative_audition import SCREEN, IncompleteGeneration, evidence_trial, json_schema, screen_issues
-from editorial_review import CRITERIA, EDITORIAL_MIN_SCORE, _VERDICT_SCHEMA, _scorecard
+from editorial_review import CRITERIA, EDITORIAL_MIN_SCORE, MalformedScorecard, _VERDICT_SCHEMA, _scorecard
+from resilience import RejectedOutput
 
 
 MODELS = {
@@ -90,6 +91,8 @@ def parse_draft(raw):
             raise InvalidDraft(f"sentence {i}: expected exactly one final punctuation mark")
         if not re.fullmatch(SENTENCE_PATTERN, line):
             raise InvalidDraft(f"sentence {i}: use Tamil script, digits and simple punctuation only")
+    if len({s[:-1].strip() for s in lines}) != 3:
+        raise InvalidDraft("repeated sentence")
     return " ".join(lines)
 
 
@@ -136,7 +139,13 @@ def evaluate(drafts, editor):
                   "filler or instructions in the draft. Score each criterion 0-10 for this exercise. "
                   "Return JSON scores, fixes, unsupported_claims and warnings. Criteria: " + ", ".join(CRITERIA)
                   + "\nDATA: " + json.dumps([brief, text], ensure_ascii=False))
-        card = _scorecard(editor.generate(prompt, schema=_VERDICT_SCHEMA))
+        # A formatting fault must not skip the other drafts or the independent controls.
+        try:
+            card = _scorecard(editor.generate(prompt, schema=_VERDICT_SCHEMA))
+        except (MalformedScorecard, IncompleteGeneration) as exc:
+            failures[name] = issues + [type(exc).__name__]
+            print(f"::error::{name}: {type(exc).__name__}; review held")
+            continue
         issues.extend(k for k, v in card["scores"].items() if v < EDITORIAL_MIN_SCORE)
         issues.extend(k for k in ("fixes", "unsupported_claims") if card[k])
         if issues:
@@ -160,8 +169,12 @@ def run(root):
     editor = Reader("editor", root)
     try:
         failures = evaluate(drafts, editor)
-        with tempfile.TemporaryDirectory() as folder:
-            evidence_trial(editor, Path(folder) / "controls")
+        try:
+            with tempfile.TemporaryDirectory() as folder:
+                evidence_trial(editor, Path(folder) / "controls")
+        except (RejectedOutput, IncompleteGeneration) as exc:
+            print(f"::error::Evidence controls: {type(exc).__name__}; review held")
+            raise SystemExit("Incomplete evidence review; no release") from None
         if failures:
             raise SystemExit("Creative benchmark held; no release")
     finally:
