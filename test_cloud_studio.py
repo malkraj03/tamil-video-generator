@@ -1,5 +1,6 @@
 """Cloud contract checks: no cluster access, credentials, models or provider calls."""
 import json
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -73,11 +74,41 @@ class CloudTests(unittest.TestCase):
     def test_transfer_corruption_blocks_delivery(self):
         self.env["GITHUB_EVENT_NAME"] = "schedule"
         manifest = ("manifest="+"d"*64+"\nreel=true\n").encode()
-        with patch.object(cloud, "remote", side_effect=[None, Mock(stdout=manifest), None,
+        with patch.object(cloud, "remote", side_effect=[None, None, Mock(stdout=manifest), None, None,
                                                        Mock(stdout=b"mismatch")]), \
                 self.assertRaisesRegex(ValueError, "transfer"):
             cloud.stage(self.env, "prepare")
         self.assertFalse(self.output.exists())
+
+    def test_scheduled_first_run_produces_sandbox_only_without_exporting_it(self):
+        self.env.update(GITHUB_EVENT_NAME="schedule", STUDIO_LONG="true")
+        with patch.object(cloud, "run_worker", side_effect=[None, subprocess.CalledProcessError(3, "trial"), None]) as run:
+            cloud.stage(self.env, "prepare")
+        settings, stage = run.call_args.args
+        self.assertEqual(stage, "prepare")
+        self.assertEqual(settings["DRY_RUN"], "true")
+        self.assertEqual(settings["ENABLE_SHORTS_REELS"], "false")
+        self.assertEqual(settings["ENABLE_YOUTUBE_LONG_VIDEO"], "true")
+        self.assertNotIn("INSTAGRAM_ACCESS_TOKEN", settings)
+        self.assertFalse(self.output.exists())
+
+    def test_missing_documentary_trial_blocks_credentials_and_delivery(self):
+        self.env.update(GITHUB_EVENT_NAME="schedule", STUDIO_LONG="true", STUDIO_MANIFEST="d"*64,
+                        STUDIO_POLICY=json.dumps(dict(qualified_for_tamil_and_commercial_use=True)))
+        live = cloud.stage_env(self.env, "publish")
+        with patch.object(cloud, "run_worker", side_effect=[None, subprocess.CalledProcessError(1, "trial")]) as run, \
+                self.assertRaises(subprocess.CalledProcessError):
+            cloud.stage(self.env, "publish")
+        self.assertEqual([c.args[1] for c in run.call_args_list], ["verify-trial", "verify-trial"])
+        self.assertEqual([c.args[0]["ENABLE_YOUTUBE_LONG_VIDEO"] for c in run.call_args_list], ["false", "true"])
+        for call in run.call_args_list:
+            settings = call.args[0]
+            self.assertEqual(settings["DRY_RUN"], "true")
+            self.assertNotIn("INSTAGRAM_ACCESS_TOKEN", settings)
+            self.assertEqual(settings["STUDIO_RUNTIME_ID"], live["STUDIO_RUNTIME_ID"])
+            self.assertFalse(json.loads(settings["STUDIO_POLICY"])["qualified_for_tamil_and_commercial_use"])
+        changed = cloud.stage_env(dict(self.env, STUDIO_POLICY='{"writer":["new"]}'), "prepare")
+        self.assertNotEqual(live["STUDIO_RUNTIME_ID"], changed["STUDIO_RUNTIME_ID"])
 
     def test_no_work_does_not_create_release(self):
         with patch.object(cloud, "remote", side_effect=[None, Mock(stdout=b"")]):

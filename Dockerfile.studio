@@ -9,16 +9,24 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && useradd -m -u 10001 studio && mkdir /app && chown studio:studio /app
 WORKDIR /app
 COPY animation/package*.json animation/
-RUN cd animation && node /opt/npm/bin/npm-cli.js ci --ignore-scripts \
+RUN --mount=type=secret,id=build_ca \
+    if [ -f /run/secrets/build_ca ]; then export NODE_EXTRA_CA_CERTS=/run/secrets/build_ca; fi; \
+    cd animation && node /opt/npm/bin/npm-cli.js ci --ignore-scripts \
     && node node_modules/playwright/cli.js install --with-deps chromium \
     && rm -rf /var/lib/apt/lists/* && chown studio:studio /app/animation
 COPY requirements-studio.txt .
-RUN pip install -r requirements-studio.txt
-RUN python -m venv /opt/asr && /opt/asr/bin/pip install faster-whisper==1.2.1
-RUN python -m venv /opt/speech && /opt/speech/bin/pip install \
+RUN --mount=type=secret,id=build_ca \
+    if [ -f /run/secrets/build_ca ]; then export PIP_CERT=/run/secrets/build_ca; fi; \
+    pip install -r requirements-studio.txt \
+    && python -m venv /opt/asr && /opt/asr/bin/pip install faster-whisper==1.2.1
+RUN --mount=type=secret,id=build_ca \
+    if [ -f /run/secrets/build_ca ]; then export PIP_CERT=/run/secrets/build_ca; fi; \
+    python -m venv /opt/speech && /opt/speech/bin/pip install \
     --index-url https://download.pytorch.org/whl/cpu torch==2.8.0 torchaudio==2.8.0 \
     && /opt/speech/bin/pip install parler-tts==0.2.3 soundfile
-RUN python -m venv /opt/av && /opt/av/bin/pip install \
+RUN --mount=type=secret,id=build_ca \
+    if [ -f /run/secrets/build_ca ]; then export PIP_CERT=/run/secrets/build_ca; fi; \
+    python -m venv /opt/av && /opt/av/bin/pip install \
     --index-url https://download.pytorch.org/whl/cpu torch==2.8.0 torchvision==0.23.0 torchaudio==2.8.0 \
     && /opt/av/bin/pip install 'transformers>=4.52,<5' accelerate qwen-omni-utils
 USER studio

@@ -96,6 +96,17 @@ def manifest(journal):
     return studio_ai.identity(plan)
 
 
+def verify_trial(journal):
+    plan = journal.get("studio_plan", {})
+    if (os.getenv("DRY_RUN") != "true" or plan.get("dry") != "true"
+            or journal.get("cycle", {}).get("production_status") != "SANDBOX_VALIDATED"
+            or plan.get("destinations") != daily_cycle.enabled_formats()
+            or journal.get("pending") or not journal.get("approved_manifest")
+            or manifest(journal) != journal["approved_manifest"]):
+        raise ValueError("Missing or stale sandbox evidence for enabled formats")
+    return journal["approved_manifest"]
+
+
 def prepare(journal, now, run):
     policy = qualify()
     day = now.date().isoformat()
@@ -106,6 +117,8 @@ def prepare(journal, now, run):
                      or cycle.get("retry", 0) > now.timestamp()):
         return
     if cycle.get("production_status") == "SANDBOX_VALIDATED":
+        if os.getenv("STUDIO_MANUAL_TRIAL") == "true":
+            return verify_trial(journal)
         return
     if cycle.get("production_status") == "NEEDS_OPERATOR":
         raise RejectedOutput("Studio stopped after a permanent veto")
@@ -213,6 +226,13 @@ def report(journal):
 if __name__ == "__main__":
     os.umask(0o077)
     journal = delivery.read(delivery.JOURNAL) if delivery.JOURNAL.exists() else {}
+    if sys.argv[1] == "verify-trial":
+        # Read-only validation must never update retry counters or promote a trial.
+        if (os.getenv("DRY_RUN") == "true" and not journal.get("approved_manifest")
+                and journal.get("cycle", {}).get("production_status") not in ("NEEDS_OPERATOR", "SANDBOX_VALIDATED")):
+            sys.exit(3)  # No completed trial; allow a sandbox-only scheduled run.
+        verify_trial(journal)
+        sys.exit(0)
     try:
         if sys.argv[1] == "prepare":
             digest = prepare(journal, datetime.now(daily_cycle.IST), os.environ["GITHUB_RUN_ID"])

@@ -1,10 +1,16 @@
 name: Cloud Tamil studio
 on:
   schedule:
-    - cron: '30 15 * * *'
-      timezone: Asia/Kolkata
+    - cron: '0 10 * * *' # 15:30 IST, year-round
     - cron: '17,47 * * * *'
   workflow_dispatch:
+    inputs:
+      slot:
+        description: Sandbox only (A = Reel and Short, B = documentary)
+        type: choice
+        options: [A, B]
+        required: true
+        default: A
 
 permissions:
   contents: read
@@ -28,7 +34,7 @@ jobs:
       CLOUD_MODEL_SET: ${{ vars.CLOUD_MODEL_SET }}
       STUDIO_VOLUME_ID: ${{ vars.STUDIO_VOLUME_ID }}
       STUDIO_POLICY: ${{ vars.STUDIO_POLICY }}
-      STUDIO_SANDBOX_SLOT: ${{ vars.STUDIO_SANDBOX_SLOT }}
+      STUDIO_SANDBOX_SLOT: ${{ inputs.slot || vars.STUDIO_SANDBOX_SLOT }}
       STUDIO_LONG: ${{ vars.STUDIO_LONG }}
       CLOUD_PUBLISH: ${{ vars.CLOUD_PUBLISH }}
       CLOUD_RECOVERY: ${{ github.event.schedule == '17,47 * * * *' }}
@@ -58,6 +64,13 @@ jobs:
           PIXABAY_API_KEY: ${{ secrets.PIXABAY_API_KEY }}
           PEXELS_API_KEY: ${{ secrets.PEXELS_API_KEY }}
         run: python cloud_studio.py prepare
+      - name: Confirm manual qualification completed
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          TRIAL_MANIFEST: ${{ steps.build.outputs.manifest }}
+        run: |
+          test -n "$TRIAL_MANIFEST" || { echo "::error::No validated sandbox film"; exit 1; }
+          echo "Validated sandbox $STUDIO_SANDBOX_SLOT: $TRIAL_MANIFEST (not published)" >> "$GITHUB_STEP_SUMMARY"
       - name: Stage approved Reel
         if: github.event_name == 'schedule' && env.CLOUD_PUBLISH == 'true' && steps.build.outputs.reel == 'true'
         id: reel

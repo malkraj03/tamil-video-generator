@@ -88,6 +88,9 @@ def due(journal, now):
     now = now.astimezone(IST)
     day = now.date().isoformat()
     deadline = eligible_at(journal)
+    if (journal.keys() <= {"preflight_day"} and os.getenv("STUDIO_DEPLOYMENT") == "cloud"
+            and os.getenv("DRY_RUN") == "true" and os.getenv("STUDIO_MANUAL_TRIAL") == "true"):
+        return True
     return (day > journal.get("last_daily_slot", "") and now >= scheduled_time(day)
             and (deadline is None or now >= deadline))
 

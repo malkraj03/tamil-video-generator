@@ -241,6 +241,27 @@ assert instagram_story_engine.InstagramStoryEngine().client is None
             self.assertIn("shorter setup", creative_hint("YouTube", "Short", "Space"))
             self.assertEqual(creative_hint("YouTube", "documentary", "Space"), "")
 
+    def test_manual_cloud_trial_only_bypasses_first_sandbox_clock(self):
+        now = daily_cycle.scheduled_time("2026-12-31").replace(hour=8)
+        with patch.dict(os.environ, STUDIO_MANUAL_TRIAL="true", STUDIO_DEPLOYMENT="cloud"):
+            self.assertTrue(daily_cycle.due({}, now))
+            self.assertTrue(daily_cycle.due({"preflight_day": "2026-12-31"}, now))
+            with patch.dict(os.environ, DRY_RUN="false"):
+                self.assertFalse(daily_cycle.due({}, now))
+
+    def test_trial_requires_exact_sandbox_manifest_and_enabled_destinations(self):
+        trial = dict(studio_plan=dict(dry="true", destinations=["shorts"]),
+                     cycle=dict(production_status="SANDBOX_VALIDATED"), approved_manifest="expected")
+        with patch("studio.manifest", return_value="expected") as verify:
+            self.assertEqual(studio.verify_trial(trial), "expected")
+            with self.assertRaises(ValueError):
+                studio.verify_trial(dict(trial, pending={"attempted": True}))
+            with patch.dict(os.environ, ENABLE_INSTAGRAM_REELS="true"), self.assertRaises(ValueError):
+                studio.verify_trial(trial)
+            verify.return_value = "changed"
+            with self.assertRaises(ValueError):
+                studio.verify_trial(trial)
+
     def test_freeze_resume_and_tamper_before_publication(self):
         journal = {}
         now = daily_cycle.scheduled_time("2026-12-31")

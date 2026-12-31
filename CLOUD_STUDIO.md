@@ -110,13 +110,29 @@ inference stays inside the cloud pod, not on the developer machine.
 
 ## Cutover and recovery
 
+Before merging, a push to `autonomous-local-studio` in the public, non-fork
+repository runs a read-only build rehearsal on standard GitHub-hosted Linux.
+It never pushes an image, reads deployment secrets or creates a pod. Run
+`bash scripts/rehearse-runtime.sh` to reproduce it against the current commit.
+For an approved custom CA bundle set `BUILD_CA_FILE` to its path; Docker
+mounts it only for dependency installation. Never disable TLS verification.
+
 Set `STUDIO_MODE=cloud` at repository level last. Unset mode pauses delivery;
 use `legacy` explicitly to retain the old hosted pipeline, or `local` for
 the self-hosted worker. Avoid running any independent Cloud Run schedules.
 Reconcile old active uploads, episodes and receipts before cutover; the
 cloud path does not import old approvals or infer a successful upload.
 
-Manual dispatch is sandbox-only and respects the existing 15:30 IST slot.
+Manual dispatch is sandbox-only. Select A (Reel and Short) or B (documentary).
+A fresh sandbox can run immediately. Repeating it revalidates the same media.
+The controller checks sandbox A and, if long-form is enabled, B before staging
+any live release and again before passing credentials to the publishing worker.
+Trials are tied to the exact commit, images, model set and model policy, except
+for the commercial qualification flag. A regular live schedule with a missing
+trial runs only that sandbox, one slot per run, and exports no live manifest.
+Failed integrity checks are not treated as missing trials. Sandbox media is
+not uploaded. In a public repo, live Reel artifacts may be downloadable by
+signed-in users during the one-day retention window, even if Meta fails.
 Scheduled runs start daily at 15:30 IST; recovery checks at :17 and :47
 also start pods and consume resources, even when idle. Test both slots.
 Supply `PEXELS_API_KEY` or `PIXABAY_API_KEY` for licensed stock footage.

@@ -68,17 +68,21 @@ def stage_env(env, stage):
     scheduled = env["GITHUB_EVENT_NAME"] == "schedule"
     live = scheduled and env.get("CLOUD_PUBLISH") == "true"
     long_trial = not live and env.get("STUDIO_SANDBOX_SLOT") == "B"
+    policy = json.loads(env["STUDIO_POLICY"])
+    # Attesting a tested configuration must not invalidate the dry-run evidence.
+    tested = dict(policy, qualified_for_tamil_and_commercial_use=False)
     # "local" selects the offline inference adapters *inside* the pod.
     settings = dict(
         STUDIO_MODE="local", STUDIO_DEPLOYMENT="cloud", STUDIO_HOME="/state", STUDIO_MODELS="/models",
         STUDIO_RUNTIME_ID=hashlib.sha256(json.dumps([env["CLOUD_RUNTIME_IMAGE"], env["CLOUD_OLLAMA_IMAGE"],
-                                                    env["CLOUD_MODEL_SET"]]).encode()).hexdigest(),
-        STUDIO_POLICY=env["STUDIO_POLICY"], STUDIO_SPEECH_PYTHON="/opt/speech/bin/python",
+                                                    env["CLOUD_MODEL_SET"], tested], sort_keys=True).encode()).hexdigest(),
+        STUDIO_POLICY=json.dumps(policy if live else tested), STUDIO_SPEECH_PYTHON="/opt/speech/bin/python",
         STUDIO_ASR_PYTHON="/opt/asr/bin/python", STUDIO_AV_REVIEW_PYTHON="/opt/av/bin/python",
         GITHUB_ACTIONS="true", GITHUB_RUN_ID=env["GITHUB_RUN_ID"], GITHUB_SHA=env["GITHUB_SHA"],
         GITHUB_OUTPUT="/tmp/studio-output", GITHUB_STEP_SUMMARY="/tmp/studio-summary",
         COST_MODE="ZERO_BUDGET", FREE_TIER_ONLY="true", TTS_PROVIDER="local",
         DRY_RUN=str(not live).lower(), ENABLE_AUTONOMOUS_PUBLISHING=str(live).lower(),
+        STUDIO_MANUAL_TRIAL=str(env["GITHUB_EVENT_NAME"] == "workflow_dispatch").lower(),
         PRODUCTION_PHASE="PHASE_3", CONTENT_MODE="MIXED",
         ENABLE_SHORTS_REELS=str(not long_trial).lower(),
         ENABLE_YOUTUBE_LONG_VIDEO=str(long_trial or (live and env.get("STUDIO_LONG") == "true")).lower(),
@@ -91,6 +95,8 @@ def stage_env(env, stage):
                 "INSTAGRAM_IG_USER_ID", "INSTAGRAM_ACCESS_TOKEN", "IG_ARTIFACT_VIDEO_URL")
     elif stage == "prepare":
         keys = ("PIXABAY_API_KEY", "PEXELS_API_KEY")
+    elif stage == "verify-trial" and not live:
+        keys = ()
     else:
         raise ValueError("Unexpected studio stage")
     settings.update({k: env[k] for k in keys if env.get(k)})
@@ -128,13 +134,37 @@ def start(env):
                "GITHUB_ACTIONS=true", "python", "-m", "unittest", "test_studio", "-q")
 
 
-def stage(env, action):
+def run_worker(settings, action):
     # Secrets travel only over the authenticated exec stream, not pod specs, logs or argv.
-    settings = stage_env(env, action)
     remote("python", "-c",
            "import os,json,sys; os.umask(0o077); os.environ.update(json.load(sys.stdin)); "
            "os.execv(sys.executable,[sys.executable,'studio.py',sys.argv[1]])",
            action, input=json.dumps(settings).encode())
+
+
+def verify_trials(env, *, prepare_missing=False):
+    for slot in (("A", "B") if env.get("STUDIO_LONG") == "true" else ("A",)):
+        trial = dict(env, CLOUD_PUBLISH="false", STUDIO_SANDBOX_SLOT=slot)
+        try:
+            run_worker(stage_env(trial, "verify-trial"), "verify-trial")
+        except subprocess.CalledProcessError as exc:
+            if not prepare_missing or exc.returncode != 3:
+                raise
+            print(f"Sandbox {slot} required; no live release in this run.", flush=True)
+            run_worker(stage_env(trial, "prepare"), "prepare")
+            # Never pass a sandbox manifest or Reel to the live workflow outputs.
+            return False
+    return True
+
+
+def stage(env, action):
+    settings = stage_env(env, action)
+    if action == "publish":
+        verify_trials(env)
+    elif (action == "prepare" and settings["DRY_RUN"] == "false"
+          and settings["STUDIO_RECOVERY"] != "true" and not verify_trials(env, prepare_missing=True)):
+        return
+    run_worker(settings, action)
     if action != "prepare":
         return
     result = remote("cat", settings["GITHUB_OUTPUT"], capture_output=True).stdout.decode()
@@ -142,6 +172,8 @@ def stage(env, action):
         return
     if not re.fullmatch(r"manifest=[a-f0-9]{64}\n(reel=true\n)?", result):
         raise ValueError("Unexpected cloud output")
+    if settings["DRY_RUN"] == "false":
+        verify_trials(env)
     if "reel=true" in result and settings["DRY_RUN"] == "false":
         path = "/state/live/work/delivery/vertical.mp4"
         local = Path(env["RUNNER_TEMP"]) / "vertical.mp4"
