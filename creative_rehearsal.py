@@ -8,7 +8,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from creative_audition import SCREEN, evidence_trial, json_schema, screen_issues
+from creative_audition import SCREEN, IncompleteGeneration, evidence_trial, json_schema, screen_issues
 from editorial_review import CRITERIA, EDITORIAL_MIN_SCORE, _VERDICT_SCHEMA, _scorecard
 
 
@@ -17,6 +17,14 @@ MODELS = {
                "Qwen3-4B-Q4_K_M.gguf", "7485fe6f11af29433bc51cab58009521f205840f5b4ae3a32fa7f92e8534fdf5"),
     "editor": ("bartowski/Mistral-7B-Instruct-v0.3-GGUF", "61fd4167fff3ab01ee1cfe0da183fa27a944db48",
                "Mistral-7B-Instruct-v0.3-Q4_K_M.gguf", "1270d22c0fbb3d092fb725d4d96c457b7b687a5f5a715abe1e818da303e562b6"),
+}
+SENTENCE_LIMIT = 96
+DRAFT_SCHEMA = {
+    "type": "object", "required": ["sentences"], "additionalProperties": False,
+    "properties": {"sentences": {
+        "type": "array", "minItems": 3, "maxItems": 3,
+        "items": {"type": "string", "minLength": 2, "maxLength": SENTENCE_LIMIT},
+    }},
 }
 
 
@@ -41,14 +49,44 @@ class Reader:
         self.engine = Llama(model_path=str(path), chat_format="chatml" if role == "writer" else "mistral-instruct",
                             n_ctx=4096, n_threads=3, n_gpu_layers=0, seed=42, verbose=False)
 
-    def generate(self, prompt, *, schema):
+    def generate(self, prompt, *, schema, limit=900):
         result = self.engine.create_chat_completion(
             messages=[{"role": "user", "content": prompt}], temperature=0,
-            response_format={"type": "json_object", "schema": json_schema(schema)}, max_tokens=900)
+            response_format={"type": "json_object", "schema": json_schema(schema)}, max_tokens=limit)
         answer = result["choices"][0]
-        if answer["finish_reason"] != "stop":
+        reason = answer["finish_reason"]
+        if reason != "stop":
+            usage = result.get("usage", {})
+            print(f"::notice::Incomplete {self.model}: finish={reason}, "
+                  f"prompt={usage.get('prompt_tokens')}, generated={usage.get('completion_tokens')}, limit={limit}")
+            if reason == "length":
+                raise IncompleteGeneration("Token budget exhausted")
             raise ValueError("Incomplete creative response")
         return answer["message"]["content"]
+
+
+def write_draft(writer, name, brief):
+    prompt = (brief + " Write exactly three short spoken Tamil sentences. Return JSON with a "
+              "'sentences' array. Each entry must be one complete sentence ending in . ? or ! "
+              f"and at most {SENTENCE_LIMIT} characters. No explanation.")
+    for attempt in range(2):
+        try:
+            raw = writer.generate(prompt + " /no_think", schema=DRAFT_SCHEMA,
+                                  limit=1400 if attempt else 900)
+            break
+        except IncompleteGeneration:
+            if attempt:
+                raise
+            print(f"::notice::{name}: discarding truncated draft; retrying once from original brief")
+            prompt += " Use concise clauses, one event per sentence. Preserve all facts and qualifications."
+    data = json.loads(raw)
+    lines = data.get("sentences") if isinstance(data, dict) else None
+    if (not isinstance(lines, list) or len(lines) != 3 or set(data) != {"sentences"}
+            or not all(isinstance(s, str) and len(s) <= SENTENCE_LIMIT
+                       and re.fullmatch(r"[^.!?\r\n]+[.!?]", s.strip())
+                       and re.search(r"[\u0b80-\u0bff]", s) for s in lines)):
+        raise ValueError(f"{name}: malformed or incomplete Tamil sentences")
+    return " ".join(s.strip() for s in lines)
 
 
 def screen(name, text):
@@ -89,11 +127,8 @@ def run(root):
     drafts = {}
     try:
         for name, brief in SCREEN.items():
-            prompt = brief + " Write exactly three short spoken Tamil sentences, one event per sentence. " \
-                             "Return JSON with text only. /no_think"
-            raw = writer.generate(prompt, schema={"type": "object", "required": ["text"],
-                                  "properties": {"text": {"type": "string"}}})
-            drafts[name] = json.loads(raw)["text"]
+            print(f"::notice::Writing {name}", flush=True)
+            drafts[name] = write_draft(writer, name, brief)
     finally:
         writer.engine.close()
     editor = Reader("editor", root)

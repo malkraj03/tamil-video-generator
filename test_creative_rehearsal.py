@@ -2,10 +2,37 @@ import json
 import unittest
 from unittest.mock import Mock, patch
 
-from creative_rehearsal import CRITERIA, evaluate, screen
+from creative_rehearsal import CRITERIA, IncompleteGeneration, Reader, evaluate, screen, write_draft
 
 
 class CreativeChecks(unittest.TestCase):
+    def test_truncated_draft_is_discarded_not_appended_or_logged(self):
+        writer = Reader.__new__(Reader)
+        writer.model, writer.engine = "writer", Mock()
+        lines = ["சாவி எங்கே?", "கதவைத் திறந்தாள்.", "சாவி உள்ளே இருந்தது."]
+        truncated = {"choices": [{"finish_reason": "length", "message": {"content": "private fragment"}}]}
+        complete = {"choices": [{"finish_reason": "stop", "message": {"content": json.dumps({"sentences": lines})}}]}
+        generate = writer.engine.create_chat_completion
+        generate.side_effect = [truncated, complete]
+        with patch("builtins.print") as notices:
+            self.assertEqual(write_draft(writer, "key", "brief"), " ".join(lines))
+        self.assertNotIn("private fragment", str(notices.call_args_list))
+        self.assertNotIn("private fragment", str(generate.call_args))
+        self.assertEqual(generate.call_count, 2)
+
+    def test_writer_never_accepts_partial_or_malformed_sentences(self):
+        writer = Mock()
+        writer.generate.side_effect = IncompleteGeneration("length")
+        with patch("builtins.print"), self.assertRaises(IncompleteGeneration):
+            write_draft(writer, "key", "brief")
+        self.assertEqual(writer.generate.call_count, 2)
+        for lines in (["சாவி எங்கே?"], ["சாவி எங்கே?", "தேடினாள்.", "கிடைக்க"]):
+            writer = Mock()
+            writer.generate.return_value = json.dumps({"sentences": lines})
+            with self.assertRaises(ValueError):
+                write_draft(writer, "key", "brief")
+            writer.generate.assert_called_once()
+
     def test_swapped_quantities_are_not_valid_even_with_all_digits(self):
         good = "1990ல் இந்த ஊரில் 12 கிணறுகள் இருந்தன. 2020ல் 7 கிணறுகள் மட்டுமே இருந்தன. ஏன் என்று தெரியவில்லை."
         self.assertEqual(screen("wells", good), [])
