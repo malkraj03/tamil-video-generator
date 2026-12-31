@@ -17,6 +17,9 @@ on:
       - motion_preview.py
       - film_art.py
       - first_season.py
+      - reference_trial.py
+      - preview_archive.py
+      - test_rehearsal_recovery.py
 permissions:
   contents: read
 concurrency:
@@ -29,6 +32,7 @@ jobs:
       github.event.repository.visibility == 'public' && !github.event.repository.fork &&
       (github.ref == 'refs/heads/autonomous-local-studio' || github.ref_name == github.event.repository.default_branch)
     runs-on: ubuntu-24.04
+    environment: speech-test
     timeout-minutes: 45
     strategy:
       fail-fast: false
@@ -72,7 +76,7 @@ jobs:
               raise SystemExit("::error::Skia or Tamil caption shaping unavailable")
           PY
       - name: Test quality rules without credentials
-        run: python -m unittest test_creative_rehearsal -q
+        run: python -m unittest test_creative_rehearsal test_rehearsal_recovery -q
       - name: Render and inspect all six pilot inserts
         if: matrix.test == 'motion'
         run: python visual_rehearsal.py
@@ -99,6 +103,7 @@ jobs:
           python -m pip install 'huggingface-hub>=0.34,<1' onnxruntime==1.22.1 faster-whisper==1.2.1 transformers==4.57.6
           python -m pip check
           python ada_trial.py
+          python reference_trial.py
           python scripts/cloud_models.py whisper-ta
           python tamil_asr_probe.py provision "$STUDIO_MODELS/ctc"
       - name: Inspect private animated Reel and verify each narration line
@@ -106,4 +111,16 @@ jobs:
         env:
           HF_HUB_OFFLINE: '1'
           TRANSFORMERS_OFFLINE: '1'
+          OMP_NUM_THREADS: '2'
         run: python reel_rehearsal.py "$RUNNER_TEMP/preview" --ada "$STUDIO_MODELS/ada"
+      - name: Preserve inspected preview even on speech hold
+        if: >-
+          !cancelled() && matrix.test == 'motion' && vars.ENABLE_PRIVATE_PREVIEW == 'true' &&
+          github.ref == 'refs/heads/autonomous-local-studio'
+        env:
+          CHECKPOINT_STORAGE: ${{ secrets.CHECKPOINT_STORAGE }}
+          STATE_ENCRYPTION_KEY: ${{ secrets.SPEECH_TEST_KEY }}
+        run: |
+          if test -f "$RUNNER_TEMP/preview/third-bell-motion.json"; then
+            python preview_archive.py "$RUNNER_TEMP/preview"
+          fi

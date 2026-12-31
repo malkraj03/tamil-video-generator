@@ -66,13 +66,15 @@ render farm. See [GitHub Actions terms](https://docs.github.com/en/site-policy/g
 `Tamil creative and motion benchmarks` is a separate opt-in cloud integration
 test. After checking the free runner allowance, set the repository variable
 `ENABLE_FREE_CREATIVE_TEST=true` before pushing a matching development branch
-change. No secrets, inference API, deployment or uploads are required. Both
+change. No secrets or uploads are required unless private archival is enabled. Both
 jobs are capped at 45 minutes and run independently. Once the workflow is on
 the default branch, manual dispatch is also available.
 
-- Writing: approximately 15 GB total of pinned public GGUF downloads, one
-  model at a time, each SHA-256 checked before loading. Qwen3-4B and Qwen3-8B
-  write the same three Tamil exercises, with at most one correction each.
+- Writing: approximately 17.2 GB total of pinned public GGUF downloads, one
+  model at a time, each SHA-256 checked before loading. Qwen2.5-7B-Instruct
+  and Qwen3-8B first plan three visual beats, then write unconstrained prose.
+  Local formatting enforces the same three-sentence screen after writing.
+  Each exercise gets at most one correction, without changing its brief.
   Mistral-Nemo-Instruct-2407 reviews both without seeing the writer identity.
   It must also pass six controls, including explicit vetoes with reasons for
   all four unsupported claims. The summary shortlists only complete passes;
@@ -84,11 +86,42 @@ the default branch, manual dispatch is also available.
   [ADA-TTS 28M by abishek-aiml](https://huggingface.co/abishek-aiml/ada-tts-tamil-english-28m)
   ([CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)); audio is
   resampled, scored and mixed. No voice cloning, English fallback or upload.
-  Both Whisper and Tamil CTC must match every isolated take. A held take may
+  For a diagnostic baseline, eight distinct human utterances from the
+  [Google FLEURS Tamil dev split](https://huggingface.co/datasets/google/fleurs)
+  ([CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), about 239 MB)
+  are decoded and compared with the normalized reference text. Exact counts
+  are diagnostic only, not a statistically representative quality score.
+  Whisper and Tamil CTC are loaded once per process; both must match each
+  final take. Only a held line gets one slower retake. A held take may
   appear in a watermarked timing test, but the job must fail. SRTs are aligned
   to take boundaries, not individual words. The English is a fixed translation
-  for this pilot only. The video, drafts and recordings expire with the runner.
+  for this pilot only. Without archival the media expires with the runner.
   Neither test selects production models or qualifies a film.
+
+### Private preview recovery (disabled by default)
+
+Only set `ENABLE_PRIVATE_PREVIEW=true` after confirming the existing `speech-test`
+environment has the dedicated key and private Free project described above,
+and that storage, object limits and transfer allowance cover the run. The
+archive step alone receives `SPEECH_TEST_KEY` and `CHECKPOINT_STORAGE`. An
+inspected, non-release video, both SRTs, final isolated WAV takes and reports
+can be recovered even after a speech hold. No unencrypted artifact is uploaded.
+The six files together must fit 50 MiB before encryption. Reserve 68 MiB per
+run including immediate read-back egress; each restore costs additional egress.
+Storage checks refuse truncated listings, projected bucket size above 750 MiB
+or preview namespace above 136 MiB. They cannot verify other buckets, concurrent
+writes, project billing or remaining monthly bandwidth. No automatic deletion.
+
+Use the private preview reference from Actions with `STATE_ENCRYPTION_KEY`
+set to the dedicated speech key and `CHECKPOINT_STORAGE` supplied securely:
+
+```sh
+python preview_archive.py temp/restored-preview --restore "$DIGEST"
+```
+
+The destination must not exist. Recovery verifies the complete bundle in a
+private staging directory before exposing it. A preview digest is not a pilot
+approval or publishing permission. Old runner-only previews cannot be recovered.
 
 For an optional private timing check only, `STUDIO_MODE=local STUDIO_HOME="$PWD/temp" python reel_rehearsal.py temp/new-preview`
 uses the existing offline Vani or espeak-ng voice. The

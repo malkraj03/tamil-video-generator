@@ -1,0 +1,98 @@
+import hashlib
+import io
+import json
+import os
+import tempfile
+import unittest
+import zipfile
+from pathlib import Path
+from unittest.mock import Mock, patch
+
+from pydub import AudioSegment
+
+import checkpoint_storage
+import preview_archive
+from ada_trial import TamilVoice
+from creative_rehearsal import write_cases
+from editorial_review import claim_issues
+from reference_trial import calibrate
+
+
+class PreviewRecovery(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        self.objects = {}
+        self.client = Mock()
+        self.client.list_objects_v2.return_value = {"IsTruncated": False}
+        self.client.put_object.side_effect = lambda **kw: self.objects.update({kw["Key"]: kw["Body"]})
+        self.client.get_object.side_effect = lambda **kw: {"Body": io.BytesIO(self.objects[kw["Key"]])}
+        for target in ("preview_archive._client", "checkpoint_storage._client"):
+            self.enterContext(patch(target, return_value=self.client))
+        self.enterContext(patch.dict(os.environ, STATE_ENCRYPTION_KEY="unit-test", CHECKPOINT_STORAGE="mock",
+                                     GITHUB_SHA="test"))
+        for name in preview_archive.FILES:
+            (self.root / name).write_bytes(b"private test content")
+        (self.root / preview_archive.FILES[3]).write_text(json.dumps(
+            dict(release_eligible=False, sha256=hashlib.sha256(b"private test content").hexdigest())))
+
+    def test_restore_is_authenticated_and_atomic(self):
+        digest = preview_archive.archive(self.root)
+        self.assertFalse(any(b"private test content" in b for b in self.objects.values()))
+        restored = self.root / "recovered"
+        preview_archive.restore(digest, restored)
+        for name in preview_archive.FILES:
+            self.assertEqual((restored / name).read_bytes(), (self.root / name).read_bytes())
+        self.objects[next(iter(self.objects))] = b"bad"
+        with self.assertRaises(checkpoint_storage.CheckpointError):
+            preview_archive.restore(digest, self.root / "broken")
+        self.assertFalse((self.root / "broken").exists())
+
+    def test_storage_limit_prevents_first_write(self):
+        self.client.list_objects_v2.return_value = dict(IsTruncated=False, Contents=[
+            dict(Key="v1/private-preview.json/example", Size=70*preview_archive.MIB)])
+        with self.assertRaises(ValueError):
+            preview_archive.archive(self.root)
+        self.client.put_object.assert_not_called()
+
+    def test_only_bad_line_is_retried_and_selected_audio_is_kept(self):
+        voice = TamilVoice.__new__(TamilVoice)
+        voice.count, voice.results, voice.holds, voice.output = 0, [], [], self.root
+        (self.root / "takes.zip").write_bytes(b"")
+        voice.synthesize = Mock(return_value=AudioSegment.silent(duration=500))
+        with patch("ada_trial.verify_take", side_effect=[{"issues": []}, {"issues": ["CTC"]}, {"issues": []}]):
+            voice("one")
+            voice("two")
+        self.assertEqual([c.args for c in voice.synthesize.call_args_list], [("one", 1.0), ("two", 1.0), ("two", 1.08)])
+        self.assertEqual(voice.holds, [])
+        with zipfile.ZipFile(self.root / "takes.zip") as archive:
+            self.assertEqual(archive.namelist(), ["01.wav", "02.wav"])
+
+
+class Qualification(unittest.TestCase):
+    def test_month_swap_is_not_a_valid_match(self):
+        notes = ["The library received 80 books in May and 50 in June."]
+        raw = json.dumps(dict(checks=[dict(scene=0, status="supported", sources=[0], issues=[])]))
+        for number, held in ((80, True), (50, False)):
+            scene = dict(narration=f"ஜூன் மாதம் {number} புத்தகங்கள் வந்தன.", evidence_ids=[0])
+            self.assertEqual(bool(claim_issues(raw, [scene], notes)), held)
+
+    def test_human_calibration_does_not_hide_disagreement(self):
+        with patch("reference_trial.samples", return_value=[("மணி", "sample")]), \
+                patch("reference_trial.readings", return_value=([dict(text="மணி")], "மழை")), \
+                patch("builtins.print") as notices:
+            report = calibrate(None)
+        self.assertEqual((report["whisper"], report["ctc"], report["both"], report["disagreement"]), (1, 0, 0, 1))
+        self.assertNotIn("மணி", str(notices.call_args_list))
+        self.assertFalse(report["release_eligible"])
+
+    def test_planning_and_voiceover_are_separate(self):
+        writer = Mock(model="challenger")
+        writer.generate.side_effect = ["plan the contrast", "1990ல் இந்த ஊரில் 12 கிணறுகள் இருந்தன.\n"
+                                       "2020ல் 7 கிணறுகள் மட்டுமே இருந்தன.\nஏன் என்று தெரியவில்லை."]
+        with patch.dict("creative_rehearsal.SCREEN", {"wells": "brief"}, clear=True), patch("builtins.print"):
+            result = write_cases(writer)
+        self.assertIn("plan the contrast", writer.generate.call_args.args[0])
+        self.assertNotIn("plan the contrast", result["wells"])
+        self.assertEqual(writer.generate.call_count, 2)

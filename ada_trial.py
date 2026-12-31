@@ -4,16 +4,16 @@ import hashlib
 import io
 import json
 import os
-import sys
 import unicodedata
+import zipfile
 from pathlib import Path
 
 import numpy as np
 from pydub import AudioSegment
 
-from speech_rehearsal import assess, worker
+from reference_trial import readings
+from speech_rehearsal import assess, edit_positions
 from speech_verification import tokens
-from tamil_asr_probe import second_reading
 
 
 REPO = "abishek-aiml/ada-tts-tamil-english-28m"
@@ -44,7 +44,7 @@ def encode(line, vocab):
 
 
 class TamilVoice:
-    def __init__(self, root):
+    def __init__(self, root, output):
         import onnxruntime as ort
 
         folder = root / "ta"
@@ -60,28 +60,51 @@ class TamilVoice:
         self.net = ort.InferenceSession(str(folder / "model.onnx"), providers=["CPUExecutionProvider"])
         self.holds = []
         self.count = 0
+        self.results = []
+        self.output = output
 
     def __call__(self, line):
+        attempts = []
+        for attempt in range(2):
+            take = self.synthesize(line, 1.08 if attempt else 1.0)
+            checks = verify_take(line, take)
+            attempts.append(checks)
+            if not checks["issues"]:
+                break
+        self.count += 1
+        self.results.append(attempts)
+        if checks["issues"]:
+            self.holds.append(self.count)
+        with zipfile.ZipFile(self.output / "takes.zip", "a") as archive:
+            with io.BytesIO() as stream:
+                take.export(stream, format="wav")
+                archive.writestr(f"{self.count:02}.wav", stream.getvalue())
+        return take + AudioSegment.silent(duration=230, frame_rate=24000)
+
+    def synthesize(self, line, length):
         ids = encode(line, self.vocab)
+        scales = self.scales.copy()
+        scales[1] *= length
         samples = self.net.run(["output"], {"input": ids, "input_lengths": np.array([ids.shape[1]], np.int64),
-                                            "scales": self.scales})[0].reshape(-1)
+                                            "scales": scales})[0].reshape(-1)
         if (not .3 <= len(samples)/self.rate <= 12 or not np.isfinite(samples).all()
                 or not 0 < np.abs(samples).max() < 1):
             raise ValueError("Invalid, silent or clipped ADA output")
         pcm = (samples * 32767).astype("<i2").tobytes()
-        take = AudioSegment(pcm, sample_width=2, frame_rate=self.rate, channels=1).set_frame_rate(24000)
-        with io.BytesIO() as stream:
-            take.export(stream, format="wav")
-            wav = base64.b64encode(stream.getvalue()).decode()
-        cues = worker(sys.executable, role="asr", model="whisper-ta", audio=wav)
-        checks = assess(line, wav, json.loads(cues))
-        if tokens(second_reading(wav)) != tokens(line):
-            checks["issues"].append("Tamil ASR")
-        self.count += 1
-        if checks["issues"]:
-            self.holds.append(self.count)
-            print(f"::notice::ADA line {self.count} held: {', '.join(checks['issues'])}", flush=True)
-        return take + AudioSegment.silent(duration=230, frame_rate=24000)
+        return AudioSegment(pcm, sample_width=2, frame_rate=self.rate, channels=1).set_frame_rate(24000)
+
+
+def verify_take(line, take):
+    with io.BytesIO() as stream:
+        take.export(stream, format="wav")
+        wav = base64.b64encode(stream.getvalue()).decode()
+    cues, other = readings(wav)
+    checks = assess(line, wav, cues)
+    expected, ctc = tokens(line), tokens(other)
+    if expected != ctc:
+        checks["issues"].append("Tamil ASR")
+    checks["edits"]["CTC"] = edit_positions(expected, ctc)
+    return {key: checks[key] for key in ("sha256", "issues", "edits", "duration")}
 
 
 if __name__ == "__main__":

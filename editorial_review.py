@@ -113,6 +113,24 @@ def _numbers(text):
     return set(re.findall(r"[+-]?\d+(?:\.\d+)?%?", normalized))
 
 
+_MONTHS = (
+    ("January", "ஜனவரி"), ("February", "பிப்ரவரி"), ("March", "மார்ச்"), ("April", "ஏப்ரல்"),
+    ("May", "மே"), ("June", "ஜூன்"), ("July", "ஜூலை"), ("August", "ஆகஸ்ட்"),
+    ("September", "செப்டம்பர்"), ("October", "அக்டோபர்"), ("November", "நவம்பர்"), ("December", "டிசம்பர்"),
+)
+
+
+def _month_pairs(text):
+    pairs = {}
+    for clause in re.split(r"[;.!?\n]|(?<=\D),\s+|\s+and\s+|\s+மற்றும்\s+", text):
+        values = _numbers(clause)
+        months = [en for en, ta in _MONTHS if re.search(
+            rf"\b{en}\b|(?:^|\s){ta}(?:\s|$)", clause)]
+        if len(months) == len(values) == 1:
+            pairs.setdefault(months[0], set()).update(values)
+    return pairs
+
+
 def _year_pairs(text):
     """Only infer a pairing from an unambiguous one-year, one-quantity clause."""
     pairs = {}
@@ -170,11 +188,17 @@ def claim_issues(raw, scenes, notes):
             elif numbers - _numbers(" ".join(notes[j] for j in ids)):
                 fixes.append([i, "Measurement missing from cited evidence"])
             else:
-                supported = _year_pairs("\n".join(notes[j] for j in ids))
+                evidence = "\n".join(notes[j] for j in ids)
+                supported = _year_pairs(evidence)
+                months = _month_pairs(evidence)
                 for field in ("narration", "overlay_text"):
                     claims = _year_pairs(scene.get(field, ""))
                     if any(year in supported and not values <= supported[year] for year, values in claims.items()):
                         fixes.append([i, "Year and measurement pairing conflicts with cited evidence"])
+                        break
+                    dated = _month_pairs(scene.get(field, ""))
+                    if any(month in months and not values <= months[month] for month, values in dated.items()):
+                        fixes.append([i, "Month and measurement pairing conflicts with cited evidence"])
                         break
         return fixes
     except (ValueError, TypeError, KeyError, AttributeError):

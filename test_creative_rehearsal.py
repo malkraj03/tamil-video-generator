@@ -25,10 +25,14 @@ class CreativeChecks(unittest.TestCase):
         self.assertEqual(judge.call_count, 2)
 
     def test_only_passing_writer_is_shortlisted_and_not_released(self):
+        def passed(editor, folder):
+            folder.mkdir()
+            (folder / "report.json").write_text('{"missed":[],"false_alarms":[]}')
+
         with tempfile.TemporaryDirectory() as root, patch("creative_rehearsal.Reader"), \
                 patch("creative_rehearsal.provision"), patch("creative_rehearsal.write_cases"), \
                 patch("creative_rehearsal.evaluate", side_effect=[{"key": ["fixes"]}, {}]), \
-                patch("creative_rehearsal.evidence_trial"), patch("builtins.print"):
+                patch("creative_rehearsal.evidence_trial", side_effect=passed), patch("builtins.print"):
             report = run(Path(root), compare=True)
         self.assertEqual(report["shortlist"], ["qwen8"])
         self.assertFalse(report["release_eligible"])
@@ -73,6 +77,7 @@ class CreativeChecks(unittest.TestCase):
 
     def test_held_draft_does_not_block_other_cases_or_pass_benchmark(self):
         writer, editor = Mock(), Mock()
+        writer.model = "Qwen/Qwen3-4B-GGUF"
         writer.generate.return_value = '{"sentences":[]}'
         with patch("creative_rehearsal.Reader", side_effect=[writer, editor]), \
                 patch("creative_rehearsal.evidence_trial") as controls, patch("builtins.print"), \

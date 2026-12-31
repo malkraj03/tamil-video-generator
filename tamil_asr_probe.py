@@ -4,6 +4,7 @@ import json
 import os
 import subprocess
 import sys
+from functools import lru_cache
 from pathlib import Path
 
 import numpy as np
@@ -38,9 +39,17 @@ def provision(folder):
         verify(folder / name, item)
 
 
+@lru_cache(maxsize=1)
+def tamil_reader(folder):
+    from transformers import Wav2Vec2ForCTC, Wav2Vec2Processor
+
+    processor = Wav2Vec2Processor.from_pretrained(folder, local_files_only=True)
+    model = Wav2Vec2ForCTC.from_pretrained(folder, local_files_only=True, use_safetensors=True).eval()
+    return processor, model
+
+
 def transcribe(folder, audio):
     import torch
-    from transformers import Wav2Vec2ForCTC, Wav2Vec2Processor
 
     pcm = subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-xerror", "-i", "pipe:0",
                           "-ac", "1", "-ar", "16000", "-f", "f32le", "-"],
@@ -49,8 +58,7 @@ def transcribe(folder, audio):
     samples = np.frombuffer(pcm, dtype="<f4")
     if not 0 < samples.size <= 16000 * 30 or not np.isfinite(samples).all():
         raise ValueError("Invalid test audio")
-    processor = Wav2Vec2Processor.from_pretrained(folder, local_files_only=True)
-    model = Wav2Vec2ForCTC.from_pretrained(folder, local_files_only=True, use_safetensors=True).eval()
+    processor, model = tamil_reader(folder)
     with torch.inference_mode():
         inputs = processor(samples, sampling_rate=16000, return_tensors="pt")
         ids = model(**inputs).logits.argmax(dim=-1)
