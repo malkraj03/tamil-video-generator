@@ -10,7 +10,9 @@ from dataclasses import dataclass, replace
 from io import BytesIO
 from pathlib import Path
 
-from google import genai
+import studio_ai
+if not studio_ai.active():
+    from google import genai
 import campaign
 import free_tier
 from pydub import AudioSegment
@@ -152,6 +154,11 @@ class GeminiNarrator:
     _last_request_started = 0.0
 
     def __init__(self, model: str, voice: str, cache_dir: Path, purpose="facts"):
+        if studio_ai.active():
+            self.primary_model = self.model = studio_ai.policy()["speech"][0]
+            self.voice, self.cache_dir, self.purpose = voice, cache_dir, purpose
+            cache_dir.mkdir(parents=True, exist_ok=True)
+            return
         if not GEMINI_API_KEY:
             raise ValueError("GEMINI_API_KEY is required for expressive narration")
         self.primary_model = model
@@ -165,6 +172,21 @@ class GeminiNarrator:
         )
 
     def synthesize(self, text: str, output: Path, section: str, *, pickup=False):
+        if studio_ai.active():
+            style = delivery_style(section, self.purpose, text, pickup=pickup)
+            speaker = studio_ai.policy()["voices"][self.voice]
+            cached = self._cache_path(self.model, speaker + style, text)
+            if not cached.is_file():
+                encoded = studio_ai.invoke("speech", dict(text=text, speaker=speaker, style=style))
+                raw = base64.b64decode(encoded, validate=True)
+                self._validate(raw, text)
+                tmp = cached.with_suffix(".tmp")
+                tmp.write_bytes(raw)
+                tmp.replace(cached)
+            raw = cached.read_bytes()
+            self._validate(raw, text)
+            output.write_bytes(raw)
+            return cached
         fallback = os.getenv("GEMINI_TTS_FALLBACK_MODEL", "").strip()
         cloud = ("cloud:" + os.getenv("CLOUD_TTS_MODEL", "gemini-2.5-flash-tts")
                  if not free_tier.enabled() and os.getenv("ENABLE_CLOUD_TTS_BACKUP") == "true" else "")

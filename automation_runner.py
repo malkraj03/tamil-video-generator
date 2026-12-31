@@ -20,6 +20,7 @@ import pilot_motion
 import pilot_handoff
 import campaign
 import first_season
+import studio_ai
 from production_budget import CREATIVE, VOICE
 from daily_cycle import enabled_formats
 from generate_once import run_pipeline
@@ -91,7 +92,8 @@ def run_instagram_pipeline(skip_upload: bool = False, *, draft_file=None) -> dic
             record("REVIEWED_PILOT_DIRECTIONS", direction_id=campaign.digest(directions)[:16])
 
         def review(candidate):
-            candidate = pilot_motion.direct(candidate, directions)
+            if not studio_ai.active():
+                candidate = pilot_motion.direct(candidate, directions)
             validate = _check_directed_episode if candidate.get("continuity_state") else _check_episode
             approved = review_vertical(engine, candidate, {"series_bible": state.get("series_bible"),
                 "finale": candidate["part_number"] == len(state["parts"]),
@@ -108,8 +110,9 @@ def run_instagram_pipeline(skip_upload: bool = False, *, draft_file=None) -> dic
         stage = "episode editorial review"
         review_inputs = [episode, directions] if directions else episode
         episode = campaign.stage("editorial", review_inputs, lambda: review(episode), model=CREATIVE)
-        if campaign.active():
+        if campaign.active() or studio_ai.active():
             state["pending_episode"] = episode
+            state["casting"] = episode["casting"]
             engine.save_state(state)
         run_id = datetime.now().strftime("ig_%Y%m%d_%H%M%S")
         try:
@@ -120,7 +123,7 @@ def run_instagram_pipeline(skip_upload: bool = False, *, draft_file=None) -> dic
             duration = exc.duration
             episode = campaign.stage("revised_editorial", [episode, duration],
                 lambda: review(engine.revise_episode_duration(episode, duration)), model=CREATIVE)
-            if campaign.active():
+            if campaign.active() or studio_ai.active():
                 state["pending_episode"] = episode
                 engine.save_state(state)
             reel_path = render_instagram_reel(episode, run_id + "_revised")

@@ -202,6 +202,10 @@ def score_cues(audios, scenes, default):
                 mood = "cinematic"
             else:
                 mood = default
+            if os.getenv("STUDIO_MODE") == "local" and duration >= 3 and sc.get("beat") == "surprise":
+                # Give the reveal a breath without moving the narration or picture.
+                cues.append((.45, "silence"))
+                duration -= .45
             if cues and cues[-1][1] == mood:
                 cues[-1] = (cues[-1][0] + duration, mood)
             else:

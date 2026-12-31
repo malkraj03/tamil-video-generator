@@ -1,0 +1,104 @@
+name: Local Tamil production studio
+on:
+  schedule:
+    - cron: '30 15 * * *'
+      timezone: Asia/Kolkata
+    - cron: '17,47 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: daily-media-delivery
+  cancel-in-progress: false
+
+jobs:
+  studio:
+    if: vars.STUDIO_MODE == 'local' && github.ref_name == github.event.repository.default_branch && !github.event.repository.fork
+    runs-on: [self-hosted, linux, tamil-studio]
+    timeout-minutes: 350
+    env:
+      STUDIO_MODE: local
+      STUDIO_HOME: ${{ vars.STUDIO_HOME }}
+      STUDIO_MODELS: ${{ vars.STUDIO_MODELS }}
+      STUDIO_MEDIA_PYTHON: ${{ vars.STUDIO_MEDIA_PYTHON }}
+      STUDIO_SPEECH_PYTHON: ${{ vars.STUDIO_SPEECH_PYTHON }}
+      STUDIO_ASR_PYTHON: ${{ vars.STUDIO_ASR_PYTHON }}
+      STUDIO_AV_REVIEW_PYTHON: ${{ vars.STUDIO_AV_REVIEW_PYTHON }}
+      STUDIO_POLICY: ${{ vars.STUDIO_POLICY }}
+      STUDIO_PYTHON: ${{ vars.STUDIO_PYTHON }}
+      COST_MODE: ZERO_BUDGET
+      FREE_TIER_ONLY: 'true'
+      TTS_PROVIDER: local
+      DRY_RUN: ${{ github.event_name != 'schedule' || vars.STUDIO_PUBLISH != 'true' }}
+      ENABLE_AUTONOMOUS_PUBLISHING: ${{ vars.STUDIO_PUBLISH == 'true' }}
+      PRODUCTION_PHASE: PHASE_3
+      CONTENT_MODE: MIXED
+      ENABLE_SHORTS_REELS: ${{ github.event_name == 'schedule' && vars.STUDIO_PUBLISH == 'true' || vars.STUDIO_SANDBOX_SLOT != 'B' }}
+      ENABLE_YOUTUBE_LONG_VIDEO: ${{ vars.STUDIO_LONG == 'true' || (vars.STUDIO_SANDBOX_SLOT == 'B' && (github.event_name != 'schedule' || vars.STUDIO_PUBLISH != 'true')) }}
+      STUDIO_RECOVERY: ${{ github.event.schedule == '17,47 * * * *' }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check persistent studio volume
+        run: |
+          test -n "$STUDIO_HOME" && test -f "$STUDIO_HOME/.studio-volume"
+          test -x "$STUDIO_PYTHON" && test -x "$STUDIO_MEDIA_PYTHON"
+          test -d "$STUDIO_MODELS"
+      - name: Check routing and release safeguards
+        if: env.STUDIO_RECOVERY != 'true'
+        env:
+          STUDIO_HOME: ${{ runner.temp }}/studio-tests
+          DRY_RUN: 'true'
+        run: '"$STUDIO_PYTHON" -m unittest test_studio -q'
+      - name: Refresh measured audience signals
+        if: env.DRY_RUN == 'false' && env.STUDIO_RECOVERY != 'true' && vars.STUDIO_INSIGHTS == 'true'
+        continue-on-error: true
+        env:
+          STUDIO_ANALYTICS_REFRESH_TOKEN: ${{ secrets.STUDIO_ANALYTICS_REFRESH_TOKEN }}
+          YOUTUBE_CLIENT_ID: ${{ secrets.YOUTUBE_CLIENT_ID }}
+          YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
+          INSTAGRAM_ACCESS_TOKEN: ${{ secrets.INSTAGRAM_ACCESS_TOKEN }}
+        run: '"$STUDIO_PYTHON" studio.py feedback'
+      - name: Produce, validate and freeze exact release
+        id: build
+        env:
+          PIXABAY_API_KEY: ${{ secrets.PIXABAY_API_KEY }}
+          PEXELS_API_KEY: ${{ secrets.PEXELS_API_KEY }}
+        run: |
+          umask 077
+          "$STUDIO_PYTHON" studio.py prepare
+      - name: Stage the validated Reel for Meta
+        if: env.DRY_RUN == 'false' && steps.build.outputs.reel == 'true'
+        uses: actions/upload-artifact@v7
+        id: reel
+        with:
+          path: ${{ vars.STUDIO_HOME }}/live/work/delivery/vertical.mp4
+          archive: false
+          retention-days: 1
+          if-no-files-found: error
+      - name: Verify raw video transport
+        if: steps.reel.outputs.artifact-id != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REEL_ARTIFACT_ID: ${{ steps.reel.outputs.artifact-id }}
+          REEL_LOCAL_PATH: ${{ vars.STUDIO_HOME }}/live/work/delivery/vertical.mp4
+        run: '"$STUDIO_PYTHON" scripts/resolve_reel_url.py'
+      - name: Revalidate manifest and deliver unconfirmed destinations only
+        if: env.DRY_RUN == 'false' && steps.build.outputs.manifest != ''
+        env:
+          STUDIO_MANIFEST: ${{ steps.build.outputs.manifest }}
+          YOUTUBE_CLIENT_ID: ${{ secrets.YOUTUBE_CLIENT_ID }}
+          YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
+          YOUTUBE_REFRESH_TOKEN: ${{ secrets.YOUTUBE_REFRESH_TOKEN }}
+          INSTAGRAM_IG_USER_ID: ${{ secrets.INSTAGRAM_IG_USER_ID }}
+          INSTAGRAM_ACCESS_TOKEN: ${{ secrets.INSTAGRAM_ACCESS_TOKEN }}
+        run: '"$STUDIO_PYTHON" studio.py publish'
+      - name: Notify operator of failed execution
+        if: failure() && vars.STUDIO_EMAIL_ALERTS == 'true'
+        env:
+          ALERT_GMAIL_ADDRESS: ${{ secrets.ALERT_GMAIL_ADDRESS }}
+          ALERT_GMAIL_APP_PASSWORD: ${{ secrets.ALERT_GMAIL_APP_PASSWORD }}
+        run: '"$STUDIO_PYTHON" scripts/email_failure.py'

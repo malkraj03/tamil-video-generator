@@ -9,7 +9,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import requests
-from google.genai import types
+import studio_ai
 
 from config import SEO_MIN_SCORE
 from gemini_engine import GeminiEngine, _clean_json, _generate_with_retry
@@ -230,7 +230,7 @@ def make_package(path, role, production, report, captions, *, engine=None, previ
             "-frames:v", "1", "-vf", "scale=480:-2", "-f", "image2pipe", "-c:v", "mjpeg", "-"], timeout=60)
         if not image:
             raise ValueError("Could not sample final picture")
-        frames.append(types.Part.from_bytes(data=image, mime_type="image/jpeg"))
+        frames.append(studio_ai.part(image, "image/jpeg"))
     engine = engine or GeminiEngine()
     def ask(prompt, task="seo"):
         raw = _generate_with_retry(engine.client, engine.model_name, [prompt, *frames],

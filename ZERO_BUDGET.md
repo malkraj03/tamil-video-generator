@@ -1,5 +1,8 @@
 # Quality-first operation
 
+This document covers the legacy hosted pipeline. For the isolated local
+studio, use [STUDIO.md](STUDIO.md); the two schedulers are mutually exclusive.
+
 The scheduled and manually dispatched Actions delivery path is in scope. Legacy
 Cloud Run deployments are not controlled by an Actions flag. Do not deploy
 those services or link billing. No local inference server is required by CI.
@@ -455,26 +458,11 @@ SEO remain mandatory. Production promotes the approved artifact unchanged;
 there is no model invocation during publishing. Qualify the resulting topics
 and videos in staging before authorizing the exact proof.
 
-### Optional reviewed pilot handoff
+### Archived pilot handoff
 
-Leave both settings below unset for normal staging. This option supplies
-only the six pilot camera directions to editorial and final export review.
-It does not generate new animation rigs, replace the locked Tamil dialogue,
-or authorize a release. It does not remove the Flash review requirement.
-
-1. Generate a `--case shots` draft. Check each action against the animation,
-   correct the `proposed_direction` fields as needed, and retain the original
-   file separately. Do not change scene numbers, narration or model identity.
-2. On the exact committed revision to be staged, run
-   `python pilot_handoff.py temp/creative-auditions/storyboard-01/shot-draft.json`
-   with the path to your corrected file. Review every printed line.
-3. Only if accepted, place that JSON in the Actions secret `STAGING_PILOT_DRAFT`
-   and its displayed fingerprint in the Actions variable `REVIEWED_PILOT_SHA256`.
-   The fingerprint identifies content and revision; it is not a signature.
-4. Start a fresh dry run for the unpublished Third Bell pilot. Neither
-   production nor later episodes import drafts. Keep both settings unchanged
-   for resumes. Remove both for other revisions or a different episode.
-   A mismatched file, revision or missing setting blocks preflight.
+Actions no longer imports a pilot draft or review fingerprint. The old local
+audition utility is retained for offline experiments only. The legacy hosted
+story bootstrap still uses Third Bell; the local studio generates new seasons.
 
 ### Optional staging scorecard comparison
 

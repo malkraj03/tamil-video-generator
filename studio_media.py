@@ -1,0 +1,82 @@
+"""Isolated offline media worker. Model directories are provisioned, not downloaded."""
+import base64
+import io
+import json
+import os
+import sys
+from pathlib import Path
+
+
+def speech(model, job):
+    import soundfile
+    import torch
+    from parler_tts import ParlerTTSForConditionalGeneration
+    from transformers import AutoTokenizer
+
+    device = "cuda" if torch.cuda.is_available() else "cpu"
+    actor = ParlerTTSForConditionalGeneration.from_pretrained(model, local_files_only=True).to(device).eval()
+    words = AutoTokenizer.from_pretrained(model, local_files_only=True)
+    direction = AutoTokenizer.from_pretrained(model / "description", local_files_only=True)
+    style = direction(job["speaker"] + ". " + job["style"], return_tensors="pt").to(device)
+    line = words(job["text"], return_tensors="pt").to(device)
+    with torch.inference_mode():
+        output = actor.generate(input_ids=style.input_ids, attention_mask=style.attention_mask,
+                                prompt_input_ids=line.input_ids, prompt_attention_mask=line.attention_mask)
+    wav = io.BytesIO()
+    soundfile.write(wav, output.cpu().numpy().squeeze(), actor.config.sampling_rate, format="WAV")
+    return base64.b64encode(wav.getvalue()).decode()
+
+
+def transcribe(model, job):
+    from faster_whisper import WhisperModel
+
+    recognizer = WhisperModel(str(model), local_files_only=True)
+    segments, _ = recognizer.transcribe(io.BytesIO(base64.b64decode(job["audio"])), language="ta",
+                                       beam_size=5, word_timestamps=True, condition_on_previous_text=False)
+    cues = []
+    for segment in segments:
+        words = segment.words or []
+        if not words:
+            raise ValueError("Missing spoken word timestamps")
+        for i in range(0, len(words), 4):
+            chunk = words[i:i+4]
+            cues.append(dict(start=chunk[0].start, end=chunk[-1].end,
+                             text="".join(w.word for w in chunk).strip(), en=None))
+    # The existing caption pipeline translates only after transcript agreement.
+    return json.dumps(cues, ensure_ascii=False)
+
+
+def review(model, job):
+    from qwen_omni_utils import process_mm_info
+    from transformers import Qwen2_5OmniForConditionalGeneration, Qwen2_5OmniProcessor
+
+    processor = Qwen2_5OmniProcessor.from_pretrained(model, local_files_only=True)
+    reviewer = Qwen2_5OmniForConditionalGeneration.from_pretrained(
+        model, local_files_only=True, torch_dtype="auto", device_map="auto").eval()
+    content = [{"type": "video", "video": job["video"]}]
+    content.extend({"type": "image", "image": "data:image/jpeg;base64," + image} for image in job["images"])
+    content.append({"type": "text", "text": job["prompt"]})
+    chat = [{"role": "user", "content": content}]
+    text = processor.apply_chat_template(chat, add_generation_prompt=True, tokenize=False)
+    audio, images, videos = process_mm_info(chat, use_audio_in_video=True)
+    if audio is None or videos is None or not len(audio) or not len(videos):
+        raise SystemExit(42)
+    inputs = processor(text=text, audio=audio, images=images, videos=videos,
+                       return_tensors="pt", padding=True, use_audio_in_video=True)
+    inputs = inputs.to(reviewer.device).to(reviewer.dtype)
+    length = inputs.input_ids.shape[1]
+    if length + 4096 > reviewer.config.thinker_config.text_config.max_position_embeddings:
+        raise SystemExit(42)
+    result = reviewer.generate(**inputs, use_audio_in_video=True, return_audio=False,
+                               thinker_max_new_tokens=4096, thinker_do_sample=False)
+    return processor.batch_decode(result[:, length:], skip_special_tokens=True)[0]
+
+
+if __name__ == "__main__":
+    job = json.load(sys.stdin)
+    root = Path(os.environ["STUDIO_MODELS"]).resolve(strict=True)
+    model = (root / job["model"]).resolve(strict=True)
+    if not model.is_relative_to(root):
+        raise ValueError("Unknown model directory")
+    handler = {"speech": speech, "asr": transcribe, "av_review": review}[job["role"]]
+    print(json.dumps({"response": handler(model, job)}))

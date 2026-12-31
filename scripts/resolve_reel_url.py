@@ -37,7 +37,7 @@ if __name__ == "__main__":
     for delay in (0, 3, 8):
         time.sleep(delay)
         try:
-            url = resolve(os.environ, args.probe or Path("temp/delivery/vertical.mp4"))
+            url = resolve(os.environ, args.probe or Path(os.getenv("REEL_LOCAL_PATH", "temp/delivery/vertical.mp4")))
             break
         except (requests.RequestException, OSError, ValueError) as exc:
             # Requests exception strings can include the signed URL.

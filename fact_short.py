@@ -11,6 +11,7 @@ import free_tier
 import campaign
 import illustration
 import ollama_leads
+import studio_ai
 import vertical_motion
 from production_budget import CREATIVE, STRUCTURED, day_bounds, ledger
 from config import SHORT_MIN_SECS, SHORT_MAX_SECS
@@ -260,6 +261,8 @@ def produce(release_day=None, *, journal=None):
         try:
             def research():
                 lead = None
+                if os.getenv("STUDIO_MODE") == "local":
+                    return engine.reference_first_short(category)
                 if _local_discovery():
                     lead = campaign.stage("ollama_lead", [category, str(day), ollama_leads.DIGEST],
                                           lambda: _research_lead(engine, category, history, rank=not offset))
@@ -379,6 +382,8 @@ of the actual event. End on the answer or a genuine discussion question, not a s
                     if not isinstance(sheet, dict) or not sheet:
                         raise UnusableLead("Short lead declined for insufficient evidence")
                     _normalize_plan(sheet)
+                    if studio_ai.active() and isinstance(sheet.get("scenes"), list) and 5 <= len(sheet["scenes"]) <= 8:
+                        studio_ai.repair_motion(sheet["scenes"])
                     validate_sheet(sheet, topic, today)
                     return sheet
                 script = campaign.stage("script", [raw, topic], parse)

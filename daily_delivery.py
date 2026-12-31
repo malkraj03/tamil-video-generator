@@ -261,25 +261,37 @@ def add_long(plan, resolution):
         os.environ["PRODUCTION_FORMAT"] = "youtube"
     release = plan.get("generation_key") or os.getenv("RECOVERED_ARTIFACT") or os.getenv("DELIVERY_ARTIFACT")
     checkpoint = None
-    if release and os.getenv("DRY_RUN") != "true":
+    if os.getenv("STUDIO_MODE") == "local":
+        checkpoint = Path(os.environ["STUDIO_STAGE_DIR"]) / "documentary.json"
+    elif release and os.getenv("DRY_RUN") != "true":
         # Old and new runners share this cache, but unrelated deliveries never share scripts.
         key = hashlib.sha256(release.encode()).hexdigest()
         checkpoint = config.AUDIO_DIR / "speech_cache" / "editorial" / f"{key}.json"
-    yt = run_pipeline(skip_upload=True, resolution=resolution, editorial_checkpoint=checkpoint,
-                      make_excerpt=plan.get("brand_version") != 2)
-    if not yt.get("success"):
-        stage = yt.get("failure_stage", "generation")
-        if os.getenv("GITHUB_ACTIONS") == "true":
-            # Publish only our stage label; raw provider errors can contain signed URLs.
-            print(f"::error title=Long-form not generated::Failed at {stage}. See the pipeline error in this step.")
-        raise ValueError(f"Long render failed at {stage}")
-    manifest = read(Path(yt["manifest_path"]))
+    def render_documentary():
+        result = run_pipeline(skip_upload=True, resolution=resolution, editorial_checkpoint=checkpoint,
+                              make_excerpt=plan.get("brand_version") != 2)
+        if not result.get("success"):
+            stage = result.get("failure_stage", "generation")
+            if os.getenv("GITHUB_ACTIONS") == "true":
+                print(f"::error title=Long-form not generated::Failed at {stage}. See the pipeline error in this step.")
+            raise ValueError(f"Long render failed at {stage}")
+        return read(Path(result["manifest_path"]))
+
+    def documentary_files(manifest):
+        master = Path(manifest["video_path"])
+        return [master, master.with_suffix(".ta.srt"), master.with_suffix(".en.srt"), Path(manifest["thumbnail_path"])]
+
+    if os.getenv("STUDIO_MODE") == "local":
+        manifest = campaign.stage("documentary_master", [resolution, plan["cycle_id"]],
+                                  render_documentary, documentary_files)
+    else:
+        manifest = render_documentary()
     if manifest.get("production"):
         (BUNDLE / "documentary-production.json").write_text(json.dumps(manifest["production"], ensure_ascii=False), encoding="utf-8")
     shutil.copyfile(manifest["thumbnail_path"], BUNDLE / "thumbnail.jpg")
     plan["long"] = pack(manifest["video_path"], "long", manifest["title"], manifest["description"],
                         keywords=manifest.get("tags", []), production=manifest.get("production"))
-    if free_tier.enabled():
+    if free_tier.enabled() and os.getenv("STUDIO_MODE") != "local":
         budget.finish("youtube", "APPROVED")
     return manifest
 
@@ -589,6 +601,9 @@ def deliver(plan, journal, artifact, run_id, destinations, *, freeze_only=False)
         if set(release["receipts"]) == set(release["formats"]):
             campaign.move(release, "PUBLISHED")
     daily_cycle.complete(journal, pending)
+    if os.getenv("STUDIO_MODE") == "local":
+        from studio_feedback import remember
+        remember(journal, plan)
     for dest in receipts:
         journal.get("approved_inventory", {}).pop(f"{plan.get('cycle_id')}:{dest}", None)
     for channel in receipts:

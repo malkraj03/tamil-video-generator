@@ -3,6 +3,7 @@ import hashlib
 import json
 
 import campaign
+import studio_ai
 from config import EDITORIAL_MIN_SCORE
 from gemini_engine import _clean_json, _generate_with_retry
 from production_budget import CREATIVE, can_revise_vertical
@@ -88,7 +89,7 @@ def approve(engine, brand, draft, context, revise, *, factual, vertical=False):
         prompt = review_prompt(brand, draft, context)
         while True:
             try:
-                raw = request(engine, prompt, response_schema=_VERDICT_SCHEMA, validate_response=_scorecard,
+                raw = request(engine, prompt, response_schema=_VERDICT_SCHEMA, validate_response=_scorecard, editorial=True,
                               vertical_scorecard=vertical)
                 verdict = _scorecard(raw)
                 break
@@ -100,6 +101,8 @@ def approve(engine, brand, draft, context, revise, *, factual, vertical=False):
         scores = verdict["scores"]
         failed = [k for k in CRITERIA if scores[k] < EDITORIAL_MIN_SCORE]
         if not failed and not verdict["unsupported_claims"] and not verdict["fixes"]:
+            if studio_ai.active():
+                campaign.stage("moderation", draft, lambda: studio_ai.moderate(draft))
             return draft, {"status": "APPROVED", "digest": fingerprint([context, draft]),
                            "QUALITY_SCORECARD": scores, "REMAINING_WARNINGS": verdict["warnings"]}
         if attempt == revisions or (vertical and not can_revise_vertical()):

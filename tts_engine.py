@@ -203,12 +203,13 @@ class TTSEngine:
         self.voice = _resolve_voice(voice)
         self.output_dir = Path(output_dir)
         self.output_dir.mkdir(exist_ok=True)
-        self.provider = provider or os.getenv("TTS_PROVIDER", "gemini")
-        if self.provider not in {"gemini", "edge"}:
+        local = os.getenv("STUDIO_MODE") == "local"
+        self.provider = "local" if local else provider or os.getenv("TTS_PROVIDER", "gemini")
+        if not local and self.provider not in {"gemini", "edge"}:
             raise ValueError("TTS_PROVIDER must be gemini or edge")
         self._narrator = None
         self.narration_profile = None
-        if self.provider == "gemini":
+        if self.provider in ("gemini", "local"):
             from natural_speech import GeminiNarrator, select_narration_profile
             self.narration_profile = select_narration_profile(
                 purpose=purpose, category=category, topic=topic,
@@ -308,6 +309,8 @@ class TTSEngine:
     def _generate_natural_audio(self, scenes, run_id):
         """Narrate connected chapters instead of spending one request per shot."""
         groups, current, count = [], [], 0
+        # Keep local Parler takes short enough to avoid clipping chapter endings.
+        group_limit = 30 if os.getenv("STUDIO_MODE") == "local" else 220
         for idx, scene in enumerate(scenes):
             text = " ".join(s.strip() for s in scene.get("sentences", []) if s.strip())
             if not text:
@@ -317,7 +320,7 @@ class TTSEngine:
             new_section = (current and section != current[-1][1]
                            and self._narrator.purpose != "story")
             change_voice = current and bool(scene.get("reply")) != bool(scenes[current[-1][0]].get("reply"))
-            if current and (new_section or change_voice or count + words > 220):
+            if current and (new_section or change_voice or count + words > group_limit):
                 groups.append(current)
                 current, count = [], 0
             current.append((idx, section, text, words))

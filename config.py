@@ -28,7 +28,7 @@ except Exception:
 # ── Load .env if present (local dev convenience) ──────────────
 # In CI/CD the environment is populated by the runner, so this is a no-op.
 _env_file = PROJECT_ROOT / ".env"
-if os.getenv("GITHUB_ACTIONS") != "true" and _env_file.exists():
+if os.getenv("GITHUB_ACTIONS") != "true" and os.getenv("STUDIO_MODE") != "local" and _env_file.exists():
     try:
         with open(_env_file) as _f:
             for _line in _f:
@@ -48,6 +48,14 @@ STOCK_VIDEO_DIR = PROJECT_ROOT / "stock_videos"
 THUMBNAIL_DIR = PROJECT_ROOT / "thumbnails"
 TEMP_DIR = PROJECT_ROOT / "temp"
 STATE_DIR = Path(os.getenv("AUTOMATION_STATE_DIR") or PROJECT_ROOT / "state")
+if os.getenv("STUDIO_MODE") == "local":
+    sandbox = "sandbox-" + os.getenv("GITHUB_SHA", "development")
+    if os.getenv("ENABLE_SHORTS_REELS") == "false":
+        sandbox += "-documentary"
+    STATE_DIR = Path(os.environ["STUDIO_HOME"]) / ("live" if os.getenv("DRY_RUN") == "false" else sandbox)
+    STATE_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
+    AUDIO_DIR, TEMP_DIR = STATE_DIR / "audio", STATE_DIR / "work"
+    VIDEO_DIR, IMAGE_DIR, THUMBNAIL_DIR = STATE_DIR / "videos", STATE_DIR / "images", STATE_DIR / "covers"
 
 for _d in [AUDIO_DIR, VIDEO_DIR, IMAGE_DIR, STOCK_VIDEO_DIR, THUMBNAIL_DIR, TEMP_DIR, STATE_DIR]:
     _d.mkdir(exist_ok=True)
@@ -152,7 +160,7 @@ CONTENT_CATEGORIES = [
 ]
 
 # ── Topic tracking ───────────────────────────────────────────
-USED_TOPICS_FILE = PROJECT_ROOT / "used_topics.json"
+USED_TOPICS_FILE = (STATE_DIR if os.getenv("STUDIO_MODE") == "local" else PROJECT_ROOT) / "used_topics.json"
 
 # ── Quality-control thresholds ───────────────────────────────
 QC_MIN_FILE_SIZE_MB = 15

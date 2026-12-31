@@ -364,6 +364,8 @@ def admit(destinations, *, require_all=False, now=None, cycle=False, preview=Fal
 
 def can_revise_vertical():
     """Leave one creative call each for final media and SEO review."""
+    if os.getenv("STUDIO_MODE") == "local":
+        return True
     if not zero_mode():
         return True
     with ledger() as state:

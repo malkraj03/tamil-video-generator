@@ -20,6 +20,7 @@ from moviepy.editor import AudioFileClip, CompositeAudioClip, concatenate_videoc
 import campaign
 import first_season
 import pilot_motion
+import studio_ai
 import science_motion
 import vertical_motion
 from config import (DELIVERY_VIDEO_PARAMS, INSTAGRAM_REEL_MAX_SECS, INSTAGRAM_REEL_MIN_SECS,
@@ -64,7 +65,7 @@ def _episode_to_tts_scenes(episode: Dict) -> List[Dict]:
 
 
 def render_instagram_reel(episode: Dict, run_id: str, *, purpose="story") -> Optional[Path]:
-    if not campaign.active():
+    if not campaign.active() and not studio_ai.active():
         return _render(episode, run_id, purpose)
     master = VIDEO_DIR / f"instagram_reel_{run_id}.mp4"
 
@@ -92,7 +93,7 @@ def _render(episode, run_id, purpose):
         logger.warning("Instagram reel render skipped: no scenes")
         return None
 
-    if campaign.active():
+    if campaign.active() or studio_ai.active():
         approved = episode.get("FINAL_APPROVED_SCRIPT", "")
         spoken = " ".join(sentence for scene in scenes for sentence in scene["sentences"])
         if not isinstance(approved, str) or not approved or approved.split() != spoken.split():
@@ -173,10 +174,20 @@ def _render(episode, run_id, purpose):
     elif purpose == "facts":
         theme = dict(theme, label="ILLUSTRATION / NOT TO SCALE")
     for sa in sentence_audios:
-        clips.append(_vertical_narration_clip(
+        clip = _vertical_narration_clip(
             scene_videos, sa, theme, SHORT_WIDTH, SHORT_HEIGHT,
             scenes=episode["scenes"] if purpose == "facts" else None, opening=episode.get("thumbnail_text"),
-            synchronized=range(len(plan))))
+            synchronized=range(len(plan)))
+        if studio_ai.active() and clips:
+            previous = episode["scenes"][sa.scene_idx - 1]
+            transition = str(previous.get("transition", "")).casefold()
+            if "fade" in transition and "crossfade" not in transition:
+                # Dip through black at a chapter boundary, never overlap speech
+                # or shift the measured subtitle timeline.
+                fade = min(.18, clip.duration / 10, clips[-1].duration / 10)
+                clips[-1] = clips[-1].fadeout(fade)
+                clip = clip.fadein(fade)
+        clips.append(clip)
 
     video = concatenate_videoclips(clips, method="compose")
     mood_text = f"{episode.get('theme', '')} {episode.get('part_title', '')}"

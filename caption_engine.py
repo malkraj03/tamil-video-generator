@@ -8,7 +8,7 @@ import re
 import subprocess
 from dataclasses import replace
 
-from google.genai import types
+import studio_ai
 
 from moviepy.editor import CompositeVideoClip, ImageClip
 import numpy as np
@@ -421,7 +421,7 @@ def _recognize_draft(sa, engine, clip, audio, story, key):
     def recognize(data, mime, duration, validate):
         return _generate_with_retry(engine.client, engine.model_name,
             [f"{prompt} The clip lasts {duration:.3f} seconds. Timestamps must not overlap or extend past its end.",
-             types.Part.from_bytes(data=data, mime_type=mime)],
+             studio_ai.part(data, mime)],
             fallback_models=engine.fallback_models, route_kind="spoken_captions",
             validate_response=validate, response_schema=schema)
     checkpointed = bool(sa.take_inputs and campaign.active())

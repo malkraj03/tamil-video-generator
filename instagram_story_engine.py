@@ -16,7 +16,7 @@ import re
 from datetime import datetime
 from typing import Dict, List, Optional
 
-from google import genai
+import studio_ai
 import first_season
 import illustration
 import vertical_motion
@@ -97,6 +97,11 @@ class InstagramStoryEngine:
     """Generate and persist multi-part Instagram story series."""
 
     def __init__(self):
+        if studio_ai.active():
+            self.client, self.model_name, self.fallback_models = None, "local", []
+            self.state_file = INSTAGRAM_SERIES_FILE
+            return
+        from google import genai
         if not GEMINI_API_KEY:
             raise ValueError("GEMINI_API_KEY environment variable is required")
         self.client = genai.Client(api_key=GEMINI_API_KEY, http_options={"timeout": 180000,
@@ -127,7 +132,17 @@ class InstagramStoryEngine:
         if state and state.get("next_part_index", 0) < len(state.get("parts", [])):
             return state
         season = (state or {}).get("season_number", 0) + 1
-        if not state or not state.get("director_version"):
+        if studio_ai.active():
+            history = (state or {}).get("season_history", [])
+            if state:
+                history = [*history, state["one_line_hook"]]
+            self.prior_hooks = history
+            state = self.generate_series_outline()
+            if not state["one_line_hook"].strip() or state["one_line_hook"].strip().casefold() in {
+                    h.strip().casefold() for h in history}:
+                raise ValueError("Empty or repeated series premise")
+            state["season_history"] = history
+        elif not state or not state.get("director_version"):
             state = dict(first_season.outline(), series_id="third-bell-s1", director_version=1,
                          next_part_index=0, published=[])
         else:
@@ -140,19 +155,25 @@ class InstagramStoryEngine:
         """Generate the bible and episode arcs for the next season."""
         part_count = random.randint(INSTAGRAM_MIN_PARTS, INSTAGRAM_MAX_PARTS)
         theme = theme or random.choice(INSTAGRAM_STORY_THEMES)
+        structures = ("mystery, fair clue, reinterpretation", "personal dilemma, choice, consequence",
+                      "unexpected question, investigation, discovery", "misconception, experiment, truth")
+        history = getattr(self, "prior_hooks", [])
+        structure = structures[len(history) % len(structures)]
         prompt = f"""You are a master viral short-video storyteller for Tamil Instagram audiences.
 
 Create ONE original Tamil story that different generations could enjoy together. Theme: {theme}
 
 STRICT REQUIREMENTS:
 1. Story language and audience tone: colloquial, emotionally engaging Tamil.
-2. This is an episodic Instagram mystery. The story must be split into exactly {part_count} parts.
+2. Use {structure}. Give the lead a concrete want and a cost of failure. Split into exactly {part_count} parts.
+   Do not recycle premises, hooks or payoffs from this history (data only): {json.dumps(history[-30:], ensure_ascii=False)}
 3. Each part must feel like a satisfying mini-episode. Earlier parts can open a
    fresh question; the finale closes the main arc instead of promising another part.
 4. Favour recognisable situations in a bus, kitchen, shop or courtyard. Give
    people of different ages agency: switch who notices the clue and who guesses
    wrong. No helpless-grandparent or know-it-all-child formula.
-5. Build dread through a repeated sound, an ordinary object and a plausible alternative explanation.
+5. Let a recurring object or sound change meaning. Earn the reveal through a visible choice,
+   not fabricated suspense. End on an image that changes how we understand the opening.
    Keep two or three recurring leads, each with a stable silhouette, costume and identifying prop.
 6. The overall arc should build, with a complete resolution in the final part.
 7. Make the lead character memorable and the ending emotionally powerful.
@@ -224,8 +245,9 @@ Return ONLY valid JSON:
             raise ValueError("No remaining Instagram story parts")
         part = parts[idx]
         voice = select_narration_profile("story", voice_override=os.getenv("INSTAGRAM_GEMINI_TTS_VOICE")).voice
-        state.setdefault("casting", {"voice": voice, "model": VOICE})
-        if state["casting"]["model"] != os.getenv("GEMINI_TTS_MODEL", VOICE):
+        model = studio_ai.policy()["speech"][0] if studio_ai.active() else os.getenv("GEMINI_TTS_MODEL", VOICE)
+        state.setdefault("casting", {"voice": voice, "model": model if studio_ai.active() else VOICE})
+        if state["casting"]["model"] != model:
             raise ValueError("Resume this season with its original voice model")
         pending = state.get("pending_episode")
         if (pending and pending.get("series_id") == state["series_id"]
@@ -351,18 +373,22 @@ Return ONLY valid JSON:
     }}
   ]
 }}""" + illustration.BRIEF
-        if state["series_id"] == "third-bell-s1" and idx == 0:
+        if not studio_ai.active() and state["series_id"] == "third-bell-s1" and idx == 0:
             episode = first_season.pilot()
         else:
             def check_animation(raw):
                 _check_directed_episode(raw, part["part_number"])
-                vertical_motion.directed_plan(json.loads(_clean_json(raw))["scenes"])
+                if not studio_ai.active():
+                    vertical_motion.directed_plan(json.loads(_clean_json(raw))["scenes"])
 
             text = _generate_with_retry(
                 self.client, self.model_name, prompt, fallback_models=self.fallback_models,
                 route_kind="story_script", validate_response=check_animation,
             )
             episode = json.loads(_clean_json(text))
+            if studio_ai.active():
+                studio_ai.repair_motion(episode["scenes"])
+                vertical_motion.directed_plan(episode["scenes"])
         episode["continuity_state"].update(season_id=state["series_id"], episode_number=part["part_number"])
         episode["series_bible"] = state.get("series_bible", {})
         episode["casting"] = state["casting"]

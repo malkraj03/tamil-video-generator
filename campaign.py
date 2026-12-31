@@ -296,6 +296,9 @@ def _restore_files(entry, outputs):
 
 def stage(name, inputs, operation, paths=None, *, model=None, attempted_models=None):
     """JSON results live in the encrypted branch; binary files must be confirmed first."""
+    if os.getenv("STUDIO_MODE") == "local" and os.getenv("STUDIO_STAGE_DIR"):
+        from studio_ai import cached_stage
+        return cached_stage(name, inputs, operation, paths)
     if not active():
         return operation()
     dest = os.environ["PRODUCTION_FORMAT"]

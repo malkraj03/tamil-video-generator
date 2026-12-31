@@ -1,5 +1,10 @@
 # Tamil Video Generator
 
+**Local studio (opt-in):** see [STUDIO.md](STUDIO.md) for the Gemini-free
+worker, model requirements, scheduling, release gates and rollout limits.
+It requires persistent compute. No local model is approved by this repository.
+The following instructions describe the separate legacy hosted installation.
+
 GitHub Actions checks the schedule daily at **15:30 Asia/Kolkata**.
 The default `PHASE_1` produces and publishes **one Instagram Reel and one
 YouTube Short every other day**, with at least 48 hours between starts.

@@ -73,7 +73,18 @@ def analyze(current, history):
 def creative_hint(platform, content_type, category):
     """Pass only fixed editorial advice, never user-supplied text or metric values."""
     try:
-        data = json.loads(os.getenv("PERFORMANCE_SNAPSHOT") or "{}")
+        if os.getenv("STUDIO_MODE") == "local":
+            from config import STATE_DIR
+            path = STATE_DIR / "feedback.json"
+            if not path.exists():
+                return ""
+            history = [r for r in json.loads(path.read_text()).values()
+                       if (r["platform"], r["content_type"], r["category"]) == (platform, content_type, category)]
+            if not history:
+                return ""
+            data = dict(current=max(history, key=lambda r: r["published"]), history=history)
+        else:
+            data = json.loads(os.getenv("PERFORMANCE_SNAPSHOT") or "{}")
         row = data["current"]
         if (row["platform"], row["content_type"], row["category"]) != (platform, content_type, category):
             return ""

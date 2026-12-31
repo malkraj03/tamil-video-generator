@@ -1,0 +1,205 @@
+"""No network, model downloads or live platform actions."""
+import json
+import os
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import unittest
+from contextlib import closing
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
+
+import campaign
+import daily_cycle
+import daily_delivery as delivery
+import editorial_review
+import gemini_engine
+import instagram_story_engine
+import render_review
+import seo_package
+import studio
+import studio_ai as ai
+import studio_feedback
+from seo_performance import creative_hint
+from resilience import RejectedOutput, WaitingForProvider
+from video_engine import score_cues
+
+
+class StudioTests(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        policy = {k: [k] for k in ("writer", "editor", "seo", "seo_review", "asr", "speech",
+                                   "av_review", "moderation")}
+        policy["writer"].append("backup")
+        policy["limits"] = {m: dict(minute=2, day=3, month=4, digest=m, context=32768)
+                            for names in policy.values() for m in names}
+        policy["qualified_for_tamil_and_commercial_use"] = True
+        self.enterContext(patch.dict(os.environ, STUDIO_MODE="local", STUDIO_HOME=str(self.root),
+            STUDIO_POLICY=json.dumps(policy), DRY_RUN="true", STUDIO_RECOVERY="false", PRODUCTION_FORMAT="shorts",
+            GITHUB_SHA="test", STUDIO_STAGE_DIR=str(self.root), STAGING_CAMPAIGN="false", TTS_PROVIDER="local",
+            COST_MODE="ZERO_BUDGET", ENABLE_YOUTUBE_SHORTS="true", ENABLE_INSTAGRAM_REELS="false",
+            ENABLE_YOUTUBE_LONG_VIDEO="false", ENABLE_AUTONOMOUS_PUBLISHING="true", PRODUCTION_PHASE="PHASE_3",
+            AUTOMATION_STATE_GIT="", GEMINI_API_KEY=""))
+        self.enterContext(patch.object(delivery, "BUNDLE", self.root / "bundle"))
+        self.enterContext(patch.object(delivery, "JOURNAL", self.root / "journal.json"))
+        self.enterContext(patch("studio.config.TEMP_DIR", self.root))
+        self.enterContext(patch("studio.Manager.guard"))
+
+    def test_import_without_google_genai(self):
+        subprocess.run([sys.executable, "-c", """
+import sys
+sys.modules['google.genai'] = None
+import studio, gemini_engine, instagram_story_engine
+assert gemini_engine.GeminiEngine().client is None
+assert instagram_story_engine.InstagramStoryEngine().client is None
+"""], check=True)
+
+    def test_dynamic_season_and_continuity(self):
+        engine = instagram_story_engine.InstagramStoryEngine()
+        engine.state_file = self.root / "season.json"
+        with patch.object(engine, "generate_series_outline", return_value={
+                "parts": [{"part_number": 1}], "one_line_hook": "A new clue"}) as write, \
+                patch("first_season.outline", side_effect=AssertionError):
+            self.assertEqual(engine.ensure_active_series(), engine.ensure_active_series())
+            write.assert_called_once()
+
+    def test_outage_budget_and_circuit_persist(self):
+        with patch("studio_ai._ollama", side_effect=[TimeoutError(), "ok", "ok"]) as send:
+            for _ in range(2):
+                self.assertEqual(gemini_engine._generate_with_retry(None, "local", "test"), "ok")
+            with self.assertRaises(WaitingForProvider):
+                ai.invoke("writer", {})
+            self.assertEqual([c.args[0] for c in send.call_args_list], ["writer", "backup", "backup"])
+        with closing(sqlite3.connect(self.root / "usage.db")) as db:
+            self.assertEqual(db.execute("SELECT count(*),sum(fallback) FROM calls").fetchone(), (3, 2))
+
+    def test_limits_reset_independently(self):
+        limits = dict(minute=1, day=2, month=3)
+        def charge(t):
+            return ai.reserve("voice", "speech", limits, False, t)
+        self.assertEqual([charge(t) for t in (0, 30, 62, 122, 86400, 86500, 32*86400)],
+                         [True, False, True, False, True, False, True])
+
+    def test_approval_requires_independent_model_and_moderation(self):
+        card = json.dumps(dict(scores=dict.fromkeys(editorial_review.CRITERIA, 9),
+                               warnings=[], unsupported_claims=[], fixes=[]))
+        with patch("studio_ai._ollama", side_effect=[card, '{"safe":false,"issues":["copied"]}']) as ask, \
+                self.assertRaises(RejectedOutput):
+            editorial_review.approve(gemini_engine.GeminiEngine(), "fiction", {}, {}, Mock(), factual=False)
+        self.assertEqual([c.args[0] for c in ask.call_args_list], ["editor", "moderation"])
+        policy = ai.policy()
+        policy["limits"]["editor"]["digest"] = "backup"
+        with patch.dict(os.environ, STUDIO_POLICY=json.dumps(policy)), self.assertRaises(ValueError):
+            ai.policy()
+
+    def test_restore_verified_media_or_stop(self):
+        path = self.root / "track.wav"
+        path.write_bytes(b"original")
+        def recover():
+            return campaign.stage("audio", "a", self.fail, lambda _: [path])
+        campaign.stage("audio", "a", lambda: "done", lambda _: [path])
+        path.write_bytes(b"changed")
+        self.assertEqual(recover(), "done")
+        self.assertEqual(path.read_bytes(), b"original")
+        (self.root / ai.file_digest(path)).write_bytes(b"bad")
+        with self.assertRaises(ValueError):
+            recover()
+
+    def test_scoring_pause_does_not_shift_timing(self):
+        cues = score_cues([SimpleNamespace(visual_shots=[(0, 4), (1, 5)])],
+                          [{}, {"beat": "surprise"}], "playful")
+        self.assertEqual(sum(t for t, _ in cues), 9)
+        self.assertIn((.45, "silence"), cues)
+
+    def test_only_bad_motion_repaired_and_rechecked_before_speech(self):
+        motion = dict(set="workbench", move="locked", layers=[
+            dict(name="hand", art="hand", poses=[[130, 330, 1, 0], [325, 350, 1, 0]]),
+            dict(name="ball", art="E 334455 0 0 43 43", poses=[[300, 340, 1, 0], [260, 420, 1, 0]])])
+        scenes = [dict(narration="First", motion=motion), dict(narration="Second", motion={})]
+        with patch("studio_ai.generate", return_value=json.dumps(motion)) as ask:
+            ai.repair_motion(scenes)
+        ask.assert_called_once()
+        self.assertIs(scenes[0]["motion"], motion)
+        self.assertEqual(scenes[1], dict(narration="Second", motion=motion))
+        with patch("studio_ai.generate", return_value="{}") as ask, self.assertRaises(RejectedOutput):
+            ai.repair_motion([dict(narration="Bad motion")])
+        ask.assert_called_once()
+
+    def test_local_review_receives_real_path_not_script_only(self):
+        video = self.root / "film.mp4"
+        video.write_bytes(b"test")
+        card = json.dumps(dict(scores={k: dict(score=10, observation="0:02") for k in render_review.DIMENSIONS},
+                               defects=["misleading image"]))
+        captions = video.with_suffix(".ta.srt")
+        captions.write_text("words")
+        with patch("render_review.check_encoding", return_value=60), patch("render_review.playback_proxies"), \
+                patch("render_review.check_scene_motion"), patch("render_review._review_asset") as upload, \
+                patch("studio_ai._worker", return_value=card) as worker, self.assertRaises(RejectedOutput):
+            render_review.playback_proxies.return_value = {}
+            render_review.review_export(video, "short", {}, captions)
+        upload.assert_not_called()
+        self.assertEqual(worker.call_args.args[1]["video"], str(video.resolve()))
+
+    def test_recovery_timer_does_not_claim_new_day(self):
+        with patch.dict(os.environ, STUDIO_RECOVERY="true"), patch.object(delivery, "facts_short") as make:
+            self.assertIsNone(studio.prepare({}, daily_cycle.scheduled_time("2026-12-31"), "retry"))
+            make.assert_not_called()
+
+    def test_sandbox_cannot_deliver(self):
+        with patch.object(delivery, "deliver") as deliver, self.assertRaises(ValueError):
+            studio.publish({"approved_manifest": "valid"}, "valid")
+        deliver.assert_not_called()
+
+    def test_feedback_needs_comparable_measured_history(self):
+        now = daily_cycle.scheduled_time("2026-12-31")
+        rows = {str(i): dict(platform="YouTube", content_type="Short", category="Space",
+                 media_id=str(i), published=daily_cycle.scheduled_time(f"2026-12-{10+i}").isoformat())
+                for i in range(4)}
+        with patch.dict(os.environ, DRY_RUN="false"), patch.object(studio.config, "STATE_DIR", self.root), \
+                patch("studio_feedback.measure", side_effect=[
+                    dict(avg_percentage_viewed=p) for p in (30, 85, 84, 86)]) as ask:
+            for _ in range(2):
+                studio_feedback.collect({"studio_publications": rows}, now)
+            self.assertEqual(ask.call_count, 4)
+            self.assertIn("shorter setup", creative_hint("YouTube", "Short", "Space"))
+            self.assertEqual(creative_hint("YouTube", "documentary", "Space"), "")
+
+    def test_freeze_resume_and_tamper_before_publication(self):
+        journal = {}
+        now = daily_cycle.scheduled_time("2026-12-31")
+        def build(day, journal):
+            folder = delivery.BUNDLE
+            master = folder / "short.mp4"
+            master.write_bytes(b"movie")
+            sha = ai.file_digest(master)
+            for lang in ("ta", "en"):
+                (folder / f"short.{lang}.srt").write_text("cues")
+            report = dict(status="APPROVED", role="short", sha256=sha, defects=[],
+                          scores={k: dict(score=10, observation="1s") for k in render_review.DIMENSIONS})
+            (folder / "short.review.json").write_text(json.dumps(report))
+            package = dict(video_sha256=sha, recommended_title="fixture", description="fixture", category_id="27",
+                           video_tags=[], seo_quality_score=dict.fromkeys(seo_package.CRITERIA, 10))
+            seo = folder / "short.seo.json"
+            seo.write_text(json.dumps(package))
+            sheet = dict(topic="A question", category="Science", FINAL_APPROVED_SCRIPT="A script",
+                         FINAL_APPROVED_SCENE_PLAN=["shot"], QUALITY_SCORECARD=dict.fromkeys(studio.CRITERIA, 9),
+                         evidence=["notes"], sources=["a", "b"], footage=[dict(source="test", license="own", sha256=sha)])
+            (folder / "short-production.json").write_text(json.dumps(sheet))
+            return dict(**seo_package.upload_fields("short", package), sha256=sha,
+                        seo_sha256=ai.file_digest(seo), sidecars=delivery.release_sidecars("short"))
+        with patch.dict(os.environ, DRY_RUN="false"), patch("studio.check_encoding"), \
+                patch.object(delivery, "validate"), patch("studio.validate_subtitles"), \
+                patch.object(delivery, "facts_short", side_effect=build) as generate, \
+                patch.object(delivery, "deliver") as send:
+            digest = studio.prepare(journal, now, "first")
+            restored = delivery.read(delivery.JOURNAL)
+            self.assertEqual(studio.prepare(restored, now, "second"), digest)
+            generate.assert_called_once()
+            studio.publish(restored, digest)
+            send.assert_called_once()
+            (delivery.BUNDLE / "short.en.srt").write_text("tampered")
+            with self.assertRaisesRegex(ValueError, "sidecar"):
+                studio.publish(restored, digest)
+            send.assert_called_once()

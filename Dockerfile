@@ -16,7 +16,7 @@ RUN apt-get update && apt-get install -y \
 WORKDIR /app
 
 # Copy requirements
-COPY requirements.txt .
+COPY requirements.txt requirements-studio.txt ./
 
 # Install Python dependencies
 RUN --mount=type=secret,id=build_ca \

@@ -7,12 +7,12 @@ import math
 import re
 import subprocess
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from fractions import Fraction
 from pathlib import Path
 
 import numpy as np
-from google.genai import types
+import studio_ai
 
 import config
 from gemini_engine import GeminiEngine, _clean_json, _generate_with_retry
@@ -239,8 +239,10 @@ def review_export(path, role, production, captions, *, portraits=None):
     if not captions.is_file():
         raise ValueError("Missing speech-derived bilingual captions; regenerate this export")
     engine = GeminiEngine()
-    before_upload(CREATIVE)
-    with _review_asset(engine.client.files, path) as asset:
+    if not studio_ai.active():
+        before_upload(CREATIVE)
+    media = nullcontext(path) if studio_ai.active() else _review_asset(engine.client.files, path)
+    with media as asset:
         translation = path.with_suffix(".en.srt")
         prompt = ("Review the attached complete rendered video including its audio, not the script in isolation. "
                   "Compare the English SRT with the spoken Tamil for meaning, numbers, names and negations. "
@@ -270,7 +272,7 @@ def review_export(path, role, production, captions, *, portraits=None):
                           "Report substitutions or uncertain identity as defects.")
             for name, image in (portraits or {}).items():
                 inputs.extend([f"Reference character: {name}",
-                               types.Part.from_bytes(data=base64.b64decode(image), mime_type="image/jpeg")])
+                               studio_ai.part(base64.b64decode(image), "image/jpeg")])
         raw = _generate_with_retry(engine.client, engine.model_name, inputs,
                                    fallback_models=engine.fallback_models, route_kind="av_review",
                                    response_schema=schema, validate_response=_scorecard,

@@ -2,7 +2,7 @@ name: Daily YouTube + Instagram Automation
 on:
   push:
     branches: [main]
-    paths: ['**.py', 'requirements.txt', 'animation/**', '.github/workflows/generate_video.yml']
+    paths: ['**.py', 'requirements*.txt', 'animation/**', '.github/workflows/generate_video.yml']
   schedule:
     - cron: '30 15 * * *'
       timezone: Asia/Kolkata
@@ -23,7 +23,7 @@ concurrency:
 
 jobs:
   deployment-check:
-    if: github.event_name == 'push'
+    if: github.event_name == 'push' && vars.STUDIO_MODE != 'local'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -48,7 +48,7 @@ jobs:
           fi
           exit "$failed"
   deliver:
-    if: github.event_name != 'push' && github.ref_name == github.event.repository.default_branch && (inputs.dry_run || (!inputs.resume_staging && vars.ENABLE_VALIDATED_PRODUCTION == 'true'))
+    if: vars.STUDIO_MODE != 'local' && github.event_name != 'push' && github.ref_name == github.event.repository.default_branch && (inputs.dry_run || (!inputs.resume_staging && vars.ENABLE_VALIDATED_PRODUCTION == 'true'))
     runs-on: ubuntu-latest
     timeout-minutes: 240
     outputs:
@@ -268,8 +268,6 @@ jobs:
         id: preflight
         if: env.DRY_RUN == 'true' && steps.plan.outputs.mode == 'new'
         env:
-          STAGING_PILOT_DRAFT: ${{ secrets.STAGING_PILOT_DRAFT }}
-          REVIEWED_PILOT_SHA256: ${{ vars.REVIEWED_PILOT_SHA256 }}
           PRODUCTION_GEMINI_PROJECT_ID: ${{ vars.PRODUCTION_GEMINI_PROJECT_ID }}
           GEMINI_API_KEY: ${{ secrets.STAGING_GEMINI_API_KEY }}
           PEXELS_API_KEY: ${{ secrets.PEXELS_API_KEY }}
@@ -298,7 +296,6 @@ jobs:
         id: admit
         if: steps.plan.outputs.mode == 'new' || steps.plan.outputs.mode == 'resume'
         env:
-          REVIEWED_PILOT_SHA256: ${{ inputs.dry_run && vars.REVIEWED_PILOT_SHA256 || '' }}
           REVIEWED_EDITORIAL_BENCHMARK: ${{ inputs.dry_run && secrets.REVIEWED_EDITORIAL_BENCHMARK || '' }}
           GEMINI_API_KEY: ${{ secrets[inputs.dry_run && 'STAGING_GEMINI_API_KEY' || 'GEMINI_API_KEY'] }}
           CHECKPOINT_STORAGE: ${{ secrets.CHECKPOINT_STORAGE }}
@@ -331,8 +328,6 @@ jobs:
         if: steps.plan.outputs.mode == 'new' && steps.admit.outputs.ready == 'true'
         uses: actions/github-script@v8
         env:
-          STAGING_PILOT_DRAFT: ${{ inputs.dry_run && secrets.STAGING_PILOT_DRAFT || '' }}
-          REVIEWED_PILOT_SHA256: ${{ inputs.dry_run && vars.REVIEWED_PILOT_SHA256 || '' }}
           REVIEWED_EDITORIAL_BENCHMARK: ${{ inputs.dry_run && secrets.REVIEWED_EDITORIAL_BENCHMARK || '' }}
           NODE_PATH: ${{ runner.temp }}/checkpoints/node_modules
           GH_TOKEN: ${{ github.token }}
