@@ -15,6 +15,7 @@ from checkpoint_storage import PREFIX, store
 from daily_state import _cipher, decrypt_snapshot
 from scripts.cloud_models import SNAPSHOTS
 from speech_verification import comparison, tokens
+from tamil_asr_probe import REPO, REVISION, second_reading
 
 
 CASES = {
@@ -27,6 +28,7 @@ CASES = {
 }
 NAME = "speech-rehearsal.json"
 LIMIT = 8 * 1024 * 1024
+SPEAKERS = ("Jaya", "Kavitha")
 
 
 def worker(python, **job):
@@ -54,21 +56,60 @@ def assess(text, encoded, cues):
     for cue in cues:
         timing &= end <= cue["start"] < cue["end"] <= duration + 0.1 and bool(cue["text"].strip())
         end = cue["end"]
-    exact = tokens(text) == tokens(heard)
+    expected, actual = tokens(text), tokens(heard)
+    issues = []
+    if expected != actual:
+        issues.append("transcript")
+    if [w for w in expected if w.isdecimal()] != [w for w in actual if w.isdecimal()]:
+        issues.append("numbers")
+    if [w for w in expected if w.isascii() and w.isalpha()] != [w for w in actual if w.isascii() and w.isalpha()]:
+        issues.append("English")
+    if not timing:
+        issues.append("timing")
+    if peak == 0 or peak >= 32767:
+        issues.append("silence" if not peak else "clipping")
+    rms = float(np.sqrt(np.mean(samples.astype(np.float64)**2)))
+    if rms < 100:
+        issues.append("low level")
     return dict(wav=encoded, sha256=hashlib.sha256(raw).hexdigest(), duration=round(duration, 3),
-                peak=peak, transcript=heard, comparison=comparison(text, heard),
-                matched=exact and timing and 0 < peak < 32767)
+                peak=peak, rms=round(rms, 2), transcript=heard, comparison=comparison(text, heard),
+                cues=cues, issues=issues, matched=not issues)
 
 
-def rehearse():
-    results = {}
-    for case, (text, style) in CASES.items():
+def audition(case, speaker):
+    text, style = CASES[case]
+    history = []
+    for attempt in range(2):
+        if attempt:
+            style += " She articulates each word distinctly at a slightly slower pace with natural pauses."
         wav = worker(os.environ["STUDIO_SPEECH_PYTHON"], role="speech", model="indic-parler",
-                     text=text, speaker="Jaya", style=style)
+                     text=text, speaker=speaker, style=style)
         cues = worker(os.environ["STUDIO_ASR_PYTHON"], role="asr", model="whisper-ta", audio=wav)
-        results[case] = assess(text, wav, json.loads(cues))
-    return dict(kind="speech-test-only", revision=os.environ["GITHUB_SHA"], speaker="Jaya",
-                models={k: SNAPSHOTS[k] for k in ("indic-parler", "description", "whisper-ta")},
+        item = assess(text, wav, json.loads(cues))
+        if case != "mixed":
+            other = second_reading(wav, os.environ["STUDIO_SPEECH_PYTHON"])
+            item["ctc_transcript"] = other
+            if tokens(other) != tokens(text):
+                item["issues"].append("Tamil ASR")
+            if tokens(other) != tokens(item["transcript"]):
+                item["issues"].append("ASR disagreement")
+        item["matched"] = not item["issues"]
+        history.append({k: item[k] for k in ("sha256", "issues", "peak", "duration")})
+        if item["matched"]:
+            break
+    item["attempts"] = history
+    return item
+
+
+def rehearse(speaker):
+    if speaker not in SPEAKERS:
+        raise ValueError("Unknown audition voice")
+    results = {}
+    for case in CASES:
+        results[case] = audition(case, speaker)
+    return dict(kind="speech-test-only", revision=os.environ["GITHUB_SHA"], speaker=speaker,
+                models={**{k: SNAPSHOTS[k] for k in ("indic-parler", "description", "whisper-ta")},
+                        "tamil-ctc": [REPO, REVISION]},
                 cases=results)
 
 
@@ -99,17 +140,36 @@ def restore(digest, folder):
 if __name__ == "__main__":
     os.umask(0o077)
     if sys.argv[1:] == ["run"]:
-        Path(os.environ["SPEECH_REPORT"]).write_text(json.dumps(rehearse(), ensure_ascii=False))
+        for voice in SPEAKERS:
+            report = rehearse(voice)
+            target = Path(os.environ["SPEECH_REPORT"] + voice)
+            temporary = target.with_suffix(".tmp")
+            temporary.write_text(json.dumps(report, ensure_ascii=False))
+            temporary.replace(target)
     elif sys.argv[1:] == ["archive"]:
-        report = json.loads(Path(os.environ["SPEECH_REPORT"]).read_text())
-        digest = archive(report)
-        with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
-            print("### Tamil speech test only - no release", file=summary)
-            print("Encrypted report SHA-256:", digest, file=summary)
-            for key, item in report["cases"].items():
-                print(f"- {key}: {'match' if item['matched'] else 'hold'}", file=summary)
-        if not all(item["matched"] for item in report["cases"].values()):
-            raise SystemExit("Speech mismatch or invalid recording; candidate held")
+        held = []
+        for voice in SPEAKERS:
+            target = Path(os.environ["SPEECH_REPORT"] + voice)
+            if not target.is_file():
+                held.append(voice)
+                continue
+            report = json.loads(target.read_text())
+            if (report["speaker"] != voice or report["revision"] != os.environ["GITHUB_SHA"]
+                    or report["cases"].keys() != CASES.keys()):
+                raise ValueError("Incomplete audition")
+            digest = archive(report)
+            with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
+                print(f"### {voice} speech test only - no release", file=summary)
+                print("Encrypted report SHA-256:", digest, file=summary)
+                for key, item in report["cases"].items():
+                    status = "match" if item["matched"] else "hold: " + ", ".join(item["issues"])
+                    line = f"{voice} / {key}: {status} ({len(item['attempts'])} takes)"
+                    print("- " + line, file=summary)
+                    print("::notice::" + line)
+            if not all(item["matched"] for item in report["cases"].values()):
+                held.append(voice)
+        if held:
+            raise SystemExit("Speech candidates held: " + ", ".join(held))
     elif len(sys.argv) == 4 and sys.argv[1] == "restore":
         restore(sys.argv[2], Path(sys.argv[3]))
     else:

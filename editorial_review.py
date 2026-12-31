@@ -2,6 +2,7 @@
 import hashlib
 import json
 import re
+from urllib.parse import urlsplit
 
 import campaign
 import studio_ai
@@ -100,7 +101,8 @@ def claim_prompt(scenes, notes):
             "Tamil compound nouns that imply an unverified subtype, material or construction method. "
             "Reject swapped measurements even if all digits match. Do not substitute a narrower concept, "
             "omit a material caveat or invent explanations. If evidence_ids are supplied and nonempty, "
-            "use only those sources. Use no_claim only for a transition or question asserting nothing. "
+            "audit and cite every listed ID exactly once, with no extra sources. "
+            "Use no_claim only for a transition or question asserting nothing. "
             "Mark unsupported or uncertain claims unsupported and list precise issues. DATA:\n" +
             json.dumps({"notes": dict(enumerate(notes)), "scenes": dict(enumerate(scenes))}, ensure_ascii=False))
 
@@ -109,6 +111,26 @@ def _numbers(text):
     # Ignore Tamil case suffixes attached to digits, not decimal points or percentages.
     normalized = " ".join(tokens(re.sub(r"(?<=\d),(?=\d{3}\b)", "", text)))
     return set(re.findall(r"[+-]?\d+(?:\.\d+)?%?", normalized))
+
+
+def check_short_sources(scenes, evidence, sources):
+    """Count only source hosts actually cited by the approved shots."""
+    hosts = set()
+    for scene in scenes:
+        for index in scene.get("evidence_ids", []):
+            if type(index) is not int or not 0 <= index < len(evidence):
+                raise RejectedOutput("Invalid Short citation")
+            note = evidence[index]
+            if not note["note"].strip() or not note["sources"]:
+                raise RejectedOutput("Unlinked Short evidence")
+            for url in note["sources"]:
+                parsed = urlsplit(url)
+                if url not in sources or parsed.scheme != "https" or not parsed.hostname:
+                    raise RejectedOutput("Unknown Short source")
+                host = parsed.hostname.rstrip(".").removeprefix("www.")
+                hosts.add("wikipedia.org" if host.endswith(".wikipedia.org") else host)
+    if len(hosts) < 2:
+        raise RejectedOutput("Short needs cited evidence from at least two distinct source hosts")
 
 
 def claim_issues(raw, scenes, notes):
@@ -131,7 +153,7 @@ def claim_issues(raw, scenes, notes):
             elif status == "no_claim":
                 if ids or required or numbers:
                     fixes.append([i, "Cannot omit evidence for this scene"])
-            elif not ids or (required and not set(ids).issubset(required)):
+            elif not ids or len(set(ids)) != len(ids) or (required and set(ids) != set(required)):
                 fixes.append([i, "Missing or unrelated evidence references"])
             elif numbers - _numbers(" ".join(notes[j] for j in ids)):
                 fixes.append([i, "Measurement missing from cited evidence"])
@@ -165,6 +187,8 @@ def approve(engine, brand, draft, context, revise, *, factual, vertical=False):
             notes = [item["note"] for item in context["evidence"]]
             scenes = [{k: s[k] for k in ("narration", "overlay_text", "evidence_ids") if k in s}
                       for s in draft["scenes"]]
+            if vertical:
+                check_short_sources(scenes, context["evidence"], context["sources"])
             if not scenes or not all(isinstance(note, str) and note.strip() for note in notes):
                 raise RejectedOutput("Missing factual production data")
             raw = request(engine, claim_prompt(scenes, notes), response_schema=_CLAIM_SCHEMA, editorial=True)

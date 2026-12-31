@@ -12,7 +12,7 @@ import daily_cycle
 import daily_delivery as delivery
 import studio_ai
 from daily_state import save
-from editorial_review import CRITERIA
+from editorial_review import CRITERIA, check_short_sources
 from render_review import check_encoding, validate_subtitles
 from resilience import Manager, RejectedOutput, WaitingForProvider
 from seo_package import CRITERIA as SEO_CRITERIA
@@ -71,13 +71,12 @@ def verify(plan, role):
                 or pending.get("FINAL_APPROVED_SCRIPT") != production["FINAL_APPROVED_SCRIPT"])):
             raise ValueError("Episode handoff changed")
     elif role == "short":
-        if not production.get("evidence") or len(set(production.get("sources", []))) < 2:
-            raise ValueError("Missing Short evidence")
+        check_short_sources(production["FINAL_APPROVED_SCENE_PLAN"], production["evidence"], production["sources"])
     elif not production["topic"].get("evidence") or len(production["FINAL_METADATA"]["chapters"]) < 2:
         raise ValueError("Incomplete documentary evidence or chapter arc")
     delivery.approved_hash(plan, role)
     delivery.validate(master, role != "long")
-    validate_subtitles(master)
+    validate_subtitles(master, production["FINAL_APPROVED_SCENE_PLAN"], story=role == "vertical")
     check_encoding(master, role)
 
 

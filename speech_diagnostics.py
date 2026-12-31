@@ -4,8 +4,6 @@ import hashlib
 import json
 import os
 import re
-import subprocess
-import sys
 from difflib import SequenceMatcher
 from pathlib import Path
 
@@ -13,15 +11,7 @@ from checkpoint_storage import PREFIX
 from daily_state import decrypt_snapshot
 from speech_rehearsal import CASES, NAME
 from speech_verification import tokens
-
-
-def second_reading(encoded):
-    env = dict(PATH=os.environ["PATH"], HOME=os.environ["HOME"], HF_HUB_OFFLINE="1",
-               TRANSFORMERS_OFFLINE="1", OMP_NUM_THREADS="2")
-    result = subprocess.run([sys.executable, str(Path(__file__).with_name("tamil_asr_probe.py")),
-                             "read", os.environ["TAMIL_ASR_DIR"]], input=encoded, text=True,
-                            capture_output=True, check=True, timeout=180, env=env)
-    return json.loads(result.stdout)
+from tamil_asr_probe import second_reading
 
 
 def numbers(words):

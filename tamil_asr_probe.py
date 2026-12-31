@@ -1,6 +1,7 @@
 """Diagnostic-only Tamil CTC worker. No prompt, expected text or release decisions."""
 import base64
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -14,6 +15,14 @@ REPO = "Anujgr8/wav2vec2-Tamil-large-xlsr53"
 REVISION = "68236dbb4f469bf7cd29ee8f828f5ddbbb4c26bc"
 FILES = {"config.json", "model.safetensors", "preprocessor_config.json", "vocab.json",
          "tokenizer_config.json", "special_tokens_map.json", "added_tokens.json"}
+
+
+def second_reading(encoded, python=sys.executable):
+    env = dict(PATH=os.environ["PATH"], HOME=os.environ["HOME"], HF_HUB_OFFLINE="1",
+               TRANSFORMERS_OFFLINE="1", OMP_NUM_THREADS="2")
+    result = subprocess.run([python, str(Path(__file__).resolve()), "read", os.environ["TAMIL_ASR_DIR"]],
+                            input=encoded, text=True, capture_output=True, check=True, timeout=180, env=env)
+    return json.loads(result.stdout)
 
 
 def provision(folder):

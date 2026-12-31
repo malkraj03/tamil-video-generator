@@ -2,6 +2,8 @@ import base64
 import io
 import json
 import os
+import runpy
+import sys
 import tempfile
 import unittest
 import wave
@@ -80,11 +82,46 @@ class SpeechRehearsalTests(unittest.TestCase):
 
     def test_only_recording_goes_to_blind_recognizer(self):
         with patch.dict(os.environ, STUDIO_SPEECH_PYTHON="tts", STUDIO_ASR_PYTHON="asr", GITHUB_SHA="test"), \
-                patch.object(trial, "worker", side_effect=[recording(), "[]"] * len(trial.CASES)) as worker:
-            report = trial.rehearse()
+                patch.object(trial, "second_reading", return_value=""), \
+                patch.object(trial, "worker", side_effect=[recording(), "[]"] * (2*len(trial.CASES))) as worker:
+            report = trial.rehearse("Jaya")
         self.assertTrue(all(not row["matched"] for row in report["cases"].values()))
+        self.assertEqual(worker.call_count, 4*len(trial.CASES))
         for call in worker.call_args_list[1::2]:
             self.assertEqual(set(call.kwargs), {"role", "model", "audio"})
+
+    def test_repair_only_failed_clip_without_changing_text_or_voice(self):
+        def transcript(text):
+            return json.dumps([dict(start=0, end=1, text=text)])
+        measurement, story, mixed = [v[0] for v in trial.CASES.values()]
+        takes = [recording(), transcript(measurement), recording(), transcript(measurement),
+                 recording(), transcript(story), recording(), transcript(mixed)]
+        with patch.dict(os.environ, STUDIO_SPEECH_PYTHON="tts", STUDIO_ASR_PYTHON="asr", GITHUB_SHA="test"), \
+                patch.object(trial, "second_reading", side_effect=["22", measurement, story]), \
+                patch.object(trial, "worker", side_effect=takes) as worker:
+            report = trial.rehearse("Kavitha")
+        calls = [call.kwargs for call in worker.call_args_list[::2]]
+        self.assertEqual([c["text"] for c in calls], [measurement, measurement, story, mixed])
+        self.assertTrue(all(c["speaker"] == "Kavitha" for c in calls))
+        self.assertNotEqual(calls[0]["style"], calls[1]["style"])
+        self.assertIn("ASR disagreement", report["cases"]["measurement"]["attempts"][0]["issues"])
+        self.assertTrue(all(c["matched"] for c in report["cases"].values()))
+
+    def test_missing_second_voice_preserves_first_without_passing(self):
+        report = dict(kind="speech-test-only", speaker="Jaya", revision="test",
+                      cases={case: dict(matched=True, attempts=[{}]) for case in trial.CASES})
+        with tempfile.TemporaryDirectory() as root:
+            prefix = str(Path(root) / "trial-")
+            summary = Path(root) / "summary"
+            Path(prefix + "Jaya").write_text(json.dumps(report))
+            with patch.dict(os.environ, SPEECH_REPORT=prefix, GITHUB_SHA="test",
+                            GITHUB_STEP_SUMMARY=str(summary), STATE_ENCRYPTION_KEY="test"), \
+                    patch.object(sys, "argv", ["speech_rehearsal.py", "archive"]), \
+                    patch("checkpoint_storage.store", return_value=trial.PREFIX + b"a"*64) as put, \
+                    self.assertRaisesRegex(SystemExit, "Kavitha"):
+                runpy.run_module("speech_rehearsal", run_name="__main__")
+            put.assert_called_once()
+            self.assertIn("a"*64, summary.read_text())
 
     def test_encrypted_report_round_trip_and_wrong_key(self):
         sample = trial.assess("hello", recording(), [])

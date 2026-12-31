@@ -138,6 +138,14 @@ assert instagram_story_engine.InstagramStoryEngine().client is None
         with patch.dict(os.environ, STUDIO_POLICY=json.dumps(policy)), self.assertRaises(ValueError):
             ai.policy()
 
+    def test_short_needs_cited_sources_not_just_a_bibliography(self):
+        urls = ["https://en.wikipedia.org/a", "https://ta.wikipedia.org/b", "https://science.nasa.gov/moon"]
+        evidence = [dict(note="facts", sources=[url]) for url in urls]
+        for refs in ([0], [0, 1], [0, -1], [0, True]):
+            with self.assertRaises(RejectedOutput):
+                editorial_review.check_short_sources([dict(evidence_ids=refs)], evidence, urls)
+        editorial_review.check_short_sources([dict(evidence_ids=[0, 2])], evidence, urls)
+
     def test_claim_audit_rejects_incomplete_checks_and_unlinked_digits(self):
         notes = ["In 1990 there were 12 wells.", "In 2020 there were 7 wells."]
         scenes = [dict(narration="1990ல் பன்னிரண்டு கிணறுகள்.", evidence_ids=[0])]
@@ -280,8 +288,10 @@ assert instagram_story_engine.InstagramStoryEngine().client is None
             seo = folder / "short.seo.json"
             seo.write_text(json.dumps(package))
             sheet = dict(topic="A question", category="Science", FINAL_APPROVED_SCRIPT="A script",
-                         FINAL_APPROVED_SCENE_PLAN=["shot"], QUALITY_SCORECARD=dict.fromkeys(studio.CRITERIA, 9),
-                         evidence=["notes"], sources=["a", "b"], footage=[dict(source="test", license="own", sha256=sha)])
+                         FINAL_APPROVED_SCENE_PLAN=[dict(narration="A script", evidence_ids=[0, 1])],
+                         QUALITY_SCORECARD=dict.fromkeys(studio.CRITERIA, 9),
+                         evidence=[dict(note="facts", sources=[url]) for url in ("https://a.org", "https://b.org")],
+                         sources=["https://a.org", "https://b.org"], footage=[dict(source="test", license="own", sha256=sha)])
             (folder / "short-production.json").write_text(json.dumps(sheet))
             return dict(**seo_package.upload_fields("short", package), sha256=sha,
                         seo_sha256=ai.file_digest(seo), sidecars=delivery.release_sidecars("short"))

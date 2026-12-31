@@ -168,7 +168,7 @@ class AuditTests(unittest.TestCase):
             with patch("render_review.streams", return_value=(v, a)):
                 self.assertEqual(check_encoding("fixture", role), 50)
             for video, audio in ((dict(v, avg_frame_rate="1/1"), a), (dict(v, codec_name="mpeg4"), a),
-                                 (v, dict(a, duration="49")), (v, dict(a, duration="nan"))):
+                                 (v, dict(a, start_time="0.4")), (v, dict(a, duration="49")), (v, dict(a, duration="nan"))):
                 with patch("render_review.streams", return_value=(video, audio)), self.assertRaises(ValueError):
                     check_encoding("fixture", role)
         with patch("render_review.streams", return_value=(dict(v, duration="95"), dict(a, duration="95"))):

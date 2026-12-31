@@ -167,6 +167,9 @@ class ReadinessTests(unittest.TestCase):
         en.write_text(cue+"How?")
         with patch("render_review.streams", return_value=({"duration":4}, {"duration":4})):
             validate_subtitles(path)
+            validate_subtitles(path, [{"narration": "எப்படி?"}])
+            with self.assertRaisesRegex(ValueError, "approved scene"):
+                validate_subtitles(path, [{"narration": "எப்படி இல்லை?"}])
             for broken in ("", cue.replace("03,500", "03,000")+"How?", cue+"எப்படி?",
                            cue.replace("03,500", "05,000")+"How?", cue+"How?\n\n"+cue+"Again"):
                 en.write_text(broken)
@@ -176,6 +179,17 @@ class ReadinessTests(unittest.TestCase):
         with patch("render_review.streams", return_value=({"duration":12}, {"duration":12})), \
                 self.assertRaisesRegex(ValueError, "final speech"):
             validate_subtitles(path)
+
+    def test_decoded_master_rejects_black_and_frozen_picture(self):
+        path = self.root/"long.mp4"
+        path.with_suffix(".en.srt").write_text("00:00:00,000 --> 00:00:05,000")
+        for color in ("black", "red"):
+            subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i",
+                            f"color={color}:s=320x180:r=24:d=5", "-f", "lavfi", "-i",
+                            "sine=frequency=440:duration=5", "-c:v", "libx264", "-c:a", "aac", str(path)],
+                           check=True)
+            with self.assertRaisesRegex(ValueError, "black or frozen"):
+                delivery.validate(path, False)
 
     def test_voice_gap_is_detected_before_recognition(self):
         path = self.root/"silent.wav"

@@ -18,6 +18,7 @@ import config
 from gemini_engine import GeminiEngine, _clean_json, _generate_with_retry
 from resilience import RejectedOutput, RoutesExhausted, WaitingForProvider, classify
 from production_budget import BudgetHold, CREATIVE, before_upload
+from speech_verification import spoken_tokens
 
 DIMENSIONS = ("visual_quality", "scene_consistency", "character_consistency", "voice_naturalness",
               "pronunciation", "dialogue_clarity", "music_relevance", "sound_balance", "subtitles",
@@ -59,18 +60,20 @@ def check_encoding(path, role):
               "vertical": (config.INSTAGRAM_REEL_MIN_SECS, config.INSTAGRAM_REEL_MAX_SECS),
               "explainer": (60, 120)}[role]
     audio_duration = float(audio["duration"])
+    offset = float(video.get("start_time", 0)) - float(audio.get("start_time", 0))
     fps = Fraction(video["avg_frame_rate"])
     if (video["codec_name"] != "h264" or not 23 <= fps <= 60 or size not in sizes
             or video.get("sample_aspect_ratio") not in (None, "1:1", "N/A")
             or any(item.get("rotation") for item in video.get("side_data_list", []))
             or not limits[0] <= duration <= limits[1] or not math.isfinite(audio_duration)
-            or abs(duration-audio_duration) > .25
+            or not math.isfinite(offset) or abs(offset) > .1
+            or abs(duration-audio_duration) > .25 or abs(offset+duration-audio_duration) > .25
             or (audio["codec_name"], audio["channels"], int(audio["sample_rate"])) != ("aac", 2, 48000)):
         raise ValueError(f"{role}: final stream geometry, duration, sync or stereo AAC contract failed")
     return duration
 
 
-def validate_subtitles(path):
+def validate_subtitles(path, scenes=None, *, story=False):
     """Check both exported SRTs against the final streams, including any poster tail."""
     video, audio = streams(path)
     duration = min(float(video["duration"]), float(audio["duration"]))
@@ -84,6 +87,7 @@ def validate_subtitles(path):
     def timeline(language):
         text = path.with_suffix(f".{language}.srt").read_text(encoding="utf-8").strip()
         spans = []
+        phrases = []
         last = 0
         for number, block in enumerate(text.split("\n\n"), 1):
             index, times, phrase = block.split("\n", 2)
@@ -94,9 +98,14 @@ def validate_subtitles(path):
             if language == "en" and re.search(r"[\u0b80-\u0bff]", phrase):
                 raise ValueError("Untranslated English caption")
             spans.append((start, end))
+            phrases.append(phrase)
             last = end
         if duration-last > 5:
             raise ValueError("Missing final speech captions")
+        if language == "ta" and scenes is not None:
+            approved = " ".join(scene["narration"] for scene in scenes)
+            if not approved.strip() or spoken_tokens(" ".join(phrases), story) != spoken_tokens(approved, story):
+                raise ValueError("Final Tamil captions differ from approved scene narration")
         return spans
 
     if timeline("ta") != timeline("en"):

@@ -10,6 +10,7 @@ on:
       - studio_media.py
       - scripts/cloud_models.py
       - speech_verification.py
+      - tamil_asr_probe.py
 permissions:
   contents: read
 concurrency:
@@ -45,7 +46,8 @@ jobs:
           umask 077
           mkdir "$RUNNER_TEMP/models"
           echo "STUDIO_MODELS=$RUNNER_TEMP/models" >> "$GITHUB_ENV"
-          echo "SPEECH_REPORT=$RUNNER_TEMP/trial.json" >> "$GITHUB_ENV"
+          echo "SPEECH_REPORT=$RUNNER_TEMP/trial-" >> "$GITHUB_ENV"
+          echo "TAMIL_ASR_DIR=$RUNNER_TEMP/tamil-asr" >> "$GITHUB_ENV"
           echo "STUDIO_SPEECH_PYTHON=$RUNNER_TEMP/speech/bin/python" >> "$GITHUB_ENV"
           echo "STUDIO_ASR_PYTHON=$RUNNER_TEMP/asr/bin/python" >> "$GITHUB_ENV"
       - name: Install isolated CPU test dependencies
@@ -61,7 +63,8 @@ jobs:
           "$STUDIO_SPEECH_PYTHON" -c 'import parler_tts, soundfile; from transformers.convert_slow_tokenizer import import_protobuf; import_protobuf().ModelProto()'
           python -m venv "$RUNNER_TEMP/asr"
           "$STUDIO_ASR_PYTHON" -m pip install faster-whisper==1.2.1
-          python -c 'import shutil,sys;sys.exit(0 if shutil.disk_usage(sys.argv[1]).free >= 7*1024**3 else "Insufficient disk for verified weights")' "$RUNNER_TEMP"
+          python -c 'import shutil,sys;sys.exit(0 if shutil.disk_usage(sys.argv[1]).free >= 8*1024**3 else "Insufficient disk for verified weights")' "$RUNNER_TEMP"
+          python tamil_asr_probe.py provision "$TAMIL_ASR_DIR"
       - name: Verify pinned model snapshots
         env:
           CLOUD_ZERO_COST_CONFIRMED: ${{ vars.ENABLE_FREE_SPEECH_TEST }}
@@ -70,8 +73,10 @@ jobs:
           python scripts/cloud_models.py indic-parler
           python scripts/cloud_models.py whisper-ta
       - name: Synthesize test fixtures and transcribe independently
+        id: audition
         run: python speech_rehearsal.py run
       - name: Encrypt and verify private Supabase report before verdict
+        if: ${{ !cancelled() && (steps.audition.outcome == 'success' || steps.audition.outcome == 'failure') }}
         env:
           CHECKPOINT_STORAGE: ${{ secrets.CHECKPOINT_STORAGE }}
           STATE_ENCRYPTION_KEY: ${{ secrets.SPEECH_TEST_KEY }}

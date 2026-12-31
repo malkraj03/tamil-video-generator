@@ -80,8 +80,11 @@ def validate(path, vertical, captions=None):
     # Decode both streams, not just container metadata. Check the final mix too.
     proc = subprocess.run(["ffmpeg", "-nostdin", "-hide_banner", "-nostats", "-xerror",
                            "-i", str(path), "-map", "0:v:0", "-map", "0:a:0",
+                           "-vf", "scale=320:-2,blackdetect=d=1.5:pic_th=0.99,freezedetect=n=-60dB:d=4",
                            "-af", "loudnorm=print_format=json", "-f", "null", "-"],
                           capture_output=True, text=True, timeout=900, check=True)
+    if "black_start:" in proc.stderr or "lavfi.freezedetect.freeze_start:" in proc.stderr:
+        raise ValueError(f"Extended black or frozen picture: {path.name}")
     levels = json.JSONDecoder().raw_decode(proc.stderr[proc.stderr.rfind("{"):])[0]
     if not (-16 <= float(levels["input_i"]) <= -14 and float(levels["input_tp"]) <= -1):
         raise ValueError(f"Final audio outside release levels: {path.name}")

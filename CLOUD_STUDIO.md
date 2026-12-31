@@ -29,14 +29,21 @@ render farm. See [GitHub Actions terms](https://docs.github.com/en/site-policy/g
    Before merge, enable it **before** pushing a relevant speech change to
    `autonomous-local-studio`. When the workflow exists on the default branch,
    it can also be dispatched from Actions. Disable the flag to stop new runs.
-3. Standard public Linux CI downloads about 5.4 GB of pinned model files
+3. Standard public Linux CI downloads about 6.7 GB of pinned model files
    directly from the Hub per run after a disk check. The project keeps no
    weight cache or public audio artifacts. Speech synthesis and blind ASR run
    sequentially with offline model loading. Missing resources, access denial
    or timeout fail the run. Do not switch to paid runners or inference.
-4. On completion the single encrypted report (maximum 8 MiB) is uploaded to
-   Supabase and read back for integrity. The public summary includes only the
-   digest and case verdicts. Each completed attempt consumes storage, including
+   Jaya and Kavitha each read the same three clips. A failed clip gets one
+   clearer, slower retake without changing the script or speaker (12 takes
+   maximum). Whisper checks all clips; Tamil-only CTC must also agree on
+   the two Tamil clips and cannot adjudicate English. No majority vote.
+4. Each completed voice gets an encrypted report (maximum 8 MiB each, 16 MiB
+   total) uploaded to Supabase and read back for integrity. Public notices and
+   summaries contain only speaker, case, take count, verdict codes and report
+   digests. A held candidate fails the test even if another voice passes.
+   The final take, private transcripts, cue times and attempt metrics are
+   retained. Each completed attempt consumes storage, including
    mismatches. Track usage against [Supabase limits](https://supabase.com/pricing).
    No automatic deletion. A failed download or crashed model may leave no report.
 5. To review audio privately in a trusted workspace with `requirements-studio.txt`
@@ -53,6 +60,16 @@ render farm. See [GitHub Actions terms](https://docs.github.com/en/site-policy/g
    silence and clipping hold the candidate. Even a perfect match is not proof
    of natural delivery, commercial rights or finished-video quality. No result
    can promote a model or publish a release.
+
+## Editorial and export holds
+
+Studio Shorts need evidence linked to shots from at least two HTTPS hosts;
+Wikipedia language editions count as one. This screens out unused references,
+not syndicated articles or shared ownership. The editor still needs to check
+independence and factual support. The studio also checks the final Tamil SRT
+against approved scene narration and rejects stream start skew over 100 ms.
+Delivery scans decoded video for 1.5 s of black or 4 s of frozen picture,
+including intentional long holds. These checks do not replace audiovisual review.
 
 ## Optional cluster deployment
 
