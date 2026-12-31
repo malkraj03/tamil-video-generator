@@ -2,7 +2,7 @@ import json
 import unittest
 from unittest.mock import Mock, patch
 
-from creative_rehearsal import CRITERIA, IncompleteGeneration, Reader, evaluate, screen, write_draft
+from creative_rehearsal import CRITERIA, IncompleteGeneration, Reader, evaluate, run, screen, write_draft
 
 
 class CreativeChecks(unittest.TestCase):
@@ -29,9 +29,30 @@ class CreativeChecks(unittest.TestCase):
         for lines in (["சாவி எங்கே?"], ["சாவி எங்கே?", "தேடினாள்.", "கிடைக்க"]):
             writer = Mock()
             writer.generate.return_value = json.dumps({"sentences": lines})
-            with self.assertRaises(ValueError):
+            with patch("builtins.print"), self.assertRaises(ValueError):
                 write_draft(writer, "key", "brief")
-            writer.generate.assert_called_once()
+            self.assertEqual(writer.generate.call_count, 2)
+
+    def test_format_retry_uses_only_diagnostic_and_original_brief(self):
+        writer = Mock()
+        lines = ["1990ல் 12 கிணறுகள் இருந்தன.", "2020ல் 7 கிணறுகள் இருந்தன.", "காரணம் தெரியவில்லை."]
+        writer.generate.side_effect = [json.dumps({"sentences": ["private text", *lines[1:]]}),
+                                       json.dumps({"sentences": lines})]
+        with patch("builtins.print") as notices:
+            self.assertEqual(write_draft(writer, "wells", "brief"), " ".join(lines))
+        self.assertIn("sentence 1: missing Tamil letters", str(notices.call_args))
+        self.assertNotIn("private text", str(notices.call_args_list) + str(writer.generate.call_args_list))
+
+    def test_held_draft_does_not_block_other_cases_or_pass_benchmark(self):
+        writer, editor = Mock(), Mock()
+        writer.generate.return_value = '{"sentences":[]}'
+        with patch("creative_rehearsal.Reader", side_effect=[writer, editor]), \
+                patch("creative_rehearsal.evidence_trial") as controls, patch("builtins.print"), \
+                self.assertRaisesRegex(SystemExit, "held"):
+            run(None)
+        self.assertEqual(writer.generate.call_count, 6)
+        editor.generate.assert_not_called()
+        controls.assert_called_once()
 
     def test_swapped_quantities_are_not_valid_even_with_all_digits(self):
         good = "1990ல் இந்த ஊரில் 12 கிணறுகள் இருந்தன. 2020ல் 7 கிணறுகள் மட்டுமே இருந்தன. ஏன் என்று தெரியவில்லை."
