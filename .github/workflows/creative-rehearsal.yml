@@ -5,7 +5,11 @@ on:
     branches: [autonomous-local-studio]
     paths:
       - .github/workflows/creative-rehearsal.yml
+      - creative_audition.py
       - creative_rehearsal.py
+      - editorial_review.py
+      - pilot_motion.py
+      - render_review.py
       - visual_rehearsal.py
       - test_creative_rehearsal.py
 permissions:
