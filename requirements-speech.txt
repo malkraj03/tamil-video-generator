@@ -1,0 +1,5 @@
+parler-tts==0.2.3
+soundfile
+# Parler's audiotools requires protobuf <5; newer SentencePiece bindings require runtime_version.
+protobuf==4.25.9
+sentencepiece==0.2.0

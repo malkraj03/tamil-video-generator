@@ -2,6 +2,7 @@
 !/*.py
 !requirements.txt
 !requirements-studio.txt
+!requirements-speech.txt
 !requirements-cloud.txt
 !config.json
 !assets/

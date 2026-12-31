@@ -6,6 +6,7 @@ on:
     paths:
       - .github/workflows/speech-rehearsal.yml
       - speech_rehearsal.py
+      - requirements-speech.txt
       - studio_media.py
       - scripts/cloud_models.py
       - speech_verification.py
@@ -55,7 +56,9 @@ jobs:
           python -m unittest test_speech_rehearsal -q
           python -m venv "$RUNNER_TEMP/speech"
           "$STUDIO_SPEECH_PYTHON" -m pip install --index-url https://download.pytorch.org/whl/cpu torch==2.8.0 torchaudio==2.8.0
-          "$STUDIO_SPEECH_PYTHON" -m pip install parler-tts==0.2.3 soundfile
+          "$STUDIO_SPEECH_PYTHON" -m pip install -r requirements-speech.txt
+          "$STUDIO_SPEECH_PYTHON" -m pip check
+          "$STUDIO_SPEECH_PYTHON" -c 'import parler_tts, soundfile; from transformers.convert_slow_tokenizer import import_protobuf; import_protobuf().ModelProto()'
           python -m venv "$RUNNER_TEMP/asr"
           "$STUDIO_ASR_PYTHON" -m pip install faster-whisper==1.2.1
           python -c 'import shutil,sys;sys.exit(0 if shutil.disk_usage(sys.argv[1]).free >= 7*1024**3 else "Insufficient disk for verified weights")' "$RUNNER_TEMP"

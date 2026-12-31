@@ -19,11 +19,12 @@ RUN --mount=type=secret,id=build_ca \
     if [ -f /run/secrets/build_ca ]; then export PIP_CERT=/run/secrets/build_ca; fi; \
     pip install -r requirements-studio.txt \
     && python -m venv /opt/asr && /opt/asr/bin/pip install faster-whisper==1.2.1
+COPY requirements-speech.txt .
 RUN --mount=type=secret,id=build_ca \
     if [ -f /run/secrets/build_ca ]; then export PIP_CERT=/run/secrets/build_ca; fi; \
     python -m venv /opt/speech && /opt/speech/bin/pip install \
     --index-url https://download.pytorch.org/whl/cpu torch==2.8.0 torchaudio==2.8.0 \
-    && /opt/speech/bin/pip install parler-tts==0.2.3 soundfile
+    && /opt/speech/bin/pip install -r requirements-speech.txt
 # Qwen passes an audioread FFmpeg decoder to librosa.load; librosa 1.0 removed that API.
 # TorchVision 0.23 still passes metadata_errors to av.open.
 RUN --mount=type=secret,id=build_ca \
@@ -34,7 +35,7 @@ RUN --mount=type=secret,id=build_ca \
         librosa==0.11.0 audioread==3.1.0 av==16.0.1
 USER studio
 RUN /opt/asr/bin/python -c 'import faster_whisper' \
-    && /opt/speech/bin/python -c 'import parler_tts, soundfile'
+    && /opt/speech/bin/python -c 'import parler_tts, soundfile; from transformers.convert_slow_tokenizer import import_protobuf; import_protobuf().ModelProto()'
 RUN --network=none /opt/av/bin/python - <<'PY'
 import subprocess
 import tempfile
