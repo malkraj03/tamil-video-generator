@@ -5,10 +5,34 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 from ada_trial import encode
-from creative_rehearsal import CRITERIA, MODELS, IncompleteGeneration, Reader, direct, evaluate, evidence_trial, run, screen, write_draft
+from creative_rehearsal import CRITERIA, MODELS, IncompleteGeneration, Reader, direct, evaluate, evidence_trial, probe_writer, run, screen, write_draft
+from editorial_review import claim_issues
 
 
 class CreativeChecks(unittest.TestCase):
+    def test_probe_rejects_repetition_and_bad_tokenizer_before_long_drafts(self):
+        writer = Mock()
+        writer.engine.token_eos.return_value = 2
+        writer.engine.detokenize.return_value = b"wrong"
+        with self.assertRaisesRegex(ValueError, "tokenizer"):
+            probe_writer(writer)
+        writer.generate.assert_not_called()
+        writer.engine.detokenize.return_value = "மழை பெய்கிறது.".encode()
+        writer.generate.return_value = "மழை மழை மழை மழை."
+        with self.assertRaisesRegex(ValueError, "repetitive"):
+            probe_writer(writer)
+        self.assertEqual(writer.generate.call_args.kwargs["limit"], 128)
+        writer.generate.return_value = "மழை பெய்கிறது."
+        probe_writer(writer)
+
+    def test_unsupported_details_are_held_even_if_reviewer_accepts(self):
+        notes = ["The library received 80 books in May. No explanation was recorded."]
+        raw = json.dumps(dict(checks=[dict(scene=0, status="supported", sources=[0], issues=[])]))
+        for claim in ("மே மாதம் 80 அறிவியல் புத்தகங்கள் வந்தன.", "80 புத்தகங்களை விற்றது.",
+                      "நிதி பற்றாக்குறையால் குறைந்தது."):
+            self.assertTrue(claim_issues(raw, [dict(narration="", overlay_text=claim)], notes))
+        self.assertFalse(claim_issues(raw, [dict(narration="மே மாதம் 80 புத்தகங்கள் வந்தன.")], notes))
+
     def test_tamil_writer_receives_native_instruction_prompt(self):
         writer = Reader.__new__(Reader)
         writer.model, writer.engine = MODELS["tamil_mistral"][0], Mock()
@@ -46,7 +70,7 @@ class CreativeChecks(unittest.TestCase):
 
     @patch("creative_rehearsal.direct", return_value="open\nturn\npayoff")
     def test_uncalibrated_editor_cannot_shortlist_a_writer(self, director):
-        with tempfile.TemporaryDirectory() as root, patch("creative_rehearsal.Reader"), \
+        with patch("creative_rehearsal.probe_writer"), tempfile.TemporaryDirectory() as root, patch("creative_rehearsal.Reader"), \
                 patch("creative_rehearsal.provision"), patch("creative_rehearsal.write_cases"), \
                 patch("creative_rehearsal.evaluate", return_value={}) as judge, \
                 patch("creative_rehearsal.evidence_trial", side_effect=SystemExit("missed")), \
@@ -61,7 +85,8 @@ class CreativeChecks(unittest.TestCase):
             folder.mkdir()
             (folder / "report.json").write_text('{"missed":[],"false_alarms":[]}')
 
-        with tempfile.TemporaryDirectory() as root, patch("creative_rehearsal.Reader"), \
+        with patch("creative_rehearsal.probe_writer", side_effect=[IncompleteGeneration("length"), None]), \
+                tempfile.TemporaryDirectory() as root, patch("creative_rehearsal.Reader"), \
                 patch("creative_rehearsal.provision"), patch("creative_rehearsal.write_cases"), \
                 patch("creative_rehearsal.evaluate", side_effect=[{"key": ["fixes"]}, {}]), \
                 patch("creative_rehearsal.evidence_trial", side_effect=passed), patch("builtins.print"):

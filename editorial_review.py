@@ -131,6 +131,22 @@ def _month_pairs(text):
     return pairs
 
 
+def _unsupported_detail(claim, evidence):
+    # Limited bilingual vetoes; absence of a match never establishes support.
+    if re.search(r"\bbooks?\b|புத்தக", evidence, re.I):
+        for qualifier, translation in (("அறிவியல்", "science"), ("வரலாற்று", "history"),
+                                        ("மருத்துவ", "medical"), ("கணித", "math(?:ematics)?")):
+            if (re.search(qualifier + r"[ப் ]*புத்தக", claim)
+                    and not re.search(rf"\b{translation}\s+books?\b|{qualifier}[ப் ]*புத்தக", evidence, re.I)):
+                return "Unverified book category"
+        if (re.search(r"புத்தக.*(?:விற்ற|விற்பனை)", claim)
+                and not re.search(r"\b(?:sold|sales?|selling)\b|விற்ற|விற்பனை", evidence, re.I)):
+            return "Unverified sale"
+    if (re.search(r"\b(?:no (?:explanation|cause)|cause (?:is )?unknown)\b|காரணம் தெரிய", evidence, re.I)
+            and re.search(r"காரணமாக|காரணத்தால்|பற்றாக்குறையால்|இதனால்|அதனால்", claim)):
+        return "Unverified causal explanation"
+
+
 def _year_pairs(text):
     """Only infer a pairing from an unambiguous one-year, one-quantity clause."""
     pairs = {}
@@ -192,6 +208,10 @@ def claim_issues(raw, scenes, notes):
                 supported = _year_pairs(evidence)
                 months = _month_pairs(evidence)
                 for field in ("narration", "overlay_text"):
+                    detail = _unsupported_detail(scene.get(field, ""), evidence)
+                    if detail:
+                        fixes.append([i, detail])
+                        break
                     claims = _year_pairs(scene.get(field, ""))
                     if any(year in supported and not values <= supported[year] for year, values in claims.items()):
                         fixes.append([i, "Year and measurement pairing conflicts with cited evidence"])

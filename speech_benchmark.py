@@ -16,6 +16,7 @@ from ada_trial import TamilVoice
 from reference_trial import aggregate, measurements, parallel_available, readings
 from speech_verification import tokens
 from studio_media import decode_speech
+from tiny_voice import TinyVoice, provision
 
 
 # Microsoft DNS Challenge, DNSMOS P.835 non-personalized model (CC BY 4.0).
@@ -42,12 +43,13 @@ def sound_scores(session, wav):
     return dict(zip(("signal", "background", "overall"), [round(float(v), 4) for v in scores]))
 
 
-def compare(clips):
-    modes = [False, True] if parallel_available() else [False]
+def compare(clips, benchmark=True):
+    modes = [False, True] if benchmark and parallel_available() else [False]
     elapsed = {mode: 0.0 for mode in modes}
     rows = []
-    for mode in modes:
-        readings(clips[0][1], parallel=mode)
+    if benchmark:
+        for mode in modes:
+            readings(clips[0][1], parallel=mode)
     for index, (text, wav) in enumerate(clips):
         answers = []
         for mode in modes if index % 2 == 0 else reversed(modes):
@@ -62,25 +64,47 @@ def compare(clips):
                 parallel_ms=round(elapsed[True]*1000) if True in elapsed else None)
 
 
+def audition(label, synthesize, session):
+    clips = []
+    start = time.perf_counter()
+    for text in LINES:
+        with io.BytesIO() as stream:
+            synthesize(text).export(stream, format="wav")
+            clips.append((text, base64.b64encode(stream.getvalue()).decode()))
+    synthesis_ms = round((time.perf_counter() - start)*1000)
+    sound = [sound_scores(session, wav) for _, wav in clips]
+    report = compare(clips, benchmark=label == "ada")
+    report.update(voice=label, synthesis_ms=synthesis_ms, raw_dnsmos=sound)
+    print("::notice::Voice diagnostic: " + json.dumps(report), flush=True)
+    return report
+
+
 def run(root):
     import onnxruntime as ort
 
-    with tempfile.TemporaryDirectory() as work:
-        voice = TamilVoice(root / "ada", Path(work))
-        clips = []
-        for text in LINES:
-            with io.BytesIO() as stream:
-                voice.synthesize(text, 1.0).export(stream, format="wav")
-                clips.append((text, base64.b64encode(stream.getvalue()).decode()))
-        del voice
     options = ort.SessionOptions()
     options.intra_op_num_threads = 1
     session = ort.InferenceSession(verified((root / "dnsmos.onnx").read_bytes()),
                                    sess_options=options, providers=["CPUExecutionProvider"])
-    sound = [sound_scores(session, wav) for _, wav in clips]
-    print("::notice::DNSMOS raw diagnostics only: " + json.dumps(sound), flush=True)
-    report = compare(clips)
-    print("::notice::Speech timing only: " + json.dumps(report), flush=True)
+    reports = []
+    with tempfile.TemporaryDirectory() as work:
+        for label in ("ada", "female", "male"):
+            try:
+                if label == "ada":
+                    voice = TamilVoice(root / "ada", Path(work))
+                    reports.append(audition(label, lambda text: voice.synthesize(text, 1.0), session))
+                else:
+                    voice = TinyVoice(root / "tiny")
+                    reports.append(audition(label, lambda text: voice.synthesize(text, label), session))
+            except Exception as exc:
+                print(f"::error::{label} diagnostic held: {type(exc).__name__}", flush=True)
+            finally:
+                voice = None
+    if os.getenv("GITHUB_STEP_SUMMARY"):
+        with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
+            print("```json\n" + json.dumps(reports, indent=2) + "\n```", file=summary)
+    if len(reports) != 3:
+        raise SystemExit("Incomplete speech comparison; no release")
 
 
 if __name__ == "__main__":
@@ -92,5 +116,6 @@ if __name__ == "__main__":
         response = requests.get(SOURCE, timeout=30)
         response.raise_for_status()
         (root / "dnsmos.onnx").write_bytes(verified(response.content))
+        provision(root / "tiny")
     else:
         run(root)

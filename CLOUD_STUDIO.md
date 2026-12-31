@@ -76,7 +76,17 @@ branch) supports `speech`, `visual`, `writing`, `motion` and `full`. Only
 `motion` and `full` include the complete Reel. Use `[no archive]` in the
 push head commit to skip archival even when the repository opt-in is set.
 
-- Speech: four fixed Tamil clips are synthesized once per run. The runner
+- Speech: the same four normalized Tamil lines are synthesized once each by
+  ADA and the female and male [Indic Tiny TTS Tamil](https://huggingface.co/sulabhkatiyar/indic-tiny-tts-tamil)
+  voices by sulabhkatiyar. Acoustic weights are CC BY 4.0, trained on
+  [AI4Bharat Rasa](https://huggingface.co/datasets/ai4bharat/Rasa) (CC BY 4.0,
+  Praveen Srinivasa Varadhan, Ashwin Sankar, Giri Raju and Mitesh M. Khapra,
+  *Rasa: Building Expressive Speech Synthesis Systems for Indian Languages
+  in Low-resource Settings*, INTERSPEECH 2024). The Vocos mel-24khz vocoder
+  is MIT licensed. See the [model licence and data changes](https://huggingface.co/sulabhkatiyar/indic-tiny-tts-tamil/blob/17681b67fe591d4594a9d2da2efe116ce49575fd/LICENSE.md).
+  Only pinned configuration and ONNX graphs are downloaded for Tiny (91 MB);
+  this local adapter is not a general number or mixed-script normalizer.
+  All voices get serial recognition and DNSMOS diagnostics. For ADA the runner
   warms up the readers, then alternates serial and parallel execution on
   identical recordings, using two Whisper threads in both cases. Timings
   exclude synthesis and warm-up. Parallel timing is absent below four CPUs.
@@ -96,6 +106,14 @@ push head commit to skip archival even when the repository opt-in is set.
   Compare [Tamil-Mistral-7B-Instruct-v0.1](https://huggingface.co/Hemanth-thunder/Tamil-Mistral-7B-Instruct-v0.1)
   (Apache-2.0 model card, mradermacher Q4_K_M conversion) against Qwen3-8B.
   This is a candidate trial, not a production rights or quality determination.
+  Before long drafts each writer must round-trip Tamil tokens, expose an EOS
+  ID and stop with a short nonrepetitive Tamil sentence within 128 tokens.
+  A failed probe holds that writer; no review model is loaded if neither
+  writer produces a draft. Timings separate download, verification/load,
+  direction, probe, drafting, correction, editorial inference and controls.
+  Limited bilingual checks flag unsupported book categories, sale claims
+  and causal explanations even when the reviewer says supported. They do
+  not count as model vetoes for the independent calibration.
   Local formatting enforces the same three-sentence screen after writing.
   Each exercise gets one planning retry (512 then 768 tokens) and one
   separate voiceover correction. Truncated or malformed plans are discarded;

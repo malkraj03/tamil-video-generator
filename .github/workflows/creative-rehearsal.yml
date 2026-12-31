@@ -28,6 +28,7 @@ on:
       - test_rehearsal_recovery.py
       - qualification_jobs.py
       - speech_benchmark.py
+      - tiny_voice.py
       - studio_media.py
       - tamil_asr_probe.py
       - speech_verification.py
@@ -139,7 +140,7 @@ jobs:
           if [[ "${{ matrix.test }}" == motion ]]; then python reference_trial.py; else python speech_benchmark.py provision; fi
           python scripts/cloud_models.py whisper-ta
           python tamil_asr_probe.py provision "$STUDIO_MODELS/ctc"
-      - name: Compare recognition schedules on identical recordings without rendering
+      - name: Compare ADA and both Indic Tiny Tamil voices without rendering
         if: matrix.test == 'speech'
         env:
           HF_HUB_OFFLINE: '1'

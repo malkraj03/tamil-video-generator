@@ -17,8 +17,9 @@ from creative_rehearsal import IncompleteGeneration, direct, write_cases
 from editorial_review import claim_issues
 from qualification_jobs import jobs
 from reference_trial import aggregate, calibrate, measurements, readings
-from speech_benchmark import compare, verified
+from speech_benchmark import LINES, audition, compare, verified
 from speech_verification import tokens
+from tiny_voice import TinyVoice
 
 
 class PreviewRecovery(unittest.TestCase):
@@ -107,6 +108,24 @@ class PreviewRecovery(unittest.TestCase):
 
 
 class Qualification(unittest.TestCase):
+    def test_tiny_voice_comparison_uses_same_text_without_repeating_schedule_trial(self):
+        synth = Mock(return_value=AudioSegment.silent(duration=600, frame_rate=24000))
+        with patch("speech_benchmark.sound_scores", return_value={}), \
+                patch("speech_benchmark.readings", return_value=([], "")) as read, \
+                patch("builtins.print") as notices:
+            report = audition("female", synth, Mock())
+        self.assertEqual(tuple(c.args[0] for c in synth.call_args_list), LINES)
+        self.assertEqual(read.call_count, len(LINES))
+        self.assertEqual(report["metrics"]["count"], len(LINES))
+        self.assertFalse(report["release_eligible"])
+        self.assertNotIn(LINES[0], str(notices.call_args_list))
+
+    def test_tiny_voice_rejects_unknown_text_before_inference(self):
+        voice = TinyVoice.__new__(TinyVoice)
+        voice.vocab = {"c:அ": 1}
+        with self.assertRaisesRegex(ValueError, "Unsupported"):
+            voice.synthesize("அ1", "male")
+
     def test_component_changes_do_not_render_an_unrelated_reel(self):
         self.assertEqual(jobs({"ada_trial.py"}), ["speech"])
         self.assertEqual(jobs({"film_art.py"}), ["visual"])

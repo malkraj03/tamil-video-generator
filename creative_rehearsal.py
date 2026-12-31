@@ -6,6 +6,7 @@ import re
 import shutil
 import sys
 import tempfile
+import time
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -58,11 +59,21 @@ def provision(root, roles=("writer", "editor")):
         hf_hub_download(repo, filename, revision=revision, local_dir=root, token=False)
 
 
+@contextmanager
+def timed(timings, stage):
+    start = time.perf_counter()
+    try:
+        yield
+    finally:
+        timings[stage] = timings.get(stage, 0) + round(1000 * (time.perf_counter() - start))
+
+
 class Reader:
     def __init__(self, role, root):
         from llama_cpp import Llama
 
         self.model, _, filename, self.digest = MODELS[role]
+        self.timings = {}
         path = root / filename
         with path.open("rb") as stream:
             if path.is_symlink() or hashlib.file_digest(stream, "sha256").hexdigest() != self.digest:
@@ -70,7 +81,13 @@ class Reader:
         self.engine = Llama(model_path=str(path), chat_format="mistral-instruct" if role in ("editor", "nemo") else "chatml",
                             n_ctx=4096, n_threads=3, n_gpu_layers=0, seed=42, verbose=False)
 
-    def generate(self, prompt, *, schema, limit=900):
+    def generate(self, prompt, *, schema, limit=900, stage=None):
+        if stage is None:
+            return self._generate(prompt, schema, limit)
+        with timed(getattr(self, "timings", {}), stage):
+            return self._generate(prompt, schema, limit)
+
+    def _generate(self, prompt, schema, limit):
         planner = self.model == MODELS["phi"][0]
         tamil = self.model == MODELS["tamil_mistral"][0]
         if tamil:
@@ -105,6 +122,25 @@ class Reader:
 
 class InvalidDraft(ValueError):
     """Only controlled diagnostic labels, never generated content."""
+
+
+def probe_writer(writer):
+    sample = "மழை பெய்கிறது."
+    ids = writer.engine.tokenize(sample.encode(), add_bos=False)
+    if not ids or writer.engine.detokenize(ids).decode().strip() != sample:
+        raise InvalidDraft("Tamil tokenizer mismatch")
+    if writer.engine.token_eos() < 0:
+        raise InvalidDraft("missing EOS token")
+    prompt = "மழையைப் பற்றி ஒரே ஒரு சிறிய தமிழ் வாக்கியம் எழுது. முற்றுப்புள்ளியுடன் முடி."
+    if writer.model == MODELS["qwen8"][0]:
+        prompt += " /no_think"
+    raw = writer.generate(prompt, schema=None, limit=128, stage="health")
+    line = re.sub(r"^\s*<think>\s*</think>\s*", "", raw or "").strip()
+    words = line.rstrip(".!?").split()
+    if len(words) > 2 and len(set(words)) * 2 <= len(words):
+        raise InvalidDraft("repetitive probe")
+    if len(words) < 2 or not re.fullmatch(SENTENCE_PATTERN, line) or not re.search("[அ-ஹ]", line):
+        raise InvalidDraft("invalid Tamil probe sentence")
 
 
 def parse_draft(raw):
@@ -144,7 +180,7 @@ def write_draft(writer, name, brief, plan=None):
         try:
             suffix = "" if writer.model == MODELS["tamil_mistral"][0] else " /no_think"
             raw = writer.generate(prompt + suffix, schema=None if plan else DRAFT_SCHEMA,
-                                  limit=1400 if attempt else 900)
+                                  limit=1400 if attempt else 900, stage="correction" if attempt else "draft")
             if plan:
                 raw = re.sub(r"^\s*<think>\s*</think>\s*", "", raw)
                 raw = json.dumps({"sentences": re.split(r"(?<=[.!?])\s+", raw.strip())})
@@ -199,7 +235,7 @@ def evaluate(drafts, editor):
                   + "\nDATA: " + json.dumps([brief, text], ensure_ascii=False))
         # A formatting fault must not skip the other drafts or the independent controls.
         try:
-            card = _scorecard(editor.generate(prompt, schema=_VERDICT_SCHEMA))
+            card = _scorecard(editor.generate(prompt, schema=_VERDICT_SCHEMA, stage="review"))
         except (MalformedScorecard, IncompleteGeneration) as exc:
             failures[name] = issues + [type(exc).__name__]
             print(f"::error::{name}: {type(exc).__name__}; review held")
@@ -219,7 +255,7 @@ def direct(writer, brief):
     for attempt, limit in enumerate((512, 768)):
         try:
             suffix = "" if writer.model == MODELS["phi"][0] else " /no_think"
-            raw = writer.generate(prompt + suffix, schema=None, limit=limit)
+            raw = writer.generate(prompt + suffix, schema=None, limit=limit, stage="planning")
             plan = re.sub(r"^\s*<think>\s*</think>\s*", "", raw).strip()
             lines = [line.strip() for line in plan.splitlines() if line.strip()]
             if (len(lines) != 3 or len(set(lines)) != 3 or any(len(line) > 160 for line in lines)
@@ -254,13 +290,17 @@ def write_cases(writer, holds=None, plans=None):
 
 
 @contextmanager
-def candidate(root, role, download):
+def candidate(root, role, download, timings):
     # Keep only one large GGUF on disk and in memory during the comparison.
     with tempfile.TemporaryDirectory(dir=root) as work:
         folder = Path(work) if download else root
+        stages = timings[role] = {}
         if download:
-            provision(folder, [role])
-        reader = Reader(role, folder)
+            with timed(stages, "download"):
+                provision(folder, [role])
+        with timed(stages, "verify_load"):
+            reader = Reader(role, folder)
+        reader.timings = stages
         try:
             yield reader
         finally:
@@ -268,6 +308,7 @@ def candidate(root, role, download):
 
 
 def run(root, compare=False, summary_path=None):
+    timings = {}
     drafts = {}
     holds = {}
     roles = ("tamil_mistral", "qwen8") if compare else ("writer",)
@@ -275,18 +316,29 @@ def run(root, compare=False, summary_path=None):
     direction_holds = {}
     if compare:
         plans = {}
-        with candidate(root, "phi", True) as director:
+        with candidate(root, "phi", True, timings) as director:
             for name, brief in SCREEN.items():
                 try:
                     plans[name] = direct(director, brief)
                 except (InvalidDraft, IncompleteGeneration) as exc:
                     direction_holds[name] = [str(exc)]
     for role in roles:
-        with candidate(root, role, compare) as writer:
+        with candidate(root, role, compare, timings) as writer:
             holds[role] = direction_holds.copy()
+            if compare:
+                try:
+                    probe_writer(writer)
+                except (InvalidDraft, IncompleteGeneration) as exc:
+                    holds[role]["health"] = [str(exc)]
+                    drafts[role] = {}
+                    print(f"::notice::{role} probe held: {exc}; skipping full drafts", flush=True)
+                    continue
             drafts[role] = write_cases(writer, holds[role], plans)
+    if compare and not any(drafts.values()):
+        print("::notice::No reviewable drafts; stage ms: " + json.dumps(timings))
+        raise SystemExit("Creative benchmark held; no release")
     reviewer = "nemo" if compare else "editor"
-    with candidate(root, reviewer, compare) as editor:
+    with candidate(root, reviewer, compare, timings) as editor:
         results = {}
         for role, cases in drafts.items():
             print(f"Reviewing {role} with {reviewer}")
@@ -299,7 +351,8 @@ def run(root, compare=False, summary_path=None):
             with tempfile.TemporaryDirectory() as folder:
                 destination = Path(folder) / "controls"
                 try:
-                    evidence_trial(editor, destination)
+                    with timed(timings[reviewer], "controls_total"):
+                        evidence_trial(editor, destination)
                 finally:
                     if (destination / "report.json").is_file():
                         data = json.loads((destination / "report.json").read_text())
@@ -309,9 +362,10 @@ def run(root, compare=False, summary_path=None):
             print(f"::error::Evidence controls: {type(exc).__name__}; all candidates held")
         eligible = [role for role, failures in results.items() if calibrated and not failures]
         report = dict(release_eligible=False, editor=reviewer, calibrated=calibrated, controls=controls,
-                      screens=results, shortlist=eligible,
+                      screens=results, shortlist=eligible, stage_ms=timings,
                       models={k: MODELS[k] for k in (("phi", *roles, reviewer) if compare else (*roles, reviewer))})
         print(f"::notice::Creative shortlist: {', '.join(eligible) or 'none'}; no production routing")
+        print("::notice::Creative stage ms: " + json.dumps(timings))
         print("::notice::Creative results: " + json.dumps(dict(controls=controls, failures=results), ensure_ascii=True))
         if summary_path:
             with open(summary_path, "a") as summary:
