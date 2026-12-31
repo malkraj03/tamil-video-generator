@@ -1,0 +1,30 @@
+name: Inspect archived speech test
+on:
+  push:
+    branches: [autonomous-local-studio]
+    paths: [.github/workflows/speech-diagnostics.yml, speech_diagnostics.py]
+permissions:
+  contents: read
+jobs:
+  diagnose:
+    if: vars.ENABLE_FREE_SPEECH_TEST == 'true' && github.event.repository.visibility == 'public' && !github.event.repository.fork
+    runs-on: ubuntu-24.04
+    environment: speech-test
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - run: |
+          python -m pip install numpy 'boto3>=1.36,<2' 'cryptography>=42'
+          python -m unittest test_speech_rehearsal -q
+      - name: Read the encrypted report for run 52971745359
+        env:
+          CHECKPOINT_STORAGE: ${{ secrets.CHECKPOINT_STORAGE }}
+          STATE_ENCRYPTION_KEY: ${{ secrets.SPEECH_TEST_KEY }}
+          REPORT_DIGEST: '1a94c10af7cc8a9684a966cf2ffb047bf8e89f7ca6f62d56fa642c6d20275974'
+          REPORT_REVISION: '507c401a8491122b1643c520c9382e5269785cf6'
+        run: python speech_diagnostics.py

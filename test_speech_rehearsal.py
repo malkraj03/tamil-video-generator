@@ -11,6 +11,7 @@ from unittest.mock import patch
 import numpy as np
 from cryptography.fernet import InvalidToken
 
+import speech_diagnostics
 import speech_rehearsal as trial
 
 
@@ -23,6 +24,25 @@ def recording(peak=4000):
 
 
 class SpeechRehearsalTests(unittest.TestCase):
+    def test_archived_diagnostics_show_reasons_without_private_text(self):
+        def sample(case, heard, peak=4000):
+            return trial.assess(trial.CASES[case][0], recording(peak),
+                                [dict(start=0, end=2, text=heard)])
+        cases = dict(measurement=sample("measurement", "22 private"),
+                     story=sample("story", trial.CASES["story"][0]),
+                     mixed=sample("mixed", "private", -32768))
+        report = dict(kind="speech-test-only", revision="test", cases=cases)
+        with patch.dict(os.environ, STATE_ENCRYPTION_KEY="test"), \
+                patch.object(speech_diagnostics, "decrypt_snapshot", return_value=json.dumps(report)):
+            output = speech_diagnostics.summary("a"*64, "test")
+            self.assertIn("number mismatch", output)
+            self.assertIn("timing check failed (inferred)", output)
+            self.assertIn("peak at PCM limit", output)
+            self.assertNotIn("private", output)
+            self.assertNotIn("மீனா", output)
+            with self.assertRaises(ValueError):
+                speech_diagnostics.summary("a"*64, "wrong")
+
     def test_exact_numbers_negation_and_audio_required(self):
         text = "பன்னிரண்டு கிணறுகள் இல்லை."
         cue = dict(text="12 கிணறுகள் இல்லை", start=0, end=1)
