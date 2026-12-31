@@ -31,25 +31,33 @@ def speech(model, job):
 
 
 @lru_cache(maxsize=1)
-def whisper_reader(model):
+def whisper_reader(model, cpu_threads=0):
     from faster_whisper import WhisperModel
 
-    return WhisperModel(str(model), local_files_only=True)
+    return WhisperModel(str(model), local_files_only=True, cpu_threads=cpu_threads)
 
 
-def transcribe(model, job):
+def decode_speech(audio, timeout=120):
     import numpy as np
 
     # Feed Whisper its native 16 kHz waveform. This also avoids the PyAV 19
     # metadata_errors incompatibility in faster-whisper's file decoder.
     raw = subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-xerror", "-i", "pipe:0",
                           "-map", "0:a:0", "-ac", "1", "-ar", "16000", "-f", "f32le", "pipe:1"],
-                         input=base64.b64decode(job["audio"], validate=True), capture_output=True,
-                         check=True, timeout=120).stdout
+                         input=base64.b64decode(audio, validate=True), capture_output=True,
+                         check=True, timeout=timeout).stdout
     samples = np.frombuffer(raw, dtype="<f4")
     if not samples.size or not np.isfinite(samples).all():
         raise ValueError("Invalid speech samples")
-    recognizer = whisper_reader(model)
+    return samples
+
+
+def transcribe(model, job):
+    return json.dumps(whisper_cues(model, decode_speech(job["audio"])), ensure_ascii=False)
+
+
+def whisper_cues(model, samples, cpu_threads=0):
+    recognizer = whisper_reader(model, cpu_threads)
     segments, _ = recognizer.transcribe(samples, language="ta",
                                        beam_size=5, word_timestamps=True, condition_on_previous_text=False)
     cues = []
@@ -62,7 +70,7 @@ def transcribe(model, job):
             cues.append(dict(start=chunk[0].start, end=chunk[-1].end,
                              text="".join(w.word for w in chunk).strip(), en=None))
     # The existing caption pipeline translates only after transcript agreement.
-    return json.dumps(cues, ensure_ascii=False)
+    return cues
 
 
 def review(model, job):

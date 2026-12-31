@@ -15,7 +15,7 @@ import preview_archive
 from ada_trial import TamilVoice
 from creative_rehearsal import IncompleteGeneration, direct, write_cases
 from editorial_review import claim_issues
-from reference_trial import aggregate, calibrate, measurements
+from reference_trial import aggregate, calibrate, measurements, readings
 from speech_verification import tokens
 
 
@@ -72,6 +72,19 @@ class PreviewRecovery(unittest.TestCase):
 
 
 class Qualification(unittest.TestCase):
+    def test_readers_share_one_waveform_and_preserve_independent_results(self):
+        for cores in (2, 4):
+            with self.subTest(cores=cores), patch.dict(os.environ, STUDIO_MODELS="models",
+                    TAMIL_ASR_DIR="ctc", OMP_NUM_THREADS="2"), \
+                    patch("os.sched_getaffinity", return_value=set(range(cores)), create=True), \
+                    patch("studio_media.decode_speech", return_value=Mock(size=16000)) as decode, \
+                    patch("studio_media.whisper_cues", return_value=[{"text": "மணி"}]) as whisper, \
+                    patch("tamil_asr_probe.transcribe_samples", return_value="மழை") as tamil:
+                self.assertEqual(readings("clip"), ([{"text": "மணி"}], "மழை"))
+                decode.assert_called_once()
+                self.assertIs(whisper.call_args.args[1], tamil.call_args.args[1])
+                self.assertEqual(whisper.call_args.kwargs.get("cpu_threads"), 2 if cores == 4 else None)
+
     def test_boundary_error_is_not_an_exact_match(self):
         ref = tokens("மணி சத்தம்")
         row = measurements(ref, tokens("மணிசத்தம்"), ref)

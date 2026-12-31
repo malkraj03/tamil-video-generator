@@ -1,5 +1,4 @@
 """Diagnostic-only Tamil CTC worker. No prompt, expected text or release decisions."""
-import base64
 import json
 import os
 import subprocess
@@ -10,6 +9,7 @@ from pathlib import Path
 import numpy as np
 
 from scripts.cloud_models import verify
+from studio_media import decode_speech
 
 
 REPO = "Anujgr8/wav2vec2-Tamil-large-xlsr53"
@@ -49,13 +49,12 @@ def tamil_reader(folder):
 
 
 def transcribe(folder, audio):
+    return transcribe_samples(folder, decode_speech(audio, timeout=30))
+
+
+def transcribe_samples(folder, samples):
     import torch
 
-    pcm = subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-xerror", "-i", "pipe:0",
-                          "-ac", "1", "-ar", "16000", "-f", "f32le", "-"],
-                         input=base64.b64decode(audio, validate=True), capture_output=True,
-                         check=True, timeout=30).stdout
-    samples = np.frombuffer(pcm, dtype="<f4")
     if not 0 < samples.size <= 16000 * 30 or not np.isfinite(samples).all():
         raise ValueError("Invalid test audio")
     processor, model = tamil_reader(folder)

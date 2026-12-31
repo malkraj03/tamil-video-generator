@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 import tarfile
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import regex
@@ -67,8 +68,17 @@ def aggregate(rows):
 
 
 def readings(wav):
-    cues = json.loads(studio_media.transcribe(Path(os.environ["STUDIO_MODELS"]) / "whisper-ta", {"audio": wav}))
-    return cues, tamil_asr_probe.transcribe(Path(os.environ["TAMIL_ASR_DIR"]), wav)
+    samples = studio_media.decode_speech(wav, timeout=30)
+    if samples.size > 16000 * 30:
+        raise ValueError("Reference audio exceeds 30 seconds")
+    whisper = Path(os.environ["STUDIO_MODELS"]) / "whisper-ta"
+    ctc = Path(os.environ["TAMIL_ASR_DIR"])
+    # Keep two cores for CTC. Smaller runners use the same readers sequentially.
+    if hasattr(os, "sched_getaffinity") and len(os.sched_getaffinity(0)) >= 4 and os.getenv("OMP_NUM_THREADS") == "2":
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            other = pool.submit(tamil_asr_probe.transcribe_samples, ctc, samples)
+            return studio_media.whisper_cues(whisper, samples, cpu_threads=2), other.result()
+    return studio_media.whisper_cues(whisper, samples), tamil_asr_probe.transcribe_samples(ctc, samples)
 
 
 def samples(folder):
