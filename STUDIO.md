@@ -139,6 +139,19 @@ recording, source, service terms or generated footage.
 
 ## Recovery and acceptance
 
+Before claiming a slot the studio checks pinned local Ollama models, vision
+support for both SEO roles, voice mappings, worker packages and model files.
+This metadata probe does not run inference or qualify writing or audio quality.
+Missing routes defer the slot for same-day recovery. Already frozen bundles
+can still be delivered without reloading the models.
+
+In a nine-response smoke test (seed 42, temperature 0.3, 260 output tokens),
+the installed Qwen3 8B, Llama 3.2 and Llama 3 failed to produce dependable
+Tamil across a mystery, eclipse explanation and documentary opening. In the
+documentary test, 12 wells in 1990 and 7 in 2020 became ponds, parks or an
+empty response. Numeric agreement alone is insufficient. None advertised
+vision support. These observations are not general model rankings.
+
 Local model calls are charged before execution to `usage.db` (rolling minute,
 UTC day and month). Provider failures cool exponentially up to 64 minutes or
 longer for numeric Retry-After. A list of local alternatives can absorb a

@@ -33,6 +33,8 @@ class StudioTests(unittest.TestCase):
         policy = {k: [k] for k in ("writer", "editor", "seo", "seo_review", "asr", "speech",
                                    "av_review", "moderation")}
         policy["writer"].append("backup")
+        policy["voices"] = dict(Charon="a", Sulafat="b")
+        self.enterContext(patch.object(ai, "_unavailable", set()))
         policy["limits"] = {m: dict(minute=2, day=3, month=4, digest=m, context=32768)
                             for names in policy.values() for m in names}
         policy["qualified_for_tamil_and_commercial_use"] = True
@@ -46,6 +48,29 @@ class StudioTests(unittest.TestCase):
         self.enterContext(patch.object(delivery, "JOURNAL", self.root / "journal.json"))
         self.enterContext(patch("studio.config.TEMP_DIR", self.root))
         self.enterContext(patch("studio.Manager.guard"))
+
+    def test_preflight_retries_without_spending_or_claiming(self):
+        now = daily_cycle.scheduled_time("2026-12-31")
+        with patch("studio_ai.requests.Session") as factory, patch("studio_ai._worker", return_value="ready"):
+            session = factory.return_value.__enter__.return_value
+            session.get.return_value.json.return_value = {"models": [
+                dict(name=m, digest=m) for m in ai.policy()["limits"] if m != "writer"]}
+            info = session.post.return_value.json
+            info.return_value = {"capabilities": ["completion"]}
+            with self.assertRaisesRegex(WaitingForProvider, "seo, seo_review"):
+                studio.prepare({}, now, "first")
+            saved = delivery.read(delivery.JOURNAL)
+            self.assertEqual(saved, {"preflight_day": "2026-12-31"})
+            self.assertFalse((self.root / "usage.db").exists())
+            info.return_value = {"capabilities": ["completion", "vision"]}
+            with patch.dict(os.environ, STUDIO_RECOVERY="true"), \
+                    patch.object(delivery, "facts_short", side_effect=WaitingForProvider) as make, \
+                    self.assertRaises(WaitingForProvider):
+                studio.prepare(saved, now, "second")
+            make.assert_called_once()
+            with patch.object(ai, "_ollama", return_value="text") as send:
+                ai.invoke("writer", {})
+                self.assertEqual(send.call_args.args[0], "backup")
 
     def test_import_without_google_genai(self):
         subprocess.run([sys.executable, "-c", """
@@ -189,13 +214,14 @@ assert instagram_story_engine.InstagramStoryEngine().client is None
             (folder / "short-production.json").write_text(json.dumps(sheet))
             return dict(**seo_package.upload_fields("short", package), sha256=sha,
                         seo_sha256=ai.file_digest(seo), sidecars=delivery.release_sidecars("short"))
-        with patch.dict(os.environ, DRY_RUN="false"), patch("studio.check_encoding"), \
+        with patch.dict(os.environ, DRY_RUN="false"), patch("studio.check_encoding"), patch.object(ai, "preflight") as probe, \
                 patch.object(delivery, "validate"), patch("studio.validate_subtitles"), \
                 patch.object(delivery, "facts_short", side_effect=build) as generate, \
                 patch.object(delivery, "deliver") as send:
             digest = studio.prepare(journal, now, "first")
             restored = delivery.read(delivery.JOURNAL)
             self.assertEqual(studio.prepare(restored, now, "second"), digest)
+            probe.assert_called_once()
             generate.assert_called_once()
             studio.publish(restored, digest)
             send.assert_called_once()

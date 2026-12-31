@@ -101,7 +101,7 @@ def prepare(journal, now, run):
     day = now.date().isoformat()
     cycle = journal.get("cycle", {})
     recovery = os.getenv("STUDIO_RECOVERY") == "true"
-    if recovery and (not cycle or cycle["publishing_status"] == "COMPLETE"
+    if recovery and journal.get("preflight_day") != day and (not cycle or cycle["publishing_status"] == "COMPLETE"
                      or cycle.get("production_status") in ("NEEDS_OPERATOR", "SANDBOX_VALIDATED")
                      or cycle.get("retry", 0) > now.timestamp()):
         return
@@ -112,6 +112,15 @@ def prepare(journal, now, run):
     if not cycle or cycle["publishing_status"] == "COMPLETE":
         if journal.get("pending"):
             raise ValueError("Reconcile unfinished publication first")
+        if not daily_cycle.due(journal, now):
+            return
+        try:
+            studio_ai.preflight()
+        except WaitingForProvider:
+            journal["preflight_day"] = day
+            save(delivery.JOURNAL, journal)
+            raise
+        journal.pop("preflight_day", None)
         if daily_cycle.claim(journal, day, run, now=now) == "done":
             return
         cycle = journal["cycle"]
@@ -120,6 +129,8 @@ def prepare(journal, now, run):
             render_review_version=1, seo_version=1, run=run, dry=os.environ["DRY_RUN"])
         journal.pop("approved_manifest", None)
         save(delivery.JOURNAL, journal)
+    elif not journal.get("approved_manifest"):
+        studio_ai.preflight()
     plan = journal["studio_plan"]
     if (plan["policy"] != policy or plan["revision"] != os.environ["GITHUB_SHA"]
             or plan["dry"] != os.environ["DRY_RUN"] or plan["destinations"] != cycle["destinations"]
@@ -219,7 +230,7 @@ if __name__ == "__main__":
     except WaitingForProvider:
         if delivery.JOURNAL.exists():
             journal = delivery.read(delivery.JOURNAL)
-            if "cycle" in journal:
+            if journal.get("cycle") and journal["cycle"]["publishing_status"] != "COMPLETE":
                 journal["cycle"].update(production_status="WAITING_FOR_PROVIDER", retry=time.time()+900)
                 save(delivery.JOURNAL, journal)
         raise

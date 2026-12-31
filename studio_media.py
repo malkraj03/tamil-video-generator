@@ -1,6 +1,7 @@
 """Isolated offline media worker. Model directories are provisioned, not downloaded."""
 import base64
 import io
+import importlib.util
 import json
 import os
 import sys
@@ -78,5 +79,16 @@ if __name__ == "__main__":
     model = (root / job["model"]).resolve(strict=True)
     if not model.is_relative_to(root):
         raise ValueError("Unknown model directory")
+    if job.get("probe"):
+        packages = {"speech": ("torch", "transformers", "soundfile", "parler_tts"),
+                    "asr": ("faster_whisper", "av"),
+                    "av_review": ("torch", "transformers", "accelerate", "qwen_omni_utils")}
+        role = job["role"]
+        ready = (all(importlib.util.find_spec(pkg) for pkg in packages[role])
+                 and (model / "config.json").is_file()
+                 and any(f.is_file() and f.stat().st_size for ext in ("*.bin", "*.safetensors") for f in model.glob(ext))
+                 and (role != "speech" or (model / "description").is_dir()))
+        print(json.dumps({"response": "ready" if ready else "missing"}))
+        sys.exit(0)
     handler = {"speech": speech, "asr": transcribe, "av_review": review}[job["role"]]
     print(json.dumps({"response": handler(model, job)}))

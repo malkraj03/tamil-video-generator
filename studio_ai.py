@@ -16,6 +16,10 @@ import requests
 
 from resilience import RejectedOutput, WaitingForProvider
 
+MEDIA_ROLES = ("speech", "asr", "av_review")
+TEXT_ROLES = ("writer", "editor", "seo", "seo_review", "moderation")
+_unavailable = set()
+
 
 def active():
     return os.getenv("STUDIO_MODE") == "local"
@@ -78,10 +82,9 @@ def part(data, mime_type):
 
 def policy():
     p = json.loads(os.environ["STUDIO_POLICY"])
-    roles = ("writer", "editor", "seo", "seo_review", "speech", "asr", "av_review", "moderation")
     if os.getenv("DRY_RUN") != "true" and p.get("qualified_for_tamil_and_commercial_use") is not True:
         raise ValueError("Studio routes have not been qualified")
-    for role in roles:
+    for role in TEXT_ROLES + MEDIA_ROLES:
         routes = p[role]
         if not isinstance(routes, list) or not routes:
             raise ValueError("Missing studio route: " + role)
@@ -131,14 +134,61 @@ def health(model, success, delay=0):
                        (model, trips, time.time()+max(delay, 30 * 2**trips)))
 
 
+def _installed(tags, model, limits):
+    return bool(limits.get("digest")) and any(
+        m.get("name") == model and m.get("digest") == limits["digest"]
+        and not m.get("remote_host") and not m.get("remote_model") for m in tags)
+
+
+def preflight():
+    """Probe local metadata only, before claiming a slot or charging a model."""
+    p = policy()
+    _unavailable.clear()
+    if not all(isinstance(p.get("voices", {}).get(k), str) and p["voices"][k].strip()
+               for k in ("Charon", "Sulafat")):
+        raise ValueError("Both local narrator slots must be configured")
+    missing = []
+    with requests.Session() as session:
+        session.trust_env = False
+        try:
+            result = session.get("http://127.0.0.1:11434/api/tags", timeout=10, allow_redirects=False)
+            result.raise_for_status()
+            tags = result.json()["models"]
+        except (requests.RequestException, KeyError, ValueError):
+            raise WaitingForProvider("Local model registry unavailable") from None
+        for role in TEXT_ROLES + MEDIA_ROLES:
+            for model in p[role]:
+                limits = p["limits"][model]
+                if limits.get("disabled"):
+                    continue
+                try:
+                    if role in MEDIA_ROLES:
+                        if _worker(model, dict(role=role, probe=True), limits) == "ready":
+                            continue
+                    elif _installed(tags, model, limits):
+                        response = session.post("http://127.0.0.1:11434/api/show", json={"model": model},
+                                                timeout=15, allow_redirects=False)
+                        response.raise_for_status()
+                        info = response.json()
+                        required = "vision" if role in ("seo", "seo_review") else "completion"
+                        if required in info["capabilities"] and type(limits.get("context")) is int and limits["context"] > 0:
+                            continue
+                except (OSError, subprocess.SubprocessError, requests.RequestException, ValueError, KeyError):
+                    pass
+                _unavailable.add((role, model))
+            if not any(not p["limits"][m].get("disabled") and (role, m) not in _unavailable for m in p[role]):
+                missing.append(role)
+    if missing:
+        raise WaitingForProvider("No ready local route: " + ", ".join(missing))
+
+
 def _ollama(model, payload, limits):
     with requests.Session() as session:
         session.trust_env = False
         url = "http://127.0.0.1:11434/api/"
         tags = session.get(url+"tags", timeout=10, allow_redirects=False)
         tags.raise_for_status()
-        if not limits.get("digest") or not any(m.get("name") == model and m.get("digest") == limits["digest"]
-                   and not m.get("remote_host") and not m.get("remote_model") for m in tags.json()["models"]):
+        if not _installed(tags.json()["models"], model, limits):
             raise ConnectionError("Local model not installed at qualified digest")
         context = limits["context"]
         request = dict(model=model, stream=False, think=False, prompt=payload["prompt"],
@@ -171,11 +221,11 @@ def invoke(role, payload, on_attempt=None):
     p = policy()
     for i, model in enumerate(p[role]):
         limits = p["limits"][model]
-        if limits.get("disabled") or not reserve(model, role, limits, bool(i), time.time()):
+        if (role, model) in _unavailable or limits.get("disabled") or not reserve(model, role, limits, bool(i), time.time()):
             continue
         if on_attempt:
             on_attempt(model)
-        send = _worker if role in ("speech", "asr", "av_review") else _ollama
+        send = _worker if role in MEDIA_ROLES else _ollama
         try:
             answer = send(model, dict(payload, role=role), limits)
         except (requests.RequestException, OSError, subprocess.SubprocessError) as exc:
