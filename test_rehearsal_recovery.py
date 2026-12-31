@@ -13,9 +13,10 @@ from pydub import AudioSegment
 import checkpoint_storage
 import preview_archive
 from ada_trial import TamilVoice
-from creative_rehearsal import write_cases
+from creative_rehearsal import IncompleteGeneration, direct, write_cases
 from editorial_review import claim_issues
-from reference_trial import calibrate
+from reference_trial import aggregate, calibrate, measurements
+from speech_verification import tokens
 
 
 class PreviewRecovery(unittest.TestCase):
@@ -71,6 +72,37 @@ class PreviewRecovery(unittest.TestCase):
 
 
 class Qualification(unittest.TestCase):
+    def test_boundary_error_is_not_an_exact_match(self):
+        ref = tokens("மணி சத்தம்")
+        row = measurements(ref, tokens("மணிசத்தம்"), ref)
+        scored = aggregate([row])
+        self.assertEqual(scored["whisper"]["boundaries_only"], 1)
+        self.assertEqual(scored["whisper"]["exact"], 0)
+        self.assertEqual(scored["whisper"]["ger"], 0)
+        self.assertEqual(scored["ctc"]["exact"], 1)
+
+    def test_graphemes_and_corpus_weighting(self):
+        one = measurements(["கி"], ["கு"], [])
+        self.assertEqual(one["whisper"]["cer"], [1, 2])
+        self.assertEqual(one["whisper"]["ger"], [1, 1])
+        ref = tokens("12 மணி இல்லை")
+        two = measurements(ref, ref, tokens("7 மணி"))
+        self.assertTrue(two["ctc"]["numbers"])
+        self.assertTrue(two["ctc"]["possible_negation"])
+        self.assertEqual(aggregate([one, two])["whisper"]["wer"], .25)
+
+    def test_director_discards_truncation_and_stops_after_one_retry(self):
+        writer = Mock()
+        writer.generate.side_effect = [IncompleteGeneration("length"), "open\nturn\npayoff"]
+        with patch("builtins.print"):
+            self.assertEqual(direct(writer, "original"), "open\nturn\npayoff")
+        self.assertEqual([c.kwargs["limit"] for c in writer.generate.call_args_list], [512, 768])
+        writer.generate.reset_mock()
+        writer.generate.side_effect = IncompleteGeneration("length")
+        with patch("builtins.print"), self.assertRaises(IncompleteGeneration):
+            direct(writer, "original")
+        self.assertEqual(writer.generate.call_count, 2)
+
     def test_month_swap_is_not_a_valid_match(self):
         notes = ["The library received 80 books in May and 50 in June."]
         raw = json.dumps(dict(checks=[dict(scene=0, status="supported", sources=[0], issues=[])]))
@@ -89,7 +121,7 @@ class Qualification(unittest.TestCase):
 
     def test_planning_and_voiceover_are_separate(self):
         writer = Mock(model="challenger")
-        writer.generate.side_effect = ["plan the contrast", "1990ல் இந்த ஊரில் 12 கிணறுகள் இருந்தன.\n"
+        writer.generate.side_effect = ["plan the contrast\nshow the wells\nleave cause open", "1990ல் இந்த ஊரில் 12 கிணறுகள் இருந்தன.\n"
                                        "2020ல் 7 கிணறுகள் மட்டுமே இருந்தன.\nஏன் என்று தெரியவில்லை."]
         with patch.dict("creative_rehearsal.SCREEN", {"wells": "brief"}, clear=True), patch("builtins.print"):
             result = write_cases(writer)

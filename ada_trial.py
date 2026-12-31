@@ -11,7 +11,7 @@ from pathlib import Path
 import numpy as np
 from pydub import AudioSegment
 
-from reference_trial import readings
+from reference_trial import measurements, readings
 from speech_rehearsal import assess, edit_positions
 from speech_verification import tokens
 
@@ -104,7 +104,8 @@ def verify_take(line, take):
     if expected != ctc:
         checks["issues"].append("Tamil ASR")
     checks["edits"]["CTC"] = edit_positions(expected, ctc)
-    return {key: checks[key] for key in ("sha256", "issues", "edits", "duration")}
+    checks["metrics"] = measurements(expected, tokens(checks["transcript"]), ctc)
+    return {key: checks[key] for key in ("sha256", "issues", "edits", "duration", "metrics")}
 
 
 if __name__ == "__main__":

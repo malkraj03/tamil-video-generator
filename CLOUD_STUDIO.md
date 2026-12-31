@@ -74,7 +74,9 @@ the default branch, manual dispatch is also available.
   model at a time, each SHA-256 checked before loading. Qwen2.5-7B-Instruct
   and Qwen3-8B first plan three visual beats, then write unconstrained prose.
   Local formatting enforces the same three-sentence screen after writing.
-  Each exercise gets at most one correction, without changing its brief.
+  Each exercise gets one planning retry (512 then 768 tokens) and one
+  separate voiceover correction. Truncated or malformed plans are discarded;
+  retries start from the original brief.
   Mistral-Nemo-Instruct-2407 reviews both without seeing the writer identity.
   It must also pass six controls, including explicit vetoes with reasons for
   all four unsupported claims. The summary shortlists only complete passes;
@@ -86,11 +88,16 @@ the default branch, manual dispatch is also available.
   [ADA-TTS 28M by abishek-aiml](https://huggingface.co/abishek-aiml/ada-tts-tamil-english-28m)
   ([CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)); audio is
   resampled, scored and mixed. No voice cloning, English fallback or upload.
-  For a diagnostic baseline, eight distinct human utterances from the
+  For a diagnostic baseline, sixteen distinct human utterances from the
   [Google FLEURS Tamil dev split](https://huggingface.co/datasets/google/fleurs)
   ([CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), about 239 MB)
-  are decoded and compared with the normalized reference text. Exact counts
-  are diagnostic only, not a statistically representative quality score.
+  are decoded and compared with normalized text (eight per recorded sex
+  label, not necessarily distinct speakers). For each reader the report
+  compares word, code-point and Unicode grapheme edit rates on human clips,
+  initial takes and selected takes. Rates are total edits divided by total
+  reference units; character metrics omit spaces. Boundary-only differences,
+  numeric and possible negation changes are counted separately. These are
+  diagnostics, not approval criteria or representative listening scores.
   Whisper and Tamil CTC are loaded once per process; both must match each
   final take. Only a held line gets one slower retake. A held take may
   appear in a watermarked timing test, but the job must fail. SRTs are aligned

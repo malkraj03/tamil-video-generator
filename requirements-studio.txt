@@ -1,6 +1,7 @@
 # Video composition
 moviepy==1.0.3
 numpy>=1.24.3
+regex==2025.11.3
 
 # TTS
 edge-tts>=7.0.0
