@@ -15,7 +15,9 @@ import preview_archive
 from ada_trial import TamilVoice, prefer_retry, summarize, verify_take
 from creative_rehearsal import IncompleteGeneration, direct, write_cases
 from editorial_review import claim_issues
+from qualification_jobs import jobs
 from reference_trial import aggregate, calibrate, measurements, readings
+from speech_benchmark import compare, verified
 from speech_verification import tokens
 
 
@@ -105,6 +107,29 @@ class PreviewRecovery(unittest.TestCase):
 
 
 class Qualification(unittest.TestCase):
+    def test_component_changes_do_not_render_an_unrelated_reel(self):
+        self.assertEqual(jobs({"ada_trial.py"}), ["speech"])
+        self.assertEqual(jobs({"film_art.py"}), ["visual"])
+        self.assertEqual(jobs({"editorial_review.py"}), ["writing"])
+        self.assertEqual(jobs({"creative_rehearsal.py", "reference_trial.py"}), ["writing", "speech"])
+        self.assertEqual(jobs({"reference_trial.py", "motion_preview.py"}), ["motion"])
+        self.assertEqual(jobs(None), ["writing", "motion"])
+        self.assertEqual(jobs(None, "speech"), ["speech"])
+
+    def test_timing_trial_alternates_order_and_rejects_timestamp_drift(self):
+        clip = ([dict(text="மணி", start=0, end=1)], "மணி")
+        with patch("speech_benchmark.parallel_available", return_value=True), \
+                patch("speech_benchmark.readings", return_value=clip) as read:
+            report = compare([("மணி", "A"), ("மணி", "B")])
+            self.assertFalse(report["release_eligible"])
+            self.assertEqual([(c.args[0], c.kwargs["parallel"]) for c in read.call_args_list[2:]],
+                             [("A", False), ("A", True), ("B", True), ("B", False)])
+            read.side_effect = [clip, clip, clip, ([dict(text="மணி", start=0, end=1.1)], "மணி")]
+            with self.assertRaisesRegex(ValueError, "timestamps"):
+                compare([("மணி", "A")])
+        with self.assertRaisesRegex(ValueError, "DNSMOS"):
+            verified(b"truncated")
+
     def test_readers_share_one_waveform_and_preserve_independent_results(self):
         for cores in (2, 4):
             with self.subTest(cores=cores), patch.dict(os.environ, STUDIO_MODELS="models",
@@ -116,7 +141,7 @@ class Qualification(unittest.TestCase):
                 self.assertEqual(readings("clip"), ([{"text": "மணி"}], "மழை"))
                 decode.assert_called_once()
                 self.assertIs(whisper.call_args.args[1], tamil.call_args.args[1])
-                self.assertEqual(whisper.call_args.kwargs.get("cpu_threads"), 2 if cores == 4 else None)
+                self.assertEqual(whisper.call_args.kwargs["cpu_threads"], 2)
 
     def test_boundary_error_is_not_an_exact_match(self):
         ref = tokens("மணி சத்தம்")

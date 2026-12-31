@@ -66,16 +66,36 @@ render farm. See [GitHub Actions terms](https://docs.github.com/en/site-policy/g
 `Tamil creative and motion benchmarks` is a separate opt-in cloud integration
 test. After checking the free runner allowance, set the repository variable
 `ENABLE_FREE_CREATIVE_TEST=true` before pushing a matching development branch
-change. No secrets or uploads are required unless private archival is enabled. Both
-jobs are capped at 45 minutes and run independently. Once the workflow is on
-the default branch, manual dispatch is also available.
+change. No secrets or uploads are required unless private archival is enabled.
+Each benchmark is capped at 45 minutes. A changed-path check selects writing,
+speech or visual checks independently. Shared workflow/test changes run all
+three component checks. Reel integration changes run the full motion job;
+if the previous commit isn't available in the shallow checkout, the fallback
+is writing plus full motion. Manual dispatch (when available on the default
+branch) supports `speech`, `visual`, `writing`, `motion` and `full`. Only
+`motion` and `full` include the complete Reel. Use `[no archive]` in the
+push head commit to skip archival even when the repository opt-in is set.
 
-- Writing: approximately 15 GB total of pinned public GGUF downloads, one
-  model at a time, each SHA-256 checked before loading. Compare English
-  staging by [Phi-4 Mini Instruct](https://huggingface.co/microsoft/Phi-4-mini-instruct)
-  (MIT base, bartowski Q4_K_M conversion) with Qwen3-8B's own staging.
-  Qwen3-8B writes Tamil dialogue in both arms. `phi_qwen8` refers to the
-  paired route, not a Tamil writing qualification for Phi.
+- Speech: four fixed Tamil clips are synthesized once per run. The runner
+  warms up the readers, then alternates serial and parallel execution on
+  identical recordings, using two Whisper threads in both cases. Timings
+  exclude synthesis and warm-up. Parallel timing is absent below four CPUs.
+  Any transcript or timestamp drift fails the comparison. No renderer,
+  FLEURS download, storage access or automatic scheduling change is needed.
+  A successful timing job is **not** a passed narration review.
+  Raw signal, background and overall predictions use Microsoft's
+  [DNSMOS P.835](https://github.com/microsoft/DNS-Challenge/tree/785ab12275d5cf9341c5e946b0eee9f8825ece3b/DNSMOS)
+  ([CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)), pinned
+  unmodified ONNX weights with short audio repeated to 9.01 seconds.
+  These exploratory noise diagnostics do not score emotion or pronunciation.
+- Visual: render and inspect only the six short pilot inserts.
+- Writing: approximately 19.5 GB total of pinned public GGUF downloads, one
+  model at a time, each SHA-256 checked before loading. Both writers use
+  identical Tamil instructions and the same English staging by
+  [Phi-4 Mini Instruct](https://huggingface.co/microsoft/Phi-4-mini-instruct).
+  Compare [Tamil-Mistral-7B-Instruct-v0.1](https://huggingface.co/Hemanth-thunder/Tamil-Mistral-7B-Instruct-v0.1)
+  (Apache-2.0 model card, mradermacher Q4_K_M conversion) against Qwen3-8B.
+  This is a candidate trial, not a production rights or quality determination.
   Local formatting enforces the same three-sentence screen after writing.
   Each exercise gets one planning retry (512 then 768 tokens) and one
   separate voiceover correction. Truncated or malformed plans are discarded;

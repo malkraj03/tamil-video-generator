@@ -9,6 +9,23 @@ from creative_rehearsal import CRITERIA, MODELS, IncompleteGeneration, Reader, d
 
 
 class CreativeChecks(unittest.TestCase):
+    def test_tamil_writer_receives_native_instruction_prompt(self):
+        writer = Reader.__new__(Reader)
+        writer.model, writer.engine = MODELS["tamil_mistral"][0], Mock()
+        text = "1990ல் அந்த ஊரில் 12 கிணறுகள் இருந்தன.\n2020ல் 7 கிணறுகள் மட்டுமே இருந்தன.\nகாரணம் தெரியவில்லை."
+        writer.engine.create_completion.return_value = {"choices": [dict(text=text, finish_reason="stop")]}
+        self.assertEqual(write_draft(writer, "wells", "brief", "open\nturn\npayoff"), text.replace("\n", " "))
+        prompt = writer.engine.create_completion.call_args.kwargs["prompt"]
+        self.assertIn("### Instruction:", prompt)
+        self.assertIn("கிணறுகள்", prompt)
+        self.assertNotIn("/no_think", prompt)
+        self.assertEqual(writer.engine.create_completion.call_count, 1)
+
+    def test_secondary_subject_and_false_certainty_are_not_hidden_by_correct_numbers(self):
+        issues = screen("wells", "1990ல் 12 கிணறுகள் இருந்தன. 2020ல் 7 வீடுகள் இருந்தன. காரணம் தெரியும்.")
+        self.assertIn("measurement not tied to wells", issues)
+        self.assertIn("unknown cause not explicitly preserved", issues)
+
     def test_phi_directs_using_native_template_without_chatml(self):
         director = Reader.__new__(Reader)
         director.model, director.engine = MODELS["phi"][0], Mock()

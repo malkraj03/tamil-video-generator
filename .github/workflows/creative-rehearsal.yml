@@ -1,6 +1,12 @@
 name: Tamil creative and motion benchmarks
 on:
   workflow_dispatch:
+    inputs:
+      mode:
+        description: Qualification scope
+        type: choice
+        options: [speech, visual, writing, motion, full]
+        default: speech
   push:
     branches: [autonomous-local-studio]
     paths:
@@ -20,24 +26,46 @@ on:
       - reference_trial.py
       - preview_archive.py
       - test_rehearsal_recovery.py
+      - qualification_jobs.py
+      - speech_benchmark.py
+      - studio_media.py
+      - tamil_asr_probe.py
+      - speech_verification.py
+      - requirements-studio.txt
 permissions:
   contents: read
 concurrency:
   group: creative-benchmarks
   cancel-in-progress: false
 jobs:
-  benchmark:
+  scope:
     if: >-
       vars.ENABLE_FREE_CREATIVE_TEST == 'true' &&
       github.event.repository.visibility == 'public' && !github.event.repository.fork &&
       (github.ref == 'refs/heads/autonomous-local-studio' || github.ref_name == github.event.repository.default_branch)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    outputs:
+      tests: ${{ steps.select.outputs.tests }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - id: select
+        env:
+          BEFORE: ${{ github.event.before }}
+          MODE: ${{ inputs.mode }}
+        run: python3 qualification_jobs.py >> "$GITHUB_OUTPUT"
+  benchmark:
+    needs: scope
     runs-on: ubuntu-24.04
     environment: speech-test
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        test: [writing, motion]
+        test: ${{ fromJSON(needs.scope.outputs.tests) }}
     env:
       PIP_NO_CACHE_DIR: '1'
       HF_HUB_DISABLE_XET: '1'
@@ -52,13 +80,18 @@ jobs:
         with:
           python-version: '3.12'
       - name: Install and verify Reel system libraries
-        if: matrix.test == 'motion'
+        if: matrix.test == 'motion' || matrix.test == 'visual'
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends ffmpeg fonts-noto-core libgl1 libegl1 libgomp1 libsndfile1
           ffmpeg -version
           ffprobe -version
           python -c 'import ctypes; ctypes.CDLL("libEGL.so.1"); ctypes.CDLL("libGL.so.1")'
+      - name: Install speech decoder
+        if: matrix.test == 'speech'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends ffmpeg libsndfile1
       - name: Install and check studio Python packages
         run: |
           python -m pip install -r requirements-studio.txt
@@ -78,7 +111,7 @@ jobs:
       - name: Test quality rules without credentials
         run: python -m unittest test_creative_rehearsal test_rehearsal_recovery -q
       - name: Render and inspect all six pilot inserts
-        if: matrix.test == 'motion'
+        if: matrix.test == 'motion' || matrix.test == 'visual'
         run: python visual_rehearsal.py
       - name: Prepare CPU inference
         if: matrix.test == 'writing'
@@ -91,7 +124,7 @@ jobs:
         if: matrix.test == 'writing'
         run: python creative_rehearsal.py compare
       - name: Prepare verified Tamil voice and recognizers
-        if: matrix.test == 'motion'
+        if: matrix.test == 'motion' || matrix.test == 'speech'
         env:
           CLOUD_ZERO_COST_CONFIRMED: ${{ vars.ENABLE_FREE_CREATIVE_TEST }}
         run: |
@@ -103,9 +136,16 @@ jobs:
           python -m pip install 'huggingface-hub>=0.34,<1' onnxruntime==1.22.1 faster-whisper==1.2.1 transformers==4.57.6
           python -m pip check
           python ada_trial.py
-          python reference_trial.py
+          if [[ "${{ matrix.test }}" == motion ]]; then python reference_trial.py; else python speech_benchmark.py provision; fi
           python scripts/cloud_models.py whisper-ta
           python tamil_asr_probe.py provision "$STUDIO_MODELS/ctc"
+      - name: Compare recognition schedules on identical recordings without rendering
+        if: matrix.test == 'speech'
+        env:
+          HF_HUB_OFFLINE: '1'
+          TRANSFORMERS_OFFLINE: '1'
+          OMP_NUM_THREADS: '2'
+        run: python speech_benchmark.py compare
       - name: Inspect private animated Reel and verify each narration line
         if: matrix.test == 'motion'
         env:

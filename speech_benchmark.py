@@ -1,0 +1,96 @@
+"""Short, non-release A/B test. No storage credentials, video or public transcripts."""
+import argparse
+import base64
+import hashlib
+import io
+import json
+import os
+import tempfile
+import time
+from pathlib import Path
+
+import numpy as np
+import requests
+
+from ada_trial import TamilVoice
+from reference_trial import aggregate, measurements, parallel_available, readings
+from speech_verification import tokens
+from studio_media import decode_speech
+
+
+# Microsoft DNS Challenge, DNSMOS P.835 non-personalized model (CC BY 4.0).
+SOURCE = ("https://raw.githubusercontent.com/microsoft/DNS-Challenge/"
+          "785ab12275d5cf9341c5e946b0eee9f8825ece3b/DNSMOS/DNSMOS/sig_bak_ovr.onnx")
+DIGEST = "269fbebdb513aa23cddfbb593542ecc540284a91849ac50516870e1ac78f6edd"
+LINES = ("பதில் இல்லை.", "இந்த முறை மீனா மேலே பார்க்கவில்லை.",
+         "மூன்றாவது மணி.", "மீனா, அந்த முடிச்சை அவிழ்க்க வேண்டாம்.")
+
+
+def verified(data):
+    if hashlib.sha256(data).hexdigest() != DIGEST:
+        raise ValueError("Unexpected DNSMOS model")
+    return data
+
+
+def sound_scores(session, wav):
+    # Match the model's 9.01s input window by repeating short clips. Raw
+    # predictions are not Tamil pronunciation, emotion or release scores.
+    pcm = np.resize(decode_speech(wav), (1, 144160))
+    scores = session.run(None, {session.get_inputs()[0].name: pcm})[0][0]
+    if scores.shape != (3,) or not np.isfinite(scores).all():
+        raise ValueError("Invalid DNSMOS output")
+    return dict(zip(("signal", "background", "overall"), [round(float(v), 4) for v in scores]))
+
+
+def compare(clips):
+    modes = [False, True] if parallel_available() else [False]
+    elapsed = {mode: 0.0 for mode in modes}
+    rows = []
+    for mode in modes:
+        readings(clips[0][1], parallel=mode)
+    for index, (text, wav) in enumerate(clips):
+        answers = []
+        for mode in modes if index % 2 == 0 else reversed(modes):
+            start = time.perf_counter()
+            answers.append(readings(wav, parallel=mode))
+            elapsed[mode] += time.perf_counter() - start
+        if answers[0] != answers[-1]:
+            raise ValueError("Scheduling changed transcripts or timestamps; no recommendation")
+        cues, other = answers[0]
+        rows.append(measurements(tokens(text), tokens(" ".join(c["text"] for c in cues)), tokens(other)))
+    return dict(release_eligible=False, metrics=aggregate(rows), sequential_ms=round(elapsed[False]*1000),
+                parallel_ms=round(elapsed[True]*1000) if True in elapsed else None)
+
+
+def run(root):
+    import onnxruntime as ort
+
+    with tempfile.TemporaryDirectory() as work:
+        voice = TamilVoice(root / "ada", Path(work))
+        clips = []
+        for text in LINES:
+            with io.BytesIO() as stream:
+                voice.synthesize(text, 1.0).export(stream, format="wav")
+                clips.append((text, base64.b64encode(stream.getvalue()).decode()))
+        del voice
+    options = ort.SessionOptions()
+    options.intra_op_num_threads = 1
+    session = ort.InferenceSession(verified((root / "dnsmos.onnx").read_bytes()),
+                                   sess_options=options, providers=["CPUExecutionProvider"])
+    sound = [sound_scores(session, wav) for _, wav in clips]
+    print("::notice::DNSMOS raw diagnostics only: " + json.dumps(sound), flush=True)
+    report = compare(clips)
+    print("::notice::Speech timing only: " + json.dumps(report), flush=True)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("action", choices=["provision", "compare"])
+    args = parser.parse_args()
+    root = Path(os.environ["STUDIO_MODELS"])
+    if args.action == "provision":
+        response = requests.get(SOURCE, timeout=30)
+        response.raise_for_status()
+        (root / "dnsmos.onnx").write_bytes(verified(response.content))
+    else:
+        run(root)

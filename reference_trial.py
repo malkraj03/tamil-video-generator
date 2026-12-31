@@ -67,18 +67,27 @@ def aggregate(rows):
     return result
 
 
-def readings(wav):
+def parallel_available():
+    return (hasattr(os, "sched_getaffinity") and len(os.sched_getaffinity(0)) >= 4
+            and os.getenv("OMP_NUM_THREADS") == "2")
+
+
+def readings(wav, parallel=None):
     samples = studio_media.decode_speech(wav, timeout=30)
     if samples.size > 16000 * 30:
         raise ValueError("Reference audio exceeds 30 seconds")
     whisper = Path(os.environ["STUDIO_MODELS"]) / "whisper-ta"
     ctc = Path(os.environ["TAMIL_ASR_DIR"])
     # Keep two cores for CTC. Smaller runners use the same readers sequentially.
-    if hasattr(os, "sched_getaffinity") and len(os.sched_getaffinity(0)) >= 4 and os.getenv("OMP_NUM_THREADS") == "2":
+    if parallel is None:
+        parallel = parallel_available()
+    if parallel:
+        if not parallel_available():
+            raise ValueError("Parallel recognition requires four available CPUs")
         with ThreadPoolExecutor(max_workers=1) as pool:
             other = pool.submit(tamil_asr_probe.transcribe_samples, ctc, samples)
             return studio_media.whisper_cues(whisper, samples, cpu_threads=2), other.result()
-    return studio_media.whisper_cues(whisper, samples), tamil_asr_probe.transcribe_samples(ctc, samples)
+    return studio_media.whisper_cues(whisper, samples, cpu_threads=2), tamil_asr_probe.transcribe_samples(ctc, samples)
 
 
 def samples(folder):
