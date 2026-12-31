@@ -24,13 +24,32 @@ RUN --mount=type=secret,id=build_ca \
     python -m venv /opt/speech && /opt/speech/bin/pip install \
     --index-url https://download.pytorch.org/whl/cpu torch==2.8.0 torchaudio==2.8.0 \
     && /opt/speech/bin/pip install parler-tts==0.2.3 soundfile
+# Qwen passes an audioread FFmpeg decoder to librosa.load; librosa 1.0 removed that API.
+# TorchVision 0.23 still passes metadata_errors to av.open.
 RUN --mount=type=secret,id=build_ca \
     if [ -f /run/secrets/build_ca ]; then export PIP_CERT=/run/secrets/build_ca; fi; \
     python -m venv /opt/av && /opt/av/bin/pip install \
     --index-url https://download.pytorch.org/whl/cpu torch==2.8.0 torchvision==0.23.0 torchaudio==2.8.0 \
-    && /opt/av/bin/pip install 'transformers>=4.52,<5' accelerate qwen-omni-utils
+    && /opt/av/bin/pip install transformers==4.57.6 accelerate qwen-omni-utils==0.0.9 \
+        librosa==0.11.0 audioread==3.1.0 av==16.0.1
 USER studio
 RUN /opt/asr/bin/python -c 'import faster_whisper' \
-    && /opt/speech/bin/python -c 'import parler_tts, soundfile' \
-    && /opt/av/bin/python -c 'import qwen_omni_utils; from transformers import Qwen2_5OmniForConditionalGeneration'
+    && /opt/speech/bin/python -c 'import parler_tts, soundfile'
+RUN --network=none /opt/av/bin/python - <<'PY'
+import subprocess
+import tempfile
+
+from qwen_omni_utils import process_mm_info
+from transformers import Qwen2_5OmniForConditionalGeneration, Qwen2_5OmniProcessor
+
+with tempfile.TemporaryDirectory() as folder:
+    path = folder + "/probe.mp4"
+    subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=224x224:rate=8",
+                    "-f", "lavfi", "-i", "sine=frequency=440", "-t", "2",
+                    "-c:v", "libx264", "-c:a", "aac", path], check=True)
+    chat = [{"role": "user", "content": [{"type": "video", "video": path}]}]
+    audio, _, video = process_mm_info(chat, use_audio_in_video=True)
+    if len(audio[0]) < 31000 or not abs(audio[0]).max() > 0 or len(video[0]) < 2:
+        raise RuntimeError("Incomplete audiovisual decode")
+PY
 CMD ["sleep", "infinity"]
