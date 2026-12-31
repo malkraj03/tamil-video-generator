@@ -5,17 +5,30 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 from ada_trial import encode
-from creative_rehearsal import CRITERIA, IncompleteGeneration, Reader, evaluate, evidence_trial, run, screen, write_draft
+from creative_rehearsal import CRITERIA, MODELS, IncompleteGeneration, Reader, direct, evaluate, evidence_trial, run, screen, write_draft
 
 
 class CreativeChecks(unittest.TestCase):
+    def test_phi_directs_using_native_template_without_chatml(self):
+        director = Reader.__new__(Reader)
+        director.model, director.engine = MODELS["phi"][0], Mock()
+        director.engine.create_completion.return_value = {
+            "choices": [dict(text="open\nturn\npayoff", finish_reason="stop")]}
+        self.assertEqual(direct(director, "brief"), "open\nturn\npayoff")
+        prompt = director.engine.create_completion.call_args.kwargs["prompt"]
+        self.assertTrue(prompt.startswith("<|user|>"))
+        self.assertTrue(prompt.endswith("<|end|><|assistant|>"))
+        self.assertNotIn("/no_think", prompt)
+        director.engine.create_chat_completion.assert_not_called()
+
     def test_tamil_only_voice_cannot_drop_a_word_silently(self):
         vocab = {"<BLNK>": 0, "அ": 1, " ": 2}
         self.assertEqual(encode("‘அ’", vocab).tolist(), [[0, 1, 0]])
         with self.assertRaises(ValueError):
             encode("அ audio", vocab)
 
-    def test_uncalibrated_editor_cannot_shortlist_a_writer(self):
+    @patch("creative_rehearsal.direct", return_value="open\nturn\npayoff")
+    def test_uncalibrated_editor_cannot_shortlist_a_writer(self, director):
         with tempfile.TemporaryDirectory() as root, patch("creative_rehearsal.Reader"), \
                 patch("creative_rehearsal.provision"), patch("creative_rehearsal.write_cases"), \
                 patch("creative_rehearsal.evaluate", return_value={}) as judge, \
@@ -23,8 +36,10 @@ class CreativeChecks(unittest.TestCase):
                 patch("builtins.print"), self.assertRaisesRegex(SystemExit, "held"):
             run(Path(root), compare=True)
         self.assertEqual(judge.call_count, 2)
+        self.assertEqual(director.call_count, 3)
 
-    def test_only_passing_writer_is_shortlisted_and_not_released(self):
+    @patch("creative_rehearsal.direct", return_value="open\nturn\npayoff")
+    def test_only_passing_writer_is_shortlisted_and_not_released(self, director):
         def passed(editor, folder):
             folder.mkdir()
             (folder / "report.json").write_text('{"missed":[],"false_alarms":[]}')

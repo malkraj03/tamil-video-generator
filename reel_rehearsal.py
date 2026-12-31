@@ -7,10 +7,10 @@ from fractions import Fraction
 from pathlib import Path
 
 import first_season
-from ada_trial import TamilVoice
+from ada_trial import TamilVoice, summarize
 from daily_delivery import validate
 from motion_preview import render
-from reference_trial import aggregate, calibrate
+from reference_trial import calibrate
 from render_review import check_encoding, check_scene_motion, digest, streams, validate_subtitles
 
 
@@ -85,11 +85,13 @@ if __name__ == "__main__":
     if narrator:
         report = dict(release_eligible=False, calibration=calibration, attempts=narrator.results,
                       held=narrator.holds, count=narrator.count)
-        for label, index in (("initial", 0), ("final", -1)):
-            report[label] = aggregate([line[index]["metrics"] for line in narrator.results])
+        report.update(summarize(narrator.results))
+        for label in ("initial", "last_attempt", "final"):
             print(f"::notice::ADA {label}: {json.dumps(report[label])}", flush=True)
         (args.folder / "speech.json").write_text(json.dumps(report))
-        print(f"::notice::ADA: {narrator.count} lines, {sum(map(len, narrator.results))} takes; held={narrator.holds}")
+        print(f"::notice::ADA: {narrator.count} lines, {sum(map(len, narrator.results))} takes; "
+              f"originals kept after retry={report['originals_kept_after_retry']}; held={narrator.holds}; "
+              f"synthesis={report['synthesis_ms']}ms, verification={report['verification_ms']}ms")
         if os.getenv("GITHUB_STEP_SUMMARY"):
             with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
                 print("```json\n" + json.dumps(report, indent=2) + "\n```", file=summary)

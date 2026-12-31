@@ -4,6 +4,7 @@ import hashlib
 import io
 import json
 import os
+import time
 import unicodedata
 import zipfile
 from pathlib import Path
@@ -11,7 +12,7 @@ from pathlib import Path
 import numpy as np
 from pydub import AudioSegment
 
-from reference_trial import measurements, readings
+from reference_trial import aggregate, measurements, readings
 from speech_rehearsal import assess, edit_positions
 from speech_verification import tokens
 
@@ -43,6 +44,25 @@ def encode(line, vocab):
     return np.array([ids], dtype=np.int64)
 
 
+def prefer_retry(first, retry):
+    """Choose a preview recording, not a release verdict. Keep ties and tradeoffs."""
+    if not first["issues"] or not retry["issues"]:
+        return bool(first["issues"])
+    if set(retry["issues"]) - set(first["issues"]):
+        return False
+    improved = False
+    for engine in ("whisper", "ctc"):
+        before, after = first["metrics"][engine], retry["metrics"][engine]
+        if any(after[key] and not before[key] for key in ("numbers", "possible_negation")):
+            return False
+        # Both takes have the same reference, so compare integer edits without rounding.
+        for metric in ("wer", "cer", "ger"):
+            if after[metric][0] > before[metric][0]:
+                return False
+            improved |= after[metric][0] < before[metric][0]
+    return improved
+
+
 class TamilVoice:
     def __init__(self, root, output):
         import onnxruntime as ort
@@ -65,12 +85,22 @@ class TamilVoice:
 
     def __call__(self, line):
         attempts = []
+        takes = []
         for attempt in range(2):
+            started = time.perf_counter()
             take = self.synthesize(line, 1.08 if attempt else 1.0)
+            takes.append(take)
+            generated = time.perf_counter()
             checks = verify_take(line, take)
+            checks["synthesis_ms"] = round((generated - started) * 1000)
+            checks["verification_ms"] = round((time.perf_counter() - generated) * 1000)
             attempts.append(checks)
             if not checks["issues"]:
                 break
+        selected = int(len(attempts) == 2 and prefer_retry(*attempts))
+        take = takes[selected]
+        checks = attempts[selected]
+        checks["selected"] = True
         self.count += 1
         self.results.append(attempts)
         if checks["issues"]:
@@ -104,8 +134,40 @@ def verify_take(line, take):
     if expected != ctc:
         checks["issues"].append("Tamil ASR")
     checks["edits"]["CTC"] = edit_positions(expected, ctc)
-    checks["metrics"] = measurements(expected, tokens(checks["transcript"]), ctc)
-    return {key: checks[key] for key in ("sha256", "issues", "edits", "duration", "metrics")}
+    whisper = tokens(checks["transcript"])
+    checks["metrics"] = measurements(expected, whisper, ctc)
+    for engine, heard in (("whisper", whisper), ("ctc", ctc)):
+        for flag in ("numbers", "possible_negation"):
+            if checks["metrics"][engine][flag]:
+                checks["issues"].append(f"{engine}: {flag}")
+        for term in ("மீனா", "ரவி", "மூன்றாவது"):
+            if expected.count(term) != heard.count(term):
+                checks["issues"].append(f"{engine}: pilot name or ordinal")
+                break
+    # Measure the isolated dialogue, not the score or the added pause.
+    samples = np.asarray(take.get_array_of_samples(), dtype=np.float64)
+    frames = samples[:len(samples)//480*480].reshape(-1, 480)
+    active = np.sqrt(np.mean(frames**2, axis=1)) > 32768 * .01
+    pauses = np.diff(np.flatnonzero(active)) - 1
+    checks["acoustics"] = dict(peak=checks["peak"], rms=checks["rms"],
+                              longest_internal_pause_ms=int(pauses.max(initial=0)) * 20,
+                              active_fraction=round(float(active.mean()), 3))
+    if pauses.max(initial=0) >= 50:
+        checks["issues"].append("long internal silence")
+    return {key: checks[key] for key in ("sha256", "issues", "edits", "duration", "metrics", "acoustics")}
+
+
+def summarize(attempts):
+    selected = []
+    for line in attempts:
+        choice, = (take for take in line if take.get("selected"))
+        selected.append(choice)
+    return dict(initial=aggregate([line[0]["metrics"] for line in attempts]),
+                last_attempt=aggregate([line[-1]["metrics"] for line in attempts]),
+                final=aggregate([take["metrics"] for take in selected]),
+                originals_kept_after_retry=sum(len(line) == 2 and bool(line[0].get("selected")) for line in attempts),
+                synthesis_ms=sum(t["synthesis_ms"] for line in attempts for t in line),
+                verification_ms=sum(t["verification_ms"] for line in attempts for t in line))
 
 
 if __name__ == "__main__":

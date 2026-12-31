@@ -70,9 +70,12 @@ change. No secrets or uploads are required unless private archival is enabled. B
 jobs are capped at 45 minutes and run independently. Once the workflow is on
 the default branch, manual dispatch is also available.
 
-- Writing: approximately 17.2 GB total of pinned public GGUF downloads, one
-  model at a time, each SHA-256 checked before loading. Qwen2.5-7B-Instruct
-  and Qwen3-8B first plan three visual beats, then write unconstrained prose.
+- Writing: approximately 15 GB total of pinned public GGUF downloads, one
+  model at a time, each SHA-256 checked before loading. Compare English
+  staging by [Phi-4 Mini Instruct](https://huggingface.co/microsoft/Phi-4-mini-instruct)
+  (MIT base, bartowski Q4_K_M conversion) with Qwen3-8B's own staging.
+  Qwen3-8B writes Tamil dialogue in both arms. `phi_qwen8` refers to the
+  paired route, not a Tamil writing qualification for Phi.
   Local formatting enforces the same three-sentence screen after writing.
   Each exercise gets one planning retry (512 then 768 tokens) and one
   separate voiceover correction. Truncated or malformed plans are discarded;
@@ -99,7 +102,15 @@ the default branch, manual dispatch is also available.
   numeric and possible negation changes are counted separately. These are
   diagnostics, not approval criteria or representative listening scores.
   Whisper and Tamil CTC are loaded once per process; both must match each
-  final take. Only a held line gets one slower retake. A held take may
+  final take. Only a held line gets one slower retake. A passing retake
+  wins. Between two held takes, use the retake only if it introduces no
+  new issue and reduces at least one edit count without increasing any
+  other count for either reader. Otherwise retain the original. Report
+  `initial`, `last_attempt` and `final` (actually selected) separately.
+  A one-second internal pause below -40 dBFS triggers a review hold.
+  Levels and pause lengths do not measure emotion or naturalness. Timing
+  totals cover synthesis and verification, not rendering or acquisition.
+  A held take may
   appear in a watermarked timing test, but the job must fail. SRTs are aligned
   to take boundaries, not individual words. The English is a fixed translation
   for this pilot only. Without archival the media expires with the runner.

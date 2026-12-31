@@ -21,8 +21,8 @@ MODELS = {
                "Mistral-7B-Instruct-v0.3-Q4_K_M.gguf", "1270d22c0fbb3d092fb725d4d96c457b7b687a5f5a715abe1e818da303e562b6"),
     "qwen8": ("Qwen/Qwen3-8B-GGUF", "7c41481f57cb95916b40956ab2f0b139b296d974",
               "Qwen3-8B-Q4_K_M.gguf", "d98cdcbd03e17ce47681435b5150e34c1417f50b5c0019dd560e4882c5745785"),
-    "qwen25": ("bartowski/Qwen2.5-7B-Instruct-GGUF", "8911e8a47f92bac19d6f5c64a2e2095bd2f7d031",
-               "Qwen2.5-7B-Instruct-Q4_K_M.gguf", "65b8fcd92af6b4fefa935c625d1ac27ea29dcb6ee14589c55a8f115ceaaa1423"),
+    "phi": ("bartowski/microsoft_Phi-4-mini-instruct-GGUF", "7ff82c2aaa4dde30121698a973765f39be5288c0",
+            "microsoft_Phi-4-mini-instruct-Q4_K_M.gguf", "01999f17c39cc3074afae5e9c539bc82d45f2dd7faa3917c66cbef76fce8c0c2"),
     "nemo": ("bartowski/Mistral-Nemo-Instruct-2407-GGUF", "a2dd64a0a76ea1bdb2bb6ab6fa5496b003c7c908",
              "Mistral-Nemo-Instruct-2407-Q4_K_M.gguf", "7c1a10d202d8788dbe5628dc962254d10654c853cae6aaeca0618f05490d4a46"),
 }
@@ -61,10 +61,19 @@ class Reader:
                             n_ctx=4096, n_threads=3, n_gpu_layers=0, seed=42, verbose=False)
 
     def generate(self, prompt, *, schema, limit=900):
-        result = self.engine.create_chat_completion(
-            messages=[{"role": "user", "content": prompt}], temperature=0 if schema else .55,
-            response_format={"type": "json_object", "schema": json_schema(schema)} if schema else None,
-            max_tokens=limit)
+        planner = self.model == MODELS["phi"][0]
+        if planner:
+            if schema:
+                raise ValueError("Phi is restricted to English direction")
+            # Phi-4 Mini's native prompt differs from ChatML.
+            result = self.engine.create_completion(
+                prompt=f"<|user|>{prompt}<|end|><|assistant|>", stop=["<|end|>", "<|endoftext|>"],
+                temperature=.55, max_tokens=limit)
+        else:
+            result = self.engine.create_chat_completion(
+                messages=[{"role": "user", "content": prompt}], temperature=0 if schema else .55,
+                response_format={"type": "json_object", "schema": json_schema(schema)} if schema else None,
+                max_tokens=limit)
         answer = result["choices"][0]
         reason = answer["finish_reason"]
         if reason != "stop":
@@ -74,7 +83,7 @@ class Reader:
             if reason == "length":
                 raise IncompleteGeneration("Token budget exhausted")
             raise ValueError("Incomplete creative response")
-        return answer["message"]["content"]
+        return answer["text"] if planner else answer["message"]["content"]
 
 
 class InvalidDraft(ValueError):
@@ -186,7 +195,8 @@ def direct(writer, brief):
               "analysis or commentary. Brief: " + brief)
     for attempt, limit in enumerate((512, 768)):
         try:
-            raw = writer.generate(prompt + " /no_think", schema=None, limit=limit)
+            suffix = "" if writer.model == MODELS["phi"][0] else " /no_think"
+            raw = writer.generate(prompt + suffix, schema=None, limit=limit)
             plan = re.sub(r"^\s*<think>\s*</think>\s*", "", raw).strip()
             lines = [line.strip() for line in plan.splitlines() if line.strip()]
             if (len(lines) != 3 or len(set(lines)) != 3 or any(len(line) > 160 for line in lines)
@@ -200,12 +210,15 @@ def direct(writer, brief):
             prompt += " Be concise: use up to twelve words per line. Output only the three lines."
 
 
-def write_cases(writer, holds=None):
+def write_cases(writer, holds=None, plans=None):
     drafts = {}
     for name, brief in SCREEN.items():
         print(f"Writing {name}", flush=True)
         try:
-            if writer.model == MODELS["writer"][0]:
+            if plans is not None:
+                if name in plans:
+                    drafts[name] = write_draft(writer, name, brief, plans[name])
+            elif writer.model == MODELS["writer"][0]:
                 drafts[name] = write_draft(writer, name, brief)
             else:
                 plan = direct(writer, brief)
@@ -234,10 +247,21 @@ def candidate(root, role, download):
 def run(root, compare=False, summary_path=None):
     drafts = {}
     holds = {}
-    for role in (("qwen25", "qwen8") if compare else ("writer",)):
-        with candidate(root, role, compare) as writer:
-            holds[role] = {}
-            drafts[role] = write_cases(writer, holds[role])
+    role = "qwen8" if compare else "writer"
+    if compare:
+        plans = {}
+        holds["phi_qwen8"] = {}
+        with candidate(root, "phi", True) as director:
+            for name, brief in SCREEN.items():
+                try:
+                    plans[name] = direct(director, brief)
+                except (InvalidDraft, IncompleteGeneration) as exc:
+                    holds["phi_qwen8"][name] = [str(exc)]
+    with candidate(root, role, compare) as writer:
+        if compare:
+            drafts["phi_qwen8"] = write_cases(writer, holds["phi_qwen8"], plans)
+        holds[role] = {}
+        drafts[role] = write_cases(writer, holds[role])
     reviewer = "nemo" if compare else "editor"
     with candidate(root, reviewer, compare) as editor:
         results = {}
@@ -262,7 +286,8 @@ def run(root, compare=False, summary_path=None):
             print(f"::error::Evidence controls: {type(exc).__name__}; all candidates held")
         eligible = [role for role, failures in results.items() if calibrated and not failures]
         report = dict(release_eligible=False, editor=reviewer, calibrated=calibrated, controls=controls,
-                      screens=results, shortlist=eligible, models={k: MODELS[k] for k in [*drafts, reviewer]})
+                      screens=results, shortlist=eligible,
+                      models={k: MODELS[k] for k in (("phi", "qwen8", "nemo") if compare else ("writer", "editor"))})
         print(f"::notice::Creative shortlist: {', '.join(eligible) or 'none'}; no production routing")
         print("::notice::Creative results: " + json.dumps(dict(controls=controls, failures=results), ensure_ascii=True))
         if summary_path:

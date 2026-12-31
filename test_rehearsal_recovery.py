@@ -12,7 +12,7 @@ from pydub import AudioSegment
 
 import checkpoint_storage
 import preview_archive
-from ada_trial import TamilVoice
+from ada_trial import TamilVoice, prefer_retry, summarize, verify_take
 from creative_rehearsal import IncompleteGeneration, direct, write_cases
 from editorial_review import claim_issues
 from reference_trial import aggregate, calibrate, measurements, readings
@@ -69,6 +69,39 @@ class PreviewRecovery(unittest.TestCase):
         self.assertEqual(voice.holds, [])
         with zipfile.ZipFile(self.root / "takes.zip") as archive:
             self.assertEqual(archive.namelist(), ["01.wav", "02.wav"])
+
+    def test_regressed_retry_is_not_rendered_or_archived(self):
+        voice = TamilVoice.__new__(TamilVoice)
+        voice.count, voice.results, voice.holds, voice.output = 0, [], [], self.root / "takes"
+        voice.output.mkdir()
+        voice.synthesize = Mock(side_effect=[AudioSegment.silent(duration=n, frame_rate=24000) for n in (500, 700)])
+        first = dict(issues=["transcript"], metrics=measurements(["மணி"], ["மழை"], ["மணி"]))
+        worse = dict(issues=["transcript"], metrics=measurements(["மணி"], ["மழை", "மழை"], ["மணி"]))
+        with patch("ada_trial.verify_take", side_effect=[first, worse]):
+            self.assertEqual(len(voice("மணி")), 730)
+        self.assertEqual(voice.holds, [1])
+        report = summarize(voice.results)
+        self.assertEqual(report["final"], report["initial"])
+        self.assertNotEqual(report["final"], report["last_attempt"])
+        with zipfile.ZipFile(voice.output / "takes.zip") as archive:
+            self.assertEqual(len(AudioSegment.from_wav(io.BytesIO(archive.read("01.wav")))), 500)
+
+    def test_critical_changes_veto_better_edit_scores(self):
+        expected = ["மீனா", "வரவில்லை"]
+        def candidate(words):
+            return dict(issues=["Tamil ASR"], metrics=measurements(expected, expected, words))
+        first = candidate(["மணி", "மணி", "வரவில்லை"])
+        self.assertFalse(prefer_retry(first, candidate(["மீனா", "வந்தாள்"])))
+        self.assertFalse(prefer_retry(first, candidate(["7", "வரவில்லை"])))
+        self.assertTrue(prefer_retry(first, candidate(["மீன", "வரவில்லை"])))
+
+    def test_acoustic_gap_is_held_even_with_exact_text(self):
+        tone = AudioSegment(b"\x00\x20" * 4800, sample_width=2, frame_rate=24000, channels=1)
+        take = tone + AudioSegment.silent(duration=1100, frame_rate=24000) + tone
+        with patch("ada_trial.readings", return_value=([dict(start=0, end=1.5, text="மணி")], "மணி")):
+            checks = verify_take("மணி", take)
+        self.assertIn("long internal silence", checks["issues"])
+        self.assertEqual(checks["acoustics"]["longest_internal_pause_ms"], 1100)
 
 
 class Qualification(unittest.TestCase):
