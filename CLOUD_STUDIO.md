@@ -1,5 +1,61 @@
 # Cloud studio
 
+## Three-account speech test
+
+Use `Tamil speech integration test` to exercise the real speech and ASR
+workers on three fixed Tamil fixtures (measurements and uncertainty, fiction
+with negation, and code switching). No cluster, Docker registry, paid endpoint,
+Gemini, social credentials, production state or laptop model cache is needed.
+This is a bounded software integration test, not a recurring production
+render farm. See [GitHub Actions terms](https://docs.github.com/en/site-policy/github-terms/github-terms-for-additional-products-and-features#actions).
+
+1. In the **public** GitHub repository, create the `speech-test` environment.
+   Restrict it to the trusted `autonomous-local-studio` branch and protected
+   default branch. Review changes before allowing either to access secrets.
+   Configure these environment secrets, not plaintext variables:
+   - `HF_TOKEN`: fine-grained read access to the approved
+     `ai4bharat/indic-parler-tts` repository and public model downloads.
+     No inference or write permission. A laptop login is not shared with CI.
+   - `CHECKPOINT_STORAGE`: use the existing [Supabase configuration](ZERO_BUDGET.md)
+     only if it is a dedicated, unbilled Free project with a private
+     `automation-state` bucket. Supabase S3 credentials are project-wide;
+     do not expose a project shared with unrelated data. Use a separate
+     dedicated free test project if the existing credentials are live-only.
+   - `SPEECH_TEST_KEY`: a unique random 32-byte or stronger secret. Keep a
+     backup in a password manager, separate from production encryption keys.
+2. Check the free plan and remaining storage/egress, then set the **repository**
+   variable `ENABLE_FREE_SPEECH_TEST=true`. This does not change `STUDIO_MODE`,
+   `CLOUD_PUBLISH`, or the existing delivery schedule. No PR or cron trigger.
+   Before merge, enable it **before** pushing a relevant speech change to
+   `autonomous-local-studio`. When the workflow exists on the default branch,
+   it can also be dispatched from Actions. Disable the flag to stop new runs.
+3. Standard public Linux CI downloads about 5.4 GB of pinned model files
+   directly from the Hub per run after a disk check. The project keeps no
+   weight cache or public audio artifacts. Speech synthesis and blind ASR run
+   sequentially with offline model loading. Missing resources, access denial
+   or timeout fail the run. Do not switch to paid runners or inference.
+4. On completion the single encrypted report (maximum 8 MiB) is uploaded to
+   Supabase and read back for integrity. The public summary includes only the
+   digest and case verdicts. Each completed attempt consumes storage, including
+   mismatches. Track usage against [Supabase limits](https://supabase.com/pricing).
+   No automatic deletion. A failed download or crashed model may leave no report.
+5. To review audio privately in a trusted workspace with `requirements-studio.txt`
+   installed, inject `CHECKPOINT_STORAGE` and set `STATE_ENCRYPTION_KEY` **for
+   this process only** to the test key. Do not change the production key.
+   With `SPEECH_TEST_KEY` injected into the shell and `DIGEST` from the summary:
+
+   ```sh
+   STATE_ENCRYPTION_KEY="$SPEECH_TEST_KEY" python speech_rehearsal.py restore "$DIGEST" temp/private-review
+   ```
+
+   Use a new directory under an existing private parent. The output is three
+   WAVs and a JSON diagnostic report. Strict transcript or timing mismatches,
+   silence and clipping hold the candidate. Even a perfect match is not proof
+   of natural delivery, commercial rights or finished-video quality. No result
+   can promote a model or publish a release.
+
+## Optional cluster deployment
+
 GitHub Actions (hosted Linux) -> temporary Kubernetes pod (studio and
 loopback-only Ollama) -> private cloud volumes -> existing review, manifest
 and receipt gates -> YouTube / Instagram. The checkout, developer OS, laptop

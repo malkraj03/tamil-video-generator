@@ -1,6 +1,10 @@
 # Tamil Video Generator
 
-**Start here: [Cloud studio](CLOUD_STUDIO.md).** GitHub-hosted Actions controls
+**Only GitHub, Hugging Face and Supabase?** Start with the
+[Tamil speech integration test](CLOUD_STUDIO.md#three-account-speech-test).
+This checks the narration pipeline, not live delivery. No cluster is needed.
+
+**Optional [Cloud studio](CLOUD_STUDIO.md) deployment.** GitHub-hosted Actions controls
 disposable cloud workers. State and models stay in cloud storage, not on a
 developer laptop. Open a fresh clone in a dev container or run
 `python3 -m unittest test_cloud_studio -q` with Python 3.12. No credentials

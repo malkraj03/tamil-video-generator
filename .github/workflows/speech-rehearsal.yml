@@ -1,0 +1,75 @@
+name: Tamil speech integration test
+on:
+  workflow_dispatch:
+  push:
+    branches: [autonomous-local-studio]
+    paths:
+      - .github/workflows/speech-rehearsal.yml
+      - speech_rehearsal.py
+      - studio_media.py
+      - scripts/cloud_models.py
+      - speech_verification.py
+permissions:
+  contents: read
+concurrency:
+  group: tamil-speech-test
+  cancel-in-progress: false
+jobs:
+  speech:
+    if: >-
+      vars.ENABLE_FREE_SPEECH_TEST == 'true' &&
+      github.event.repository.visibility == 'public' && !github.event.repository.fork &&
+      (github.ref == 'refs/heads/autonomous-local-studio' || github.ref_name == github.event.repository.default_branch)
+    runs-on: ubuntu-24.04
+    environment: speech-test
+    timeout-minutes: 60
+    env:
+      PIP_NO_CACHE_DIR: '1'
+      HF_HUB_DISABLE_XET: '1'
+      HF_HUB_DISABLE_TELEMETRY: '1'
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Check test prerequisites before downloading weights
+        env:
+          HAS_HF: ${{ secrets.HF_TOKEN != '' }}
+          HAS_STORAGE: ${{ secrets.CHECKPOINT_STORAGE != '' }}
+          HAS_KEY: ${{ secrets.SPEECH_TEST_KEY != '' }}
+        run: |
+          test "$HAS_HF:$HAS_STORAGE:$HAS_KEY" = true:true:true || { echo "::error::Missing speech-test secrets"; exit 1; }
+          umask 077
+          mkdir "$RUNNER_TEMP/models"
+          echo "STUDIO_MODELS=$RUNNER_TEMP/models" >> "$GITHUB_ENV"
+          echo "SPEECH_REPORT=$RUNNER_TEMP/trial.json" >> "$GITHUB_ENV"
+          echo "STUDIO_SPEECH_PYTHON=$RUNNER_TEMP/speech/bin/python" >> "$GITHUB_ENV"
+          echo "STUDIO_ASR_PYTHON=$RUNNER_TEMP/asr/bin/python" >> "$GITHUB_ENV"
+      - name: Install isolated CPU test dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends ffmpeg libsndfile1
+          python -m pip install numpy 'boto3>=1.36,<2' 'cryptography>=42' 'huggingface_hub>=0.34,<1'
+          python -m unittest test_speech_rehearsal -q
+          python -m venv "$RUNNER_TEMP/speech"
+          "$STUDIO_SPEECH_PYTHON" -m pip install --index-url https://download.pytorch.org/whl/cpu torch==2.8.0 torchaudio==2.8.0
+          "$STUDIO_SPEECH_PYTHON" -m pip install parler-tts==0.2.3 soundfile
+          python -m venv "$RUNNER_TEMP/asr"
+          "$STUDIO_ASR_PYTHON" -m pip install faster-whisper==1.2.1
+          python -c 'import shutil,sys;sys.exit(0 if shutil.disk_usage(sys.argv[1]).free >= 7*1024**3 else "Insufficient disk for verified weights")' "$RUNNER_TEMP"
+      - name: Verify pinned model snapshots
+        env:
+          CLOUD_ZERO_COST_CONFIRMED: ${{ vars.ENABLE_FREE_SPEECH_TEST }}
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: |
+          python scripts/cloud_models.py indic-parler
+          python scripts/cloud_models.py whisper-ta
+      - name: Synthesize test fixtures and transcribe independently
+        run: python speech_rehearsal.py run
+      - name: Encrypt and verify private Supabase report before verdict
+        env:
+          CHECKPOINT_STORAGE: ${{ secrets.CHECKPOINT_STORAGE }}
+          STATE_ENCRYPTION_KEY: ${{ secrets.SPEECH_TEST_KEY }}
+        run: python speech_rehearsal.py archive
