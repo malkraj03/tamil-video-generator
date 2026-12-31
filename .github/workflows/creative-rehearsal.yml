@@ -1,0 +1,60 @@
+name: Tamil creative and motion benchmarks
+on:
+  workflow_dispatch:
+  push:
+    branches: [autonomous-local-studio]
+    paths:
+      - .github/workflows/creative-rehearsal.yml
+      - creative_rehearsal.py
+      - visual_rehearsal.py
+      - test_creative_rehearsal.py
+permissions:
+  contents: read
+concurrency:
+  group: creative-benchmarks
+  cancel-in-progress: false
+jobs:
+  benchmark:
+    if: >-
+      vars.ENABLE_FREE_CREATIVE_TEST == 'true' &&
+      github.event.repository.visibility == 'public' && !github.event.repository.fork &&
+      (github.ref == 'refs/heads/autonomous-local-studio' || github.ref_name == github.event.repository.default_branch)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        test: [writing, motion]
+    env:
+      PIP_NO_CACHE_DIR: '1'
+      HF_HUB_DISABLE_XET: '1'
+      HF_HUB_DISABLE_TELEMETRY: '1'
+      DRY_RUN: 'true'
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Test quality rules without credentials
+        run: |
+          command -v ffmpeg || { sudo apt-get update -qq && sudo apt-get install -y ffmpeg; }
+          python -m pip install -r requirements-studio.txt
+          python -m unittest test_creative_rehearsal -q
+      - name: Render and inspect all six pilot inserts
+        if: matrix.test == 'motion'
+        run: python visual_rehearsal.py
+      - name: Prepare pinned CPU writer and editor
+        if: matrix.test == 'writing'
+        env:
+          CMAKE_BUILD_PARALLEL_LEVEL: '3'
+          CMAKE_ARGS: '-DGGML_CUDA=OFF -DGGML_NATIVE=OFF'
+        run: |
+          python -m pip install llama-cpp-python==0.3.16 'huggingface-hub>=0.34,<1'
+          python creative_rehearsal.py provision
+      - name: Test Tamil writing, editorial controls and vetoes
+        if: matrix.test == 'writing'
+        env:
+          HF_HUB_OFFLINE: '1'
+        run: python creative_rehearsal.py run

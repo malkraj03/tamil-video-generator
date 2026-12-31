@@ -26,6 +26,14 @@ def recording(peak=4000):
 
 
 class SpeechRehearsalTests(unittest.TestCase):
+    def test_boundary_and_negation_diagnostics_never_relax_matching(self):
+        for heard, issue in (("யாரும்இல்லை", "word boundaries"), ("யாரும்", "possible negation change")):
+            item = trial.assess("யாரும் இல்லை", recording(), [dict(start=0, end=1, text=heard)])
+            self.assertFalse(item["matched"])
+            self.assertIn(issue, item["issues"])
+            self.assertTrue(item["edits"]["Whisper"])
+            self.assertNotIn("யாரும்", str(item["edits"]))
+
     def test_second_opinion_is_blind_and_cannot_approve(self):
         text = trial.CASES["measurement"][0]
         heard = text.replace("பன்னிரண்டு", "22")
@@ -117,6 +125,7 @@ class SpeechRehearsalTests(unittest.TestCase):
             with patch.dict(os.environ, SPEECH_REPORT=prefix, GITHUB_SHA="test",
                             GITHUB_STEP_SUMMARY=str(summary), STATE_ENCRYPTION_KEY="test"), \
                     patch.object(sys, "argv", ["speech_rehearsal.py", "archive"]), \
+                    patch.object(sys, "stdout", new_callable=io.StringIO), \
                     patch("checkpoint_storage.store", return_value=trial.PREFIX + b"a"*64) as put, \
                     self.assertRaisesRegex(SystemExit, "Kavitha"):
                 runpy.run_module("speech_rehearsal", run_name="__main__")

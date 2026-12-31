@@ -7,6 +7,7 @@ import os
 import subprocess
 import sys
 import wave
+from difflib import SequenceMatcher
 from pathlib import Path
 
 import numpy as np
@@ -40,6 +41,13 @@ def worker(python, **job):
     return json.loads(proc.stdout)["response"]
 
 
+def edit_positions(expected, heard):
+    """One-based positions only. Never put recognized words in workflow notices."""
+    return [f"{op}@{i+1}:{j-i}/{end-start}"
+            for op, i, j, start, end in SequenceMatcher(None, expected, heard, autojunk=False).get_opcodes()
+            if op != "equal"]
+
+
 def assess(text, encoded, cues):
     raw = base64.b64decode(encoded, validate=True)
     with wave.open(io.BytesIO(raw)) as wav:
@@ -60,6 +68,11 @@ def assess(text, encoded, cues):
     issues = []
     if expected != actual:
         issues.append("transcript")
+        if "".join(expected) == "".join(actual):
+            issues.append("word boundaries")
+        if [t for t in expected if t.endswith(("இல்லை", "வில்லை"))] != [
+                t for t in actual if t.endswith(("இல்லை", "வில்லை"))]:
+            issues.append("possible negation change")
     if [w for w in expected if w.isdecimal()] != [w for w in actual if w.isdecimal()]:
         issues.append("numbers")
     if [w for w in expected if w.isascii() and w.isalpha()] != [w for w in actual if w.isascii() and w.isalpha()]:
@@ -73,7 +86,7 @@ def assess(text, encoded, cues):
         issues.append("low level")
     return dict(wav=encoded, sha256=hashlib.sha256(raw).hexdigest(), duration=round(duration, 3),
                 peak=peak, rms=round(rms, 2), transcript=heard, comparison=comparison(text, heard),
-                cues=cues, issues=issues, matched=not issues)
+                cues=cues, edits={"Whisper": edit_positions(expected, actual)}, issues=issues, matched=not issues)
 
 
 def audition(case, speaker):
@@ -89,12 +102,15 @@ def audition(case, speaker):
         if case != "mixed":
             other = second_reading(wav, os.environ["STUDIO_SPEECH_PYTHON"])
             item["ctc_transcript"] = other
+            item["edits"]["CTC"] = edit_positions(tokens(text), tokens(other))
             if tokens(other) != tokens(text):
                 item["issues"].append("Tamil ASR")
+            if [w for w in tokens(other) if w.isdecimal()] != [w for w in tokens(text) if w.isdecimal()]:
+                item["issues"].append("CTC numbers")
             if tokens(other) != tokens(item["transcript"]):
                 item["issues"].append("ASR disagreement")
         item["matched"] = not item["issues"]
-        history.append({k: item[k] for k in ("sha256", "issues", "peak", "duration")})
+        history.append({k: item[k] for k in ("sha256", "issues", "peak", "duration", "edits")})
         if item["matched"]:
             break
     item["attempts"] = history
@@ -164,6 +180,8 @@ if __name__ == "__main__":
                 for key, item in report["cases"].items():
                     status = "match" if item["matched"] else "hold: " + ", ".join(item["issues"])
                     line = f"{voice} / {key}: {status} ({len(item['attempts'])} takes)"
+                    for engine, edits in item.get("edits", {}).items():
+                        line += f"; {engine}: {', '.join(edits[:5]) or 'exact'}"
                     print("- " + line, file=summary)
                     print("::notice::" + line)
             if not all(item["matched"] for item in report["cases"].values()):

@@ -61,6 +61,37 @@ render farm. See [GitHub Actions terms](https://docs.github.com/en/site-policy/g
    of natural delivery, commercial rights or finished-video quality. No result
    can promote a model or publish a release.
 
+## Independent creative and motion benchmarks
+
+`Tamil creative and motion benchmarks` is a separate opt-in cloud integration
+test. After checking the free runner allowance, set the repository variable
+`ENABLE_FREE_CREATIVE_TEST=true` before pushing a matching development branch
+change. No secrets, inference API, deployment or uploads are required. Both
+jobs are capped at 45 minutes and run independently. Once the workflow is on
+the default branch, manual dispatch is also available.
+
+- Writing: approximately 6.9 GB of pinned public GGUF files from Hugging Face,
+  SHA-256 checked before loading, one model at a time. Qwen3-4B writes three
+  Tamil exercises; Mistral-7B-Instruct-v0.3 reviews them. The editorial model
+  must also distinguish six supported and unsupported control statements.
+  The wells example is synthetic, not a source for a documentary.
+- Motion: six original two-second pilot inserts at 1080x1920, 30 fps. Checks
+  actual decoded frame count, H.264 format and sustained motion in every shot.
+  The watermarked silent preview and creative drafts are temporary. Neither
+  test selects production models or qualifies a film.
+
+Speech notices show edit locations as `operation@position:expected/heard`
+(one-based position and token counts, not recognized words). These are
+diagnostics only. No approximate match, spelling variant or second recognizer
+can override an unresolved transcript failure.
+
+Indic-Speak is not provisioned. The gated `bodhan-ai/indic-speak` model needs
+separate access, upstream licence review and a verified CPU memory budget.
+The CC-BY-4.0 model cards for `sulabhkatiyar/indic-tiny-tts-tamil` and
+`abishek-aiml/ada-tts-tamil-english-28m` describe CPU candidates, not approved
+voices. The latter uses separate Tamil and English networks; it is not evidence
+of seamless code switching. Do not use non-commercial MMS-TTS for monetized work.
+
 ## Editorial and export holds
 
 Studio Shorts need evidence linked to shots from at least two HTTPS hosts;
