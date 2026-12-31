@@ -160,6 +160,10 @@ assert instagram_story_engine.InstagramStoryEngine().client is None
         self.assertTrue(evaluate([dict(check, sources=[], status="no_claim")]))
         scenes[0]["overlay_text"] = "13 wells"
         self.assertTrue(evaluate([check]))
+        scenes[0].update(evidence_ids=[0, 1], overlay_text="2020: 12 wells.")
+        self.assertTrue(evaluate([dict(check, sources=[0, 1])]))
+        scenes[0]["overlay_text"] = "2020: 7 wells."
+        self.assertEqual(evaluate([dict(check, sources=[0, 1])]), [])
 
     def test_factual_rewrite_must_pass_new_evidence_check(self):
         good = dict(scores=dict.fromkeys(editorial_review.CRITERIA, 9), warnings=[], unsupported_claims=[], fixes=[])

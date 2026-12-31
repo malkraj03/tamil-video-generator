@@ -6,6 +6,7 @@ import re
 import shutil
 import sys
 import tempfile
+from contextlib import contextmanager
 from pathlib import Path
 
 from creative_audition import SCREEN, IncompleteGeneration, evidence_trial, json_schema, screen_issues
@@ -18,6 +19,10 @@ MODELS = {
                "Qwen3-4B-Q4_K_M.gguf", "7485fe6f11af29433bc51cab58009521f205840f5b4ae3a32fa7f92e8534fdf5"),
     "editor": ("bartowski/Mistral-7B-Instruct-v0.3-GGUF", "61fd4167fff3ab01ee1cfe0da183fa27a944db48",
                "Mistral-7B-Instruct-v0.3-Q4_K_M.gguf", "1270d22c0fbb3d092fb725d4d96c457b7b687a5f5a715abe1e818da303e562b6"),
+    "qwen8": ("Qwen/Qwen3-8B-GGUF", "7c41481f57cb95916b40956ab2f0b139b296d974",
+              "Qwen3-8B-Q4_K_M.gguf", "d98cdcbd03e17ce47681435b5150e34c1417f50b5c0019dd560e4882c5745785"),
+    "nemo": ("bartowski/Mistral-Nemo-Instruct-2407-GGUF", "a2dd64a0a76ea1bdb2bb6ab6fa5496b003c7c908",
+             "Mistral-Nemo-Instruct-2407-Q4_K_M.gguf", "7c1a10d202d8788dbe5628dc962254d10654c853cae6aaeca0618f05490d4a46"),
 }
 SENTENCE_LIMIT = 96
 # Constrain the decoder as well as validating its output. A year may open a sentence.
@@ -31,12 +36,13 @@ DRAFT_SCHEMA = {
 }
 
 
-def provision(root):
+def provision(root, roles=("writer", "editor")):
     from huggingface_hub import hf_hub_download
 
     if shutil.disk_usage(root).free < 9 * 1024**3:
         raise RuntimeError("Insufficient space for creative benchmark")
-    for repo, revision, filename, _ in MODELS.values():
+    for role in roles:
+        repo, revision, filename, _ = MODELS[role]
         hf_hub_download(repo, filename, revision=revision, local_dir=root, token=False)
 
 
@@ -49,7 +55,7 @@ class Reader:
         with path.open("rb") as stream:
             if path.is_symlink() or hashlib.file_digest(stream, "sha256").hexdigest() != self.digest:
                 raise ValueError("Creative model digest mismatch")
-        self.engine = Llama(model_path=str(path), chat_format="chatml" if role == "writer" else "mistral-instruct",
+        self.engine = Llama(model_path=str(path), chat_format="chatml" if role in ("writer", "qwen8") else "mistral-instruct",
                             n_ctx=4096, n_threads=3, n_gpu_layers=0, seed=42, verbose=False)
 
     def generate(self, prompt, *, schema, limit=900):
@@ -104,12 +110,17 @@ def write_draft(writer, name, brief):
         try:
             raw = writer.generate(prompt + " /no_think", schema=DRAFT_SCHEMA,
                                   limit=1400 if attempt else 900)
-            return parse_draft(raw)
+            text = parse_draft(raw)
+            if not attempt:
+                issues = screen(name, text)
+                if issues:
+                    raise InvalidDraft("; ".join(issues))
+            return text
         except (IncompleteGeneration, InvalidDraft) as exc:
             if attempt:
                 raise
             print(f"::notice::{name}: {exc}; retrying once from original brief")
-            prompt += f" Correct this format problem: {exc}. Use concise clauses. Preserve all facts and qualifications."
+            prompt += f" Address these problems: {exc}. Use concise clauses. Preserve all facts and qualifications."
 
 
 def screen(name, text):
@@ -122,6 +133,10 @@ def screen(name, text):
         pairs = [set(re.findall(r"\d+", sentence)) for sentence in re.split(r"[.!?;\n]", text)]
         if not all(pair in pairs for pair in ({"1990", "12"}, {"2020", "7"})):
             issues.append("ambiguous or swapped year and quantity")
+        if re.search("வறட்சி|மழையால்|காரணமாக|அதனால்", text):
+            issues.append("unverified explanation")
+    if name == "eclipse" and not all(re.search(term, text) for term in ("பூமி|புவி", "சூரிய|கதிரவ", "பௌர்ணமி|முழு நில|முழுநில")):
+        issues.append("missing Earth, Sun or full moon")
     return issues
 
 
@@ -154,33 +169,61 @@ def evaluate(drafts, editor):
     return failures
 
 
-def run(root):
-    writer = Reader("writer", root)
+def write_cases(writer):
     drafts = {}
-    try:
-        for name, brief in SCREEN.items():
-            print(f"::notice::Writing {name}", flush=True)
-            try:
-                drafts[name] = write_draft(writer, name, brief)
-            except (InvalidDraft, IncompleteGeneration) as exc:
-                print(f"::error::{name} held after two attempts: {exc}", flush=True)
-    finally:
-        writer.engine.close()
-    editor = Reader("editor", root)
-    try:
-        failures = evaluate(drafts, editor)
+    for name, brief in SCREEN.items():
+        print(f"::notice::Writing {name}", flush=True)
+        try:
+            drafts[name] = write_draft(writer, name, brief)
+        except (InvalidDraft, IncompleteGeneration) as exc:
+            print(f"::error::{name} held after two attempts: {exc}", flush=True)
+    return drafts
+
+
+@contextmanager
+def candidate(root, role, download):
+    # Keep only one large GGUF on disk and in memory during the comparison.
+    with tempfile.TemporaryDirectory(dir=root) as work:
+        folder = Path(work) if download else root
+        if download:
+            provision(folder, [role])
+        reader = Reader(role, folder)
+        try:
+            yield reader
+        finally:
+            reader.engine.close()
+
+
+def run(root, compare=False):
+    drafts = {}
+    for role in (("writer", "qwen8") if compare else ("writer",)):
+        with candidate(root, role, compare) as writer:
+            drafts[role] = write_cases(writer)
+    reviewer = "nemo" if compare else "editor"
+    with candidate(root, reviewer, compare) as editor:
+        results = {}
+        for role, cases in drafts.items():
+            print(f"::notice::Reviewing {role} with {reviewer}")
+            results[role] = evaluate(cases, editor)
+        calibrated = False
         try:
             with tempfile.TemporaryDirectory() as folder:
                 evidence_trial(editor, Path(folder) / "controls")
-        except (RejectedOutput, IncompleteGeneration) as exc:
-            print(f"::error::Evidence controls: {type(exc).__name__}; review held")
-            raise SystemExit("Incomplete evidence review; no release") from None
-        if failures:
+            calibrated = True
+        except (RejectedOutput, IncompleteGeneration, SystemExit) as exc:
+            print(f"::error::Evidence controls: {type(exc).__name__}; all candidates held")
+        eligible = [role for role, failures in results.items() if calibrated and not failures]
+        report = dict(release_eligible=False, editor=reviewer, calibrated=calibrated,
+                      screens=results, shortlist=eligible, models={k: MODELS[k] for k in [*drafts, reviewer]})
+        print(f"::notice::Creative shortlist: {', '.join(eligible) or 'none'}; no production routing")
+        if os.getenv("GITHUB_STEP_SUMMARY"):
+            with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
+                print("```json\n" + json.dumps(report, indent=2) + "\n```", file=summary)
+        if not eligible:
             raise SystemExit("Creative benchmark held; no release")
-    finally:
-        editor.engine.close()
+        return report
 
 
 if __name__ == "__main__":
     directory = Path(os.environ["RUNNER_TEMP"])
-    {"provision": provision, "run": run}[sys.argv[1]](directory)
+    {"provision": provision, "run": run, "compare": lambda root: run(root, compare=True)}[sys.argv[1]](directory)

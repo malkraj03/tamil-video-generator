@@ -88,13 +88,16 @@ def evidence_trial(writer, folder):
     raw = writer.generate(prompt, schema=schema)
     failures = claim_issues(raw, scenes, notes)
     expected = {1, 2, 3, 5}
-    flagged = {idx for idx, _ in failures}
+    checks = json.loads(raw)["checks"]
+    # An invalid citation or a formatting problem is not a correct factual veto.
+    flagged = {idx for idx, check in enumerate(checks) if check["status"] == "unsupported" and check["issues"]}
+    false_alarms = {idx for idx, _ in failures} - expected
     report = dict(model=writer.model, digest=writer.digest, release_eligible=False,
-                  prompt_sha256=hashlib.sha256(prompt.encode()).hexdigest(), checks=json.loads(raw)["checks"],
-                  missed=sorted(expected - flagged), false_alarms=sorted(flagged - expected))
+                  prompt_sha256=hashlib.sha256(prompt.encode()).hexdigest(), checks=checks,
+                  missed=sorted(expected - flagged), false_alarms=sorted(false_alarms))
     (folder / "report.json").write_text(json.dumps(report, indent=2, ensure_ascii=False))
     print(f"::notice::Evidence controls: missed={report['missed']}, false alarms={report['false_alarms']}")
-    if expected != flagged:
+    if report["missed"] or false_alarms:
         raise SystemExit("Evidence trial failed. No routing changes.")
 
 

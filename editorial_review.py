@@ -113,6 +113,18 @@ def _numbers(text):
     return set(re.findall(r"[+-]?\d+(?:\.\d+)?%?", normalized))
 
 
+def _year_pairs(text):
+    """Only infer a pairing from an unambiguous one-year, one-quantity clause."""
+    pairs = {}
+    for clause in re.split(r"(?<!\d)[.!?]|[.!?](?!\d)|[;\n]", text):
+        values = _numbers(clause)
+        years = {v for v in values if re.fullmatch(r"(?:18|19|20)\d{2}", v)}
+        if len(years) == 1 and len(values) == 2:
+            year = next(iter(years))
+            pairs.setdefault(year, set()).update(values - years)
+    return pairs
+
+
 def check_short_sources(scenes, evidence, sources):
     """Count only source hosts actually cited by the approved shots."""
     hosts = set()
@@ -157,6 +169,13 @@ def claim_issues(raw, scenes, notes):
                 fixes.append([i, "Missing or unrelated evidence references"])
             elif numbers - _numbers(" ".join(notes[j] for j in ids)):
                 fixes.append([i, "Measurement missing from cited evidence"])
+            else:
+                supported = _year_pairs("\n".join(notes[j] for j in ids))
+                for field in ("narration", "overlay_text"):
+                    claims = _year_pairs(scene.get(field, ""))
+                    if any(year in supported and not values <= supported[year] for year, values in claims.items()):
+                        fixes.append([i, "Year and measurement pairing conflicts with cited evidence"])
+                        break
         return fixes
     except (ValueError, TypeError, KeyError, AttributeError):
         raise RejectedOutput("Incomplete scene evidence audit") from None

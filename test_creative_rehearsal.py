@@ -4,10 +4,35 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
+from ada_trial import encode
 from creative_rehearsal import CRITERIA, IncompleteGeneration, Reader, evaluate, evidence_trial, run, screen, write_draft
 
 
 class CreativeChecks(unittest.TestCase):
+    def test_tamil_only_voice_cannot_drop_a_word_silently(self):
+        vocab = {"<BLNK>": 0, "அ": 1, " ": 2}
+        self.assertEqual(encode("‘அ’", vocab).tolist(), [[0, 1, 0]])
+        with self.assertRaises(ValueError):
+            encode("அ audio", vocab)
+
+    def test_uncalibrated_editor_cannot_shortlist_a_writer(self):
+        with tempfile.TemporaryDirectory() as root, patch("creative_rehearsal.Reader"), \
+                patch("creative_rehearsal.provision"), patch("creative_rehearsal.write_cases"), \
+                patch("creative_rehearsal.evaluate", return_value={}) as judge, \
+                patch("creative_rehearsal.evidence_trial", side_effect=SystemExit("missed")), \
+                patch("builtins.print"), self.assertRaisesRegex(SystemExit, "held"):
+            run(Path(root), compare=True)
+        self.assertEqual(judge.call_count, 2)
+
+    def test_only_passing_writer_is_shortlisted_and_not_released(self):
+        with tempfile.TemporaryDirectory() as root, patch("creative_rehearsal.Reader"), \
+                patch("creative_rehearsal.provision"), patch("creative_rehearsal.write_cases"), \
+                patch("creative_rehearsal.evaluate", side_effect=[{"key": ["fixes"]}, {}]), \
+                patch("creative_rehearsal.evidence_trial"), patch("builtins.print"):
+            report = run(Path(root), compare=True)
+        self.assertEqual(report["shortlist"], ["qwen8"])
+        self.assertFalse(report["release_eligible"])
+
     def test_truncated_draft_is_discarded_not_appended_or_logged(self):
         writer = Reader.__new__(Reader)
         writer.model, writer.engine = "writer", Mock()

@@ -70,15 +70,30 @@ change. No secrets, inference API, deployment or uploads are required. Both
 jobs are capped at 45 minutes and run independently. Once the workflow is on
 the default branch, manual dispatch is also available.
 
-- Writing: approximately 6.9 GB of pinned public GGUF files from Hugging Face,
-  SHA-256 checked before loading, one model at a time. Qwen3-4B writes three
-  Tamil exercises; Mistral-7B-Instruct-v0.3 reviews them. The editorial model
-  must also distinguish six supported and unsupported control statements.
-  The wells example is synthetic, not a source for a documentary.
+- Writing: approximately 15 GB total of pinned public GGUF downloads, one
+  model at a time, each SHA-256 checked before loading. Qwen3-4B and Qwen3-8B
+  write the same three Tamil exercises, with at most one correction each.
+  Mistral-Nemo-Instruct-2407 reviews both without seeing the writer identity.
+  It must also pass six controls, including explicit vetoes with reasons for
+  all four unsupported claims. The summary shortlists only complete passes;
+  one writer passing does not certify the other. The wells case is synthetic.
 - Motion: six original two-second pilot inserts at 1080x1920, 30 fps. Checks
   actual decoded frame count, H.264 format and sustained motion in every shot.
-  The watermarked silent preview and creative drafts are temporary. Neither
-  test selects production models or qualifies a film.
+  Then approximately 3 GB of pinned models drive a separate 22-shot rehearsal
+  using the existing Third Bell script. The experimental Tamil voice is
+  [ADA-TTS 28M by abishek-aiml](https://huggingface.co/abishek-aiml/ada-tts-tamil-english-28m)
+  ([CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)); audio is
+  resampled, scored and mixed. No voice cloning, English fallback or upload.
+  Both Whisper and Tamil CTC must match every isolated take. A held take may
+  appear in a watermarked timing test, but the job must fail. SRTs are aligned
+  to take boundaries, not individual words. The English is a fixed translation
+  for this pilot only. The video, drafts and recordings expire with the runner.
+  Neither test selects production models or qualifies a film.
+
+For an optional private timing check only, `STUDIO_MODE=local STUDIO_HOME="$PWD/temp" python reel_rehearsal.py temp/new-preview`
+uses the existing offline Vani or espeak-ng voice. The
+directory must not exist. This scratch track does not test ADA or ASR;
+GitHub Actions refuses this fallback. No laptop output is a production input.
 
 Speech notices show edit locations as `operation@position:expected/heard`
 (one-based position and token counts, not recognized words). These are
@@ -87,9 +102,8 @@ can override an unresolved transcript failure.
 
 Indic-Speak is not provisioned. The gated `bodhan-ai/indic-speak` model needs
 separate access, upstream licence review and a verified CPU memory budget.
-The CC-BY-4.0 model cards for `sulabhkatiyar/indic-tiny-tts-tamil` and
-`abishek-aiml/ada-tts-tamil-english-28m` describe CPU candidates, not approved
-voices. The latter uses separate Tamil and English networks; it is not evidence
+`sulabhkatiyar/indic-tiny-tts-tamil` is an untested alternative. ADA uses
+separate Tamil and English networks; the Tamil test is not evidence
 of seamless code switching. Do not use non-commercial MMS-TTS for monetized work.
 
 ## Editorial and export holds

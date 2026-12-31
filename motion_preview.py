@@ -212,12 +212,15 @@ def score(voice_track, timeline, directed=False):
     return AudioSegment(pcm.tobytes(), sample_width=2, frame_rate=sr, channels=1)
 
 
-def render(neural=False, directed=False):
+def render(neural=False, directed=False, *, preview=None, narrator=None):
     if not features.check_feature("raqm"):
         raise RuntimeError("Tamil caption rendering requires Pillow with RAQM")
     neural = neural or directed
-    speaker = None if neural else voice()
-    output = ROOT / "temp/offline-preview"
+    if preview and (neural or directed):
+        raise ValueError("Qualification preview must use offline audio")
+    speaker = None if neural or narrator else voice()
+    output = preview or ROOT / "temp/offline-preview"
+    fps = 30 if preview else FPS
     output.mkdir(parents=True, exist_ok=True)
     cache = output / "preview-voices"
     if neural:
@@ -230,14 +233,17 @@ def render(neural=False, directed=False):
             lines = re.split(r"(?<=[.?!])\s+|(?<=’)\s+", scene["narration"])
             for shot, line in zip(shots, lines, strict=True):
                 start = len(track) / 1000
-                track += (
-                    asyncio.run(dub(shot, line, cache, directed)) if neural else speak(line, speaker, folder)
-                )
+                if narrator:
+                    track += narrator(line)
+                elif neural:
+                    track += asyncio.run(dub(shot, line, cache, directed))
+                else:
+                    track += speak(line, speaker, folder)
                 if shot in ("ring", "third", "warning"):
                     track += AudioSegment.silent(duration=650, frame_rate=24000)
                 timeline.append((shot, start, len(track) / 1000, line))
         with (folder / "mix.wav").open("wb") as stream:
-            score(track, timeline, directed).export(stream, format="wav")
+            score(track, timeline, directed or bool(preview)).export(stream, format="wav")
         draft = folder / "film.mp4"
         surface = sk.Surface(WIDTH, HEIGHT)
         fmt = {sk.ColorType.kRGBA_8888_ColorType: "rgba", sk.ColorType.kBGRA_8888_ColorType: "bgra"}[
@@ -255,7 +261,7 @@ def render(neural=False, directed=False):
             "-s",
             "1080x1920",
             "-r",
-            str(FPS),
+            str(fps),
             "-i",
             "-",
             "-i",
@@ -271,7 +277,7 @@ def render(neural=False, directed=False):
             "-c:a",
             "aac",
             "-af",
-            "loudnorm=I=-16:TP=-2:LRA=8",
+            "pan=stereo|c0=c0|c1=c0,loudnorm=I=-15:TP=-2:LRA=8" if preview else "loudnorm=I=-16:TP=-2:LRA=8",
             "-ar",
             "48000",
             "-b:a",
@@ -287,19 +293,19 @@ def render(neural=False, directed=False):
             for shot, start, end, line in timeline:
                 print(shot, round(start, 2), round(end, 2), flush=True)
                 overlay = subtitles(line, shot)
-                while n < math.ceil(end * FPS):
-                    t = max(0, n / FPS - start)
+                while n < math.ceil(end * fps):
+                    t = max(0, n / fps - start)
                     with art.at(0, 0, 2):
-                        ms = round(1000 * n / FPS)
+                        ms = round(1000 * n / fps)
                         speaking = min(1, track[ms : ms + 60].rms / 2800)
-                        compose(art, shot, t, t / (end - start), n / FPS, speaking)
+                        compose(art, shot, t, t / (end - start), n / fps, speaking)
                         if shot in ("balcony", "watch", "spill", "grille", "eyes") and t < 0.29:
                             x = 940 * ease(t / 0.29) - 200
                             art.path("190d25", (x, -1), (x + 120, -1), (x - 65, 963), (x - 185, 963))
                             art.path("ffb145", (x + 120, -1), (x - 65, 963), w=4)
                     canvas.drawImage(overlay, 0, 0)
                     if end == timeline[-1][2]:
-                        canvas.drawPaint(art.paint(INK, alpha=1 - ease((end - n / FPS) * 1.75)))
+                        canvas.drawPaint(art.paint(INK, alpha=1 - ease((end - n / fps) * 1.75)))
                     proc.stdin.write(surface.makeImageSnapshot().tobytes())
                     n += 1
         if proc.returncode:
@@ -309,6 +315,7 @@ def render(neural=False, directed=False):
             target = output / "third-bell-dramatic.mp4"
         draft.replace(target)
         print(target)
+        return target, timeline
 
 
 if __name__ == "__main__":
