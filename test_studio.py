@@ -138,6 +138,37 @@ assert instagram_story_engine.InstagramStoryEngine().client is None
         with patch.dict(os.environ, STUDIO_POLICY=json.dumps(policy)), self.assertRaises(ValueError):
             ai.policy()
 
+    def test_claim_audit_rejects_incomplete_checks_and_unlinked_digits(self):
+        notes = ["In 1990 there were 12 wells.", "In 2020 there were 7 wells."]
+        scenes = [dict(narration="1990ல் பன்னிரண்டு கிணறுகள்.", evidence_ids=[0])]
+        check = dict(scene=0, sources=[0], status="supported", issues=[])
+        def evaluate(checks):
+            return editorial_review.claim_issues(json.dumps(dict(checks=checks)), scenes, notes)
+        self.assertEqual(evaluate([check]), [])
+        for checks in ([], [check, check], [dict(check, scene=1)], [dict(check, sources=[True])]):
+            with self.assertRaises(RejectedOutput):
+                evaluate(checks)
+        self.assertTrue(evaluate([dict(check, sources=[1])]))
+        self.assertTrue(evaluate([dict(check, sources=[], status="no_claim")]))
+        scenes[0]["overlay_text"] = "13 wells"
+        self.assertTrue(evaluate([check]))
+
+    def test_factual_rewrite_must_pass_new_evidence_check(self):
+        good = dict(scores=dict.fromkeys(editorial_review.CRITERIA, 9), warnings=[], unsupported_claims=[], fixes=[])
+        bad = dict(scene=0, sources=[0], status="unsupported", issues=["fabricated cause"])
+        fixed = dict(bad, status="supported", issues=[])
+        draft = {"scenes": [dict(narration="வறட்சியால் குறைந்தது.")]}
+        corrected = {"scenes": [dict(narration="காரணம் தெரியவில்லை.")]}
+        revise = Mock(return_value=corrected)
+        replies = [good, dict(checks=[bad]), good, dict(checks=[fixed]), dict(safe=True, issues=[])]
+        with patch("studio_ai._ollama", side_effect=list(map(json.dumps, replies))) as ask, \
+                patch("studio_ai.reserve", return_value=True), patch("studio_ai.health"):
+            result, _ = editorial_review.approve(gemini_engine.GeminiEngine(), "documentary", draft,
+                {"evidence": [{"note": "The cause is unknown."}]}, revise, factual=True)
+        self.assertEqual(result, corrected)
+        self.assertIn("fabricated cause", revise.call_args.args[1])
+        self.assertEqual([call.args[0] for call in ask.call_args_list], ["editor"]*4 + ["moderation"])
+
     def test_restore_verified_media_or_stop(self):
         path = self.root / "track.wav"
         path.write_bytes(b"original")

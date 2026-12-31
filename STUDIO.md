@@ -160,6 +160,17 @@ Even a clean screen never changes the model policy. Qwen3 32B (Ollama ID
 substituted boreholes for wells. A Tamil-language follow-up preserved the
 wells but dropped uncertainty. Neither attempt qualifies it for production.
 
+Local factual Shorts and documentaries also require an editor check for each
+scene before moderation. The check uses numbered retrieved notes and the
+scene's evidence IDs, when present. Missing rows or invalid references fail
+closed. Unsupported statements and quantities absent from the cited notes
+go through the existing bounded correction loop. Digit checks alone cannot
+verify entities, causality or units. Semantic judgement is model-dependent.
+Run `python creative_audition.py qwen3:32b library-01 --case evidence` to
+exercise the critic on synthetic Tamil library examples, not real sources.
+The 32B trial caught four planted errors without rejecting two valid examples.
+This small challenge does not establish general accuracy or grant approval.
+
 An isolated Tamil-only audition compared macOS Vani with two voices from
 [Indic Tiny TTS Tamil](https://huggingface.co/sulabhkatiyar/indic-tiny-tts-tamil)
 (CC BY 4.0; trained on [AI4Bharat Rasa](https://huggingface.co/datasets/ai4bharat/Rasa),
@@ -169,6 +180,15 @@ qualification. Whisper Small recovered the three quantities but did not
 produce an exact normalized transcript for any take. Do not infer the
 speaker was at fault from one recognizer. Neither voice engine is a studio
 fallback. ASR workers need FFmpeg on PATH for mono 16 kHz decoding.
+
+The same three files also failed exact matching with faster-whisper Large
+V3 Turbo (`mobiuslabsgmbh/faster-whisper-large-v3-turbo`, revision
+`0a363e9161cbc7ed1431c9597a8ceaf0c4f78fcf`). One transcript changed 12 to 22.
+Keep these models out of live verification pending independent Tamil tests.
+For expressive voice trials, the account holder can review the terms and
+request access to [Indic Parler-TTS](https://huggingface.co/ai4bharat/indic-parler-tts).
+Use a local Hugging Face login with read-only access for provisioning only.
+Do not put a token in the repository, messages or offline worker environment.
 
 Local model calls are charged before execution to `usage.db` (rolling minute,
 UTC day and month). Provider failures cool exponentially up to 64 minutes or

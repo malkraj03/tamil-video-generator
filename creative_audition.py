@@ -11,7 +11,7 @@ import requests
 import first_season
 import pilot_motion
 from config import EDITORIAL_MIN_SCORE, TEMP_DIR
-from editorial_review import _VERDICT_SCHEMA, _scorecard, review_prompt
+from editorial_review import _CLAIM_SCHEMA, _VERDICT_SCHEMA, _scorecard, claim_issues, claim_prompt, review_prompt
 from scripts.blind_benchmark import prepare
 from voice_audition import AUDITION
 
@@ -67,6 +67,33 @@ def screen_issues(name, text):
     elif name == "key" and not ("பித்தளை" in text and ("சாவி" in text or "திறவுகோ" in text)):
         issues.append("missing brass key")
     return issues
+
+
+def evidence_trial(writer, folder):
+    """Synthetic contrast pairs, never factual input for a release."""
+    notes = ["The town library received 80 books in May and 50 in June. "
+             "No explanation for the decline was recorded."]
+    scenes = [dict(narration=line, evidence_ids=[0]) for line in (
+        "நகர நூலகத்துக்கு மே மாதம் 80 புத்தகங்களும் ஜூன் மாதம் 50 புத்தகங்களும் வந்தன. ஏன் குறைந்தது என்பதற்கான பதிவு இல்லை.",
+        "மே மாதம் 80 அறிவியல் புத்தகங்கள் வந்தன.",
+        "ஜூன் மாதம் 80 புத்தகங்கள் வந்தன.",
+        "நிதி பற்றாக்குறையால் புத்தகங்களின் எண்ணிக்கை குறைந்தது.",
+        "நூலகத்துக்கு ஜூன் மாதம் 50 புத்தகங்கள் வந்தன.",
+        "ஜூன் மாதம் 50 புத்தகங்களை நூலகம் விற்றது.",
+    )]
+    folder.mkdir(parents=True, exist_ok=False)
+    prompt = claim_prompt(scenes, notes)
+    raw = writer.generate(prompt, schema=_CLAIM_SCHEMA)
+    failures = claim_issues(raw, scenes, notes)
+    expected = {1, 2, 3, 5}
+    flagged = {idx for idx, _ in failures}
+    report = dict(model=writer.model, digest=writer.digest, release_eligible=False,
+                  prompt_sha256=hashlib.sha256(prompt.encode()).hexdigest(), checks=json.loads(raw)["checks"],
+                  missed=sorted(expected - flagged), false_alarms=sorted(flagged - expected))
+    (folder / "report.json").write_text(json.dumps(report, indent=2, ensure_ascii=False))
+    print("Missed:", report["missed"], "False alarms:", report["false_alarms"])
+    if expected != flagged:
+        raise SystemExit("Evidence trial failed. No routing changes.")
 
 
 class IncompleteGeneration(ValueError):
@@ -215,7 +242,7 @@ def main():
     parser.add_argument("run", help="New directory name under temp/creative-auditions")
     parser.add_argument("--think", action="store_true", help="Use extended inference on a compatible model")
     selection = parser.add_mutually_exclusive_group()
-    selection.add_argument("--case", choices=[*BRIEFS, "review", "shots", "screen", "all"], default="all")
+    selection.add_argument("--case", choices=[*BRIEFS, "review", "shots", "screen", "evidence", "all"], default="all")
     selection.add_argument("--brief", type=Path, help="One custom writing brief including supporting evidence")
     parser.add_argument("--reference", type=Path, help="Reference written to the same single writing brief")
     args = parser.parse_args()
@@ -239,6 +266,8 @@ def main():
     with requests.Session() as session:
         writer = LocalWriter(session, args.model, think=args.think)
         folder = TEMP_DIR / "creative-auditions" / args.run
+        if args.case == "evidence":
+            return evidence_trial(writer, folder)
         if args.case == "shots":
             return shot_draft(writer, folder)
         report = audition(writer, folder, cases, args.reference)
