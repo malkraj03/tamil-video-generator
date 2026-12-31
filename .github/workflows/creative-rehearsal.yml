@@ -47,14 +47,32 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
-      - name: Test quality rules without credentials
+      - name: Install and verify Reel system libraries
+        if: matrix.test == 'motion'
         run: |
-          command -v ffmpeg || { sudo apt-get update -qq && sudo apt-get install -y ffmpeg; }
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends ffmpeg fonts-noto-core libgl1 libegl1 libgomp1 libsndfile1
+          ffmpeg -version
+          ffprobe -version
+          python -c 'import ctypes; ctypes.CDLL("libEGL.so.1"); ctypes.CDLL("libGL.so.1")'
+      - name: Install and check studio Python packages
+        run: |
           python -m pip install -r requirements-studio.txt
-          export STUDIO_HOME="$RUNNER_TEMP/benchmark-state"
-          echo "STUDIO_HOME=$STUDIO_HOME" >> "$GITHUB_ENV"
-          python -c 'import reel_rehearsal, creative_rehearsal'
-          python -m unittest test_creative_rehearsal -q
+          python -m pip check
+          echo "STUDIO_HOME=$RUNNER_TEMP/benchmark-state" >> "$GITHUB_ENV"
+      - name: Check Skia rendering and Tamil text shaping
+        if: matrix.test == 'motion'
+        run: |
+          python - <<'PY'
+          import skia
+          from PIL import features
+          import reel_rehearsal
+
+          if not features.check_feature("raqm") or not skia.Surface(32, 32).makeImageSnapshot():
+              raise SystemExit("::error::Skia or Tamil caption shaping unavailable")
+          PY
+      - name: Test quality rules without credentials
+        run: python -m unittest test_creative_rehearsal -q
       - name: Render and inspect all six pilot inserts
         if: matrix.test == 'motion'
         run: python visual_rehearsal.py
