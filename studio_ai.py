@@ -82,6 +82,9 @@ def part(data, mime_type):
 
 def policy():
     p = json.loads(os.environ["STUDIO_POLICY"])
+    if os.getenv("STUDIO_DEPLOYMENT") == "cloud":
+        # Include the immutable cloud images and model set in stage and release identities.
+        p["cloud_runtime"] = os.environ["STUDIO_RUNTIME_ID"]
     if os.getenv("DRY_RUN") != "true" and p.get("qualified_for_tamil_and_commercial_use") is not True:
         raise ValueError("Studio routes have not been qualified")
     for role in TEXT_ROLES + MEDIA_ROLES:

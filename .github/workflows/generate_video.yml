@@ -23,7 +23,7 @@ concurrency:
 
 jobs:
   deployment-check:
-    if: github.event_name == 'push' && vars.STUDIO_MODE != 'local'
+    if: github.event_name == 'push' && vars.STUDIO_MODE == 'legacy'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -48,7 +48,7 @@ jobs:
           fi
           exit "$failed"
   deliver:
-    if: vars.STUDIO_MODE != 'local' && github.event_name != 'push' && github.ref_name == github.event.repository.default_branch && (inputs.dry_run || (!inputs.resume_staging && vars.ENABLE_VALIDATED_PRODUCTION == 'true'))
+    if: vars.STUDIO_MODE == 'legacy' && github.event_name != 'push' && github.ref_name == github.event.repository.default_branch && (inputs.dry_run || (!inputs.resume_staging && vars.ENABLE_VALIDATED_PRODUCTION == 'true'))
     runs-on: ubuntu-latest
     timeout-minutes: 240
     outputs:

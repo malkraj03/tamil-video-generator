@@ -1,0 +1,31 @@
+name: Build cloud studio runtime
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+  packages: write
+jobs:
+  build:
+    if: vars.CLOUD_ZERO_COST_CONFIRMED == 'true' && github.ref_name == github.event.repository.default_branch && !github.event.repository.fork
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build and test before publishing the runtime
+        run: |
+          docker build -f Dockerfile.studio -t studio-runtime .
+          git archive HEAD -- '*.py' assets/fonts animation config.json |
+            docker run --rm -i --network none -e STUDIO_MODE=local -e STUDIO_HOME=/tmp/tests \
+              -e DRY_RUN=true -e GITHUB_ACTIONS=true studio-runtime \
+              sh -ec 'tar -xf -; python -m unittest test_studio test_cloud_studio -q'
+      - name: Store immutable runtime in GHCR
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          image="ghcr.io/${GITHUB_REPOSITORY,,}/studio-runtime"
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker tag studio-runtime "$image:$GITHUB_SHA"
+          docker push "$image:$GITHUB_SHA"
+          docker inspect --format='{{index .RepoDigests 0}}' "$image:$GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"

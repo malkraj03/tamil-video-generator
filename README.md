@@ -1,9 +1,18 @@
 # Tamil Video Generator
 
-**Local studio (opt-in):** see [STUDIO.md](STUDIO.md) for the Gemini-free
-worker, model requirements, scheduling, release gates and rollout limits.
-It requires persistent compute. No local model is approved by this repository.
-The following instructions describe the separate legacy hosted installation.
+**Start here: [Cloud studio](CLOUD_STUDIO.md).** GitHub-hosted Actions controls
+disposable cloud workers. State and models stay in cloud storage, not on a
+developer laptop. Open a fresh clone in a dev container or run
+`python3 -m unittest test_cloud_studio -q` with Python 3.12. No credentials
+or model downloads are needed for the controller tests.
+
+**Migration:** Set the repository variable `STUDIO_MODE` explicitly.
+`cloud` selects the cloud workflow, `local` selects the optional
+[self-hosted worker](STUDIO.md), `legacy` retains the old Gemini workflow.
+Unset or unknown values pause generation, including previously implicit
+legacy schedules. No cloud infrastructure or publishing is enabled by cloning.
+
+## Legacy hosted installation (`STUDIO_MODE=legacy` only)
 
 GitHub Actions checks the schedule daily at **15:30 Asia/Kolkata**.
 The default `PHASE_1` produces and publishes **one Instagram Reel and one

@@ -1,5 +1,9 @@
 # Local Tamil studio: deployment and audit
 
+For cloud operation see [CLOUD_STUDIO.md](CLOUD_STUDIO.md). The same model
+policy and quality checks run there inside a temporary cloud pod. The
+self-hosted Linux runner setup below is only for `STUDIO_MODE=local`.
+
 **Status: opt-in integration, not a certified production stack.** No Gemini
 account, SDK, quota observation, pilot JSON, story fingerprint or per-release
 operator grant is required by `studio.py`. No hosted inference endpoint is

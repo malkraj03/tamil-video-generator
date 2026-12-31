@@ -1,0 +1,19 @@
+{
+  "name": "Tamil studio development",
+  "image": "mcr.microsoft.com/devcontainers/python:1-3.12-bookworm",
+  "features": {
+    "ghcr.io/devcontainers/features/node:1": { "version": "22" }
+  },
+  "containerEnv": {
+    "DRY_RUN": "true",
+    "ENABLE_AUTONOMOUS_PUBLISHING": "false",
+    "STUDIO_MODE": "local",
+    "STUDIO_HOME": "/tmp/studio-dev",
+    "TTS_PROVIDER": "local",
+    "COST_MODE": "ZERO_BUDGET"
+  },
+  "postCreateCommand": "sudo apt-get update && sudo apt-get install -y ffmpeg fonts-noto-core libegl1 libgl1 libgomp1 && python3 -m venv .venv && .venv/bin/python -m pip install -r requirements-studio.txt && .venv/bin/python -m unittest test_cloud_studio test_studio -q",
+  "customizations": {
+    "vscode": { "settings": { "python.defaultInterpreterPath": "${workspaceFolder}/.venv/bin/python" } }
+  }
+}

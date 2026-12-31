@@ -1,6 +1,13 @@
 # Tamil Video Generator - Project Rules
 
-## Build & Run
+## Cloud studio
+
+Use CLOUD_STUDIO.md for production. A fresh clone can run
+`python3 -m unittest test_cloud_studio -q` without secrets, downloaded models
+or Gemini. Open the dev container for the SDK-free studio tests. Do not
+put production credentials in development environments.
+
+## Legacy Gemini pipeline only: Build & Run
 
 ```bash
 # One-time setup (Homebrew Python is externally managed, so use a venv)

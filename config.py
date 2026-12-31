@@ -52,9 +52,13 @@ if os.getenv("STUDIO_MODE") == "local":
     sandbox = "sandbox-" + os.getenv("GITHUB_SHA", "development")
     if os.getenv("ENABLE_SHORTS_REELS") == "false":
         sandbox += "-documentary"
+    if os.getenv("STUDIO_DEPLOYMENT") == "cloud":
+        sandbox += "-" + os.environ["STUDIO_RUNTIME_ID"]
     STATE_DIR = Path(os.environ["STUDIO_HOME"]) / ("live" if os.getenv("DRY_RUN") == "false" else sandbox)
     STATE_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
     AUDIO_DIR, TEMP_DIR = STATE_DIR / "audio", STATE_DIR / "work"
+    if os.getenv("STUDIO_DEPLOYMENT") == "cloud":
+        STOCK_VIDEO_DIR = STATE_DIR / "stock_videos"
     VIDEO_DIR, IMAGE_DIR, THUMBNAIL_DIR = STATE_DIR / "videos", STATE_DIR / "images", STATE_DIR / "covers"
 
 for _d in [AUDIO_DIR, VIDEO_DIR, IMAGE_DIR, STOCK_VIDEO_DIR, THUMBNAIL_DIR, TEMP_DIR, STATE_DIR]:

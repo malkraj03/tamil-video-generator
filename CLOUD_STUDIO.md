@@ -1,0 +1,137 @@
+# Cloud studio
+
+GitHub Actions (hosted Linux) -> temporary Kubernetes pod (studio and
+loopback-only Ollama) -> private cloud volumes -> existing review, manifest
+and receipt gates -> YouTube / Instagram. The checkout, developer OS, laptop
+model downloads and local `.env` are not production inputs.
+
+This is a deployment path, not a provisioned service. There is **no guaranteed
+free cluster, GPU, storage, registry, bandwidth or Actions allowance**. If you
+don't already have suitable no-charge capacity with hard spending limits,
+leave the cloud jobs disabled. A budget alert alone is not a hard limit.
+Nothing in this repository creates nodes, enables billing or provisions disks.
+
+## Develop on another device
+
+Clone the repository and open it in a Dev Containers-compatible editor or
+an authorized cloud workspace. The checked-in dev container installs the
+studio requirements and runs offline tests, with publishing disabled. Use
+Codespaces only within an enforced free allowance. For a lightweight check
+on any Python 3.12 installation:
+
+```sh
+git clone https://github.com/malkraj03/tamil-video-generator.git
+cd tamil-video-generator
+# Until merged, switch to autonomous-local-studio after it has been pushed.
+python3 -m unittest test_cloud_studio -q
+```
+
+For the studio tests in the container use
+`.venv/bin/python -m unittest test_studio test_cloud_studio -q`. Legacy tests
+also need `requirements.txt`. The GitHub repository retains its variables,
+environment secrets and schedule across clones; a new repository or fork
+does not inherit them. Do not copy caches, `.env`, OAuth files or live state.
+
+## One-time cloud setup
+
+1. Use a protected default branch and a dedicated managed Kubernetes namespace
+   reachable by GitHub-hosted runners. Restrict the `cloud-studio` GitHub
+   environment to that branch. Use an existing fixed pool labelled
+   `tamil-studio=zero-budget`, with autoscaling and paid overflow disabled.
+   Enforce namespace quotas, default resource requests/limits, restricted
+   pod admission, trusted images, no privileged workloads, and private
+   storage. Allow enough memory for both inference and rendering. The supplied
+   runtime targets Linux x86-64 CPU; prove throughput on real films within
+   the 350-minute timeout. A qualified GPU image needs matching cluster
+   resource settings; no paid GPU fallback is requested.
+2. Attach two **existing** cloud persistent volume claims. The state claim
+   must be encrypted, backed up, writable by UID 10001, support SQLite and
+   file locks, and use CSI `ReadWriteOncePod` (not merely `ReadWriteOnce`).
+   Put a unique 8-100 character alphanumeric, underscore or hyphen ID in
+   `.studio-volume` at its root. Restore the original ID and journal together;
+   never recreate a marker to bypass a missing receipt. The model claim must
+   be readable by UID 10001. Use a new immutable snapshot per model set, with
+   a distinct `.model-set` ID using the same character rules. Keep backups
+   and monitor capacity: sandbox outputs, checkpoints and media accumulate.
+3. Set GitHub **repository** variable `CLOUD_ZERO_COST_CONFIRMED=true` only
+   after checking all external limits, including GHCR and artifact retention.
+   Run **Build cloud studio runtime** once from the default branch or supply an
+   equivalent tested image. The manual job runs offline tests before pushing
+   the dependencies-only image to GHCR. Configure namespace image pulls
+   for private images. The application source is streamed from the exact
+   scheduled Git commit, so normal Python edits need no runtime rebuild.
+   Rebuild on dependency, browser, system library or Dockerfile changes.
+4. Set the `cloud-studio` environment secret `CLOUD_KUBECONFIG` to a trusted
+   self-contained, TLS-verifying kubeconfig with that namespace selected.
+   Use scoped, rotated credentials; no filesystem references, laptop auth
+   plugins or admin credentials. Grant only pod create/get/list/watch/delete,
+   pod exec create/get and get on the state PVC. Creating pods is powerful:
+   enforce namespace isolation and admission policy. The workload itself
+   receives no Kubernetes service token, registry credentials or kubeconfig.
+5. Configure the following GitHub variables:
+
+| Variable | Value |
+|---|---|
+| `CLOUD_RUNTIME_IMAGE` | Pullable runtime reference from build summary, `registry/path@sha256:...` |
+| `CLOUD_OLLAMA_IMAGE` | Trusted Ollama image by digest with `/bin/ollama`, offline mode and read-only model support |
+| `CLOUD_STATE_CLAIM`, `CLOUD_MODEL_CLAIM` | Two distinct PVC names in this namespace |
+| `STUDIO_VOLUME_ID`, `CLOUD_MODEL_SET` | Exact marker contents, not paths |
+| `STUDIO_POLICY` | JSON from [studio policy example](STUDIO.md#one-time-installation), with real digests, voices and limits |
+| `STUDIO_SANDBOX_SLOT` | `A` for Reel and Short, `B` for documentary |
+| `CLOUD_PUBLISH`, `STUDIO_LONG` | Both `false` initially. The old `STUDIO_PUBLISH` flag does not enable cloud uploads. |
+
+## Provision models entirely in the cloud
+
+Use a separate authorized cloud setup job with the model volume mounted
+writable at `/models`, not the production pod. Use a short-lived read-only
+Hugging Face secret for gated weights in this job only. Never build it into
+an image. Review model licences and network policies. No local cache is needed.
+
+```sh
+python3.12 -m venv /tmp/model-setup
+/tmp/model-setup/bin/pip install 'huggingface_hub>=0.34,<2'
+export STUDIO_MODELS=/models
+# Set CLOUD_ZERO_COST_CONFIRMED=true in this job only after checking limits.
+for role in indic-parler whisper-ta omni-av; do
+  /tmp/model-setup/bin/python scripts/cloud_models.py "$role" || exit 1
+done
+```
+
+The installer checks pinned file sizes and Hub digests before making a
+directory visible. A failed install leaves a hidden partial directory for
+inspection; retry on a clean staging volume. These are candidates, not
+approved models. Whisper Turbo previously failed Tamil transcript tests.
+Provision Ollama separately in the same cloud setup environment with
+`OLLAMA_MODELS=/models/ollama` on the server and `OLLAMA_NO_CLOUD=1`.
+Pull authorized offline weights for the policy roles, verify `/api/tags`
+digests and vision capabilities, then freeze the volume. The deployment
+doesn't fetch models at startup. The internal `STUDIO_MODE=local` means
+inference stays inside the cloud pod, not on the developer machine.
+
+## Cutover and recovery
+
+Set `STUDIO_MODE=cloud` at repository level last. Unset mode pauses delivery;
+use `legacy` explicitly to retain the old hosted pipeline, or `local` for
+the self-hosted worker. Avoid running any independent Cloud Run schedules.
+Reconcile old active uploads, episodes and receipts before cutover; the
+cloud path does not import old approvals or infer a successful upload.
+
+Manual dispatch is sandbox-only and respects the existing 15:30 IST slot.
+Scheduled runs start daily at 15:30 IST; recovery checks at :17 and :47
+also start pods and consume resources, even when idle. Test both slots.
+Supply `PEXELS_API_KEY` or `PIXABAY_API_KEY` for licensed stock footage.
+Inspect sandbox results on the state volume. No real publication should
+be enabled until complete films, voices, reviewer performance and costs
+are verified. For live schedules only, configure `YOUTUBE_CLIENT_ID`,
+`YOUTUBE_CLIENT_SECRET`, `YOUTUBE_REFRESH_TOKEN`, `INSTAGRAM_IG_USER_ID`
+and `INSTAGRAM_ACCESS_TOKEN` in the protected environment, attest the
+qualified policy, then deliberately set `CLOUD_PUBLISH=true`.
+
+The state volume holds `/state/usage.db`, `/state/live` and separate
+sandboxes. The pod is disposable; deletion never targets either claim.
+The controller checks the volume IDs, stages only a validated live Reel
+through a one-day Actions artifact, and rechecks the manifest at delivery.
+Unknown receipts remain blocked. Keep the revision, images, policy and
+model set stable during incomplete cycles. If a hard cancellation leaves
+a pod behind, its 350-minute deadline bounds execution; reconcile receipts
+before any retry and have the cluster reclaim terminated pods.

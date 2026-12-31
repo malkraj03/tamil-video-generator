@@ -199,7 +199,7 @@ def report(journal):
         return
     with open(summary, "a") as stream:
         cycle = journal.get("cycle", {})
-        print("### Local studio", cycle.get("current_slot", "-"), cycle.get("publishing_status", "-"), file=stream)
+        print("### Tamil studio", cycle.get("current_slot", "-"), cycle.get("publishing_status", "-"), file=stream)
         print("Confirmed platforms:", cycle.get("completed_platforms", []), file=stream)
         print("Estimated inference API cost: $0 (excludes host and storage)", file=stream)
         dbfile = Path(os.environ["STUDIO_HOME"]) / "usage.db"

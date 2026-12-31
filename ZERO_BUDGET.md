@@ -1,7 +1,9 @@
 # Quality-first operation
 
-This document covers the legacy hosted pipeline. For the isolated local
-studio, use [STUDIO.md](STUDIO.md); the two schedulers are mutually exclusive.
+This document covers the legacy hosted pipeline (`STUDIO_MODE=legacy`).
+Use [CLOUD_STUDIO.md](CLOUD_STUDIO.md) for cloud operation or
+[STUDIO.md](STUDIO.md) for the optional self-hosted worker. Unset mode
+does not start production.
 
 The scheduled and manually dispatched Actions delivery path is in scope. Legacy
 Cloud Run deployments are not controlled by an Actions flag. Do not deploy

@@ -1,4 +1,8 @@
-# Tamil Video Generator - Complete Guide (Local + Cloud)
+# Legacy Google Cloud deployment (potentially billable)
+
+For the current cloud workflow and portable development environment, use
+[CLOUD_STUDIO.md](CLOUD_STUDIO.md). Do not follow this historical billing-based
+guide for zero-budget operation.
 
 A fully automated system to generate and publish Tamil history and fun facts videos to YouTube daily (twice per day). **Now with full Google Cloud Platform support for serverless deployment!**
 

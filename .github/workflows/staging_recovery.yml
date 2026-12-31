@@ -10,7 +10,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   check:
-    if: vars.STUDIO_MODE != 'local' && vars.ENABLE_STAGING_RECOVERY == 'true'
+    if: vars.STUDIO_MODE == 'legacy' && vars.ENABLE_STAGING_RECOVERY == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

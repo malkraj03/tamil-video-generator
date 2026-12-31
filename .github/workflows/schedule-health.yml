@@ -14,10 +14,10 @@ concurrency:
 
 jobs:
   check:
-    if: github.ref_name == github.event.repository.default_branch && !github.event.repository.fork
+    if: contains(fromJSON('["cloud","local","legacy"]'), vars.STUDIO_MODE) && github.ref_name == github.event.repository.default_branch && !github.event.repository.fork
     runs-on: ubuntu-latest
     env:
-      DELIVERY_WORKFLOW: ${{ vars.STUDIO_MODE == 'local' && 'studio.yml' || 'generate_video.yml' }}
+      DELIVERY_WORKFLOW: ${{ vars.STUDIO_MODE == 'cloud' && 'cloud-studio.yml' || vars.STUDIO_MODE == 'local' && 'studio.yml' || 'generate_video.yml' }}
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4

@@ -1,0 +1,28 @@
+# Runtime only: the controller streams the exact scheduled commit after startup.
+FROM node:22-bookworm-slim AS node
+FROM python:3.12-slim-bookworm
+ENV PYTHONUNBUFFERED=1 PIP_NO_CACHE_DIR=1 PLAYWRIGHT_BROWSERS_PATH=/opt/browsers
+COPY --from=node /usr/local/bin/node /usr/local/bin/node
+COPY --from=node /usr/local/lib/node_modules/npm /opt/npm
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ffmpeg fonts-noto-core libgl1 libegl1 libgomp1 libsndfile1 tar \
+    && useradd -m -u 10001 studio && mkdir /app && chown studio:studio /app
+WORKDIR /app
+COPY animation/package*.json animation/
+RUN cd animation && node /opt/npm/bin/npm-cli.js ci --ignore-scripts \
+    && node node_modules/playwright/cli.js install --with-deps chromium \
+    && rm -rf /var/lib/apt/lists/* && chown studio:studio /app/animation
+COPY requirements-studio.txt .
+RUN pip install -r requirements-studio.txt
+RUN python -m venv /opt/asr && /opt/asr/bin/pip install faster-whisper==1.2.1
+RUN python -m venv /opt/speech && /opt/speech/bin/pip install \
+    --index-url https://download.pytorch.org/whl/cpu torch==2.8.0 torchaudio==2.8.0 \
+    && /opt/speech/bin/pip install parler-tts==0.2.3 soundfile
+RUN python -m venv /opt/av && /opt/av/bin/pip install \
+    --index-url https://download.pytorch.org/whl/cpu torch==2.8.0 torchvision==0.23.0 torchaudio==2.8.0 \
+    && /opt/av/bin/pip install 'transformers>=4.52,<5' accelerate qwen-omni-utils
+USER studio
+RUN /opt/asr/bin/python -c 'import faster_whisper' \
+    && /opt/speech/bin/python -c 'import parler_tts, soundfile' \
+    && /opt/av/bin/python -c 'import qwen_omni_utils; from transformers import Qwen2_5OmniForConditionalGeneration'
+CMD ["sleep", "infinity"]
