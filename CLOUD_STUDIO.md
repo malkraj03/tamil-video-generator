@@ -1,5 +1,32 @@
 # Cloud studio
 
+## Independent editorial qualification
+
+`Tamil editorial qualification` runs on changes to its own workflow,
+`editorial_qualification.py` or its tests, or by dispatch. It uses the existing
+public-repository `ENABLE_FREE_CREATIVE_TEST` opt-in. Three isolated CPU jobs
+evaluate the pinned Apache-2.0 Q4_K_M snapshots of Mistral Nemo Instruct,
+Mistral 7B Instruct v0.3 and [Qwen2.5-7B-Instruct](https://huggingface.co/bartowski/Qwen2.5-7B-Instruct-GGUF)
+(about 16.5 GB total across runners). No writer, speech, rendering, storage
+or platform credentials are needed. To run one job in the isolated studio
+environment with llama-cpp-python 0.3.16 and huggingface-hub installed, set
+`RUNNER_TEMP` and run `python editorial_qualification.py qwen25` (or `editor`,
+`nemo`). The temporary model is removed when the job exits normally.
+
+Each reviewer scores six fixed Tamil contrast pairs independently across
+five conditions: baseline, repeat, swapped passage positions, reformatted
+data and reversed scoring order. Reports normalize the numbers to
+`[preferred, flawed]`. A pass requires every preferred score to meet the
+studio threshold, every flawed score to fall below it, exact repeatability
+and no ranking or decision reversals. The six separate evidence controls
+must also have zero misses and false alarms; deterministic catches do not
+earn the model credit. A held reviewer fails its own job without cancelling
+the others. Summaries contain scores and failure categories, not prose.
+
+These are author-labelled regression checks, not a representative human
+rating study, an audio test or approval for production. Even a perfect
+result leaves routing unchanged and `release_eligible=false`.
+
 ## Hosted private pilot
 
 `[sandbox] [no archive]` on a development push touching a benchmark path,

@@ -1,0 +1,53 @@
+name: Tamil editorial qualification
+on:
+  workflow_dispatch:
+  push:
+    branches: [autonomous-local-studio]
+    paths:
+      - editorial_qualification.py
+      - test_editorial_qualification.py
+      - .github/workflows/editorial-qualification.yml
+permissions:
+  contents: read
+concurrency:
+  group: editorial-qualification
+  cancel-in-progress: false
+jobs:
+  reviewer:
+    if: >-
+      vars.ENABLE_FREE_CREATIVE_TEST == 'true' &&
+      github.event.repository.visibility == 'public' && !github.event.repository.fork &&
+      (github.ref == 'refs/heads/autonomous-local-studio' || github.ref_name == github.event.repository.default_branch)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        reviewer: [nemo, editor, qwen25]
+    env:
+      STUDIO_MODE: local
+      DRY_RUN: 'true'
+      PIP_NO_CACHE_DIR: '1'
+      HF_HUB_DISABLE_XET: '1'
+      HF_HUB_DISABLE_TELEMETRY: '1'
+      CMAKE_BUILD_PARALLEL_LEVEL: '3'
+      CMAKE_ARGS: '-DGGML_CUDA=OFF -DGGML_NATIVE=OFF'
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Validate scoring and factual safeguards before inference
+        run: |
+          export STUDIO_HOME="$RUNNER_TEMP/isolated"
+          echo "STUDIO_HOME=$STUDIO_HOME" >> "$GITHUB_ENV"
+          python -m pip install -r requirements-studio.txt
+          python -m unittest test_editorial_qualification test_creative_rehearsal -q
+      - name: Prepare CPU inference
+        run: |
+          python -m pip install llama-cpp-python==0.3.16 'huggingface-hub>=0.34,<1'
+          python -m pip check
+      - name: Run blind controls with one pinned reviewer
+        run: python editorial_qualification.py "${{ matrix.reviewer }}"
