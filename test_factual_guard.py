@@ -4,9 +4,20 @@ import unittest
 from editorial_review import claim_issues, verify_facts
 from factual_guard import conflict
 from resilience import RejectedOutput
+from semantic_trial import CASES, evaluate
 
 
 class FactChecks(unittest.TestCase):
+    def test_entailment_requires_both_sides_and_never_grants_release(self):
+        good = {case[1] for case in CASES.values()}
+        result = evaluate(lambda note, text: .99 if text in good else .01)
+        self.assertTrue(result["diagnostic_pass"])
+        self.assertFalse(result["release_eligible"])
+        self.assertEqual(set(evaluate(lambda *_: 1)["misses"]), set(CASES))
+        self.assertEqual(set(evaluate(lambda *_: 0)["false_alarms"]), set(CASES))
+        with self.assertRaises(ValueError):
+            evaluate(lambda *_: float("nan"))
+
     def test_bilingual_contrast_pairs(self):
         cases = [
             ("In 1990 there were 12 wells. In 2020 there were 7 houses.",
@@ -49,14 +60,28 @@ class FactChecks(unittest.TestCase):
                      overlay_text="2011ல் சென்னையில் 14 பள்ளிகள்")
         raw = json.dumps(dict(checks=[dict(scene=0, status="supported", sources=[0, 1], issues=[])]))
         self.assertTrue(claim_issues(raw, [scene], notes))
-        evidence = [dict(note=text) for text in notes]
+        evidence = [dict(note=text, sources=["https://a.org"]) for text in notes]
         with self.assertRaises(RejectedOutput):
             verify_facts([scene], evidence, [[0, 1]])
         scene["overlay_text"] = "2011ல் மதுரையில் 14 பள்ளிகள்"
-        verify_facts([scene], evidence, [[0, 1]])
+        with self.assertRaisesRegex(RejectedOutput, "distinct source"):
+            verify_facts([scene], evidence, [[0, 1]])
+        evidence.append(dict(note="Chennai opened 8 schools in 2001. Madurai opened 14 schools in 2011.",
+                             sources=["https://b.org"]))
+        verify_facts([scene], evidence, [[0, 1, 2]])
         for invalid in (None, [], [[0]], [[True, 1]], [[0, 0]], [[0, 2]]):
             with self.assertRaises(RejectedOutput):
                 verify_facts([scene], evidence, invalid)
+
+    def test_mirrors_and_multiple_links_are_not_corroboration(self):
+        scene = dict(narration="2001ல் 8 பள்ளிகள் திறக்கப்பட்டன.")
+        first = dict(note="In 2001, 8 schools opened.", sources=["https://en.wikipedia.org/a"])
+        second = dict(note="8 schools opened in 2001.", sources=["https://ta.wikipedia.org/b"])
+        for records in ([first, second], [first, dict(first, sources=["https://school.org"])],
+                        [dict(first, sources=["https://school.org", "https://news.org"])],
+                        [first, dict(second, note="In 2001 8 houses opened.", sources=["https://b.org"])]):
+            with self.assertRaises(RejectedOutput):
+                verify_facts([scene], records, [list(range(len(records)))])
 
     def test_contradictory_evidence_and_ambiguous_quantities_are_held(self):
         self.assertTrue(conflict("2020ல் 8 பள்ளிகள்.", ["In 2020 there were 8 schools.",

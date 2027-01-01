@@ -23,6 +23,18 @@ can escape detection and legitimate paraphrases can be held. A match does
 not prove the source trustworthy, the translation correct or the story
 ready. The separate model review and production gates still apply.
 
+For dates, measurements, actions, roles and causes, the local studio also
+requires two matching, differently worded passages linked to disjoint HTTPS
+hosts. It groups Wikipedia languages and NASA subdomains. This screens for
+structural agreement, not publisher independence or source correctness.
+
+Writing runs also test two pinned MIT-labelled ONNX models (MoritzLaurer
+multilingual MiniLMv2 and mDeBERTa) on English premises and isolated Tamil
+hypotheses. Each supported item must score at least 0.90 entailment and
+each unsupported item at most 0.10. These are experimental thresholds, not
+calibrated probabilities of truth. No candidate is used for production.
+The separate semantic job does not authorize a fiction pilot.
+
 ## Independent editorial qualification
 
 `Tamil editorial qualification` runs on changes to its own workflow,
@@ -61,13 +73,14 @@ result leaves routing unchanged and `release_eligible=false`.
 or dispatch mode `sandbox`, runs writing, speech and visuals in the same
 workflow. Only a successful matrix, a passing ADA baseline and a matching
 editor-reviewed pilot digest can admit the hosted pilot. No previous run's
-result is reused. The voice comparison measures one slower ADA pickup per
-failed line but never uses pickups to overwrite the original qualification.
+review result is reused. All three voices get one slower pickup per held
+line. Both recognizers must match exactly and all take checks must pass.
+Pickups never overwrite the original qualification.
 
 This is an integration test of the original scripted `first_season.pilot()`,
 not a way to turn three-sentence writing exercises into finished films.
 It uses the GitHub-hosted CPU and pinned public Hugging Face snapshots, no
-Kubernetes, publication tokens, archive secrets or external inference. The
+Kubernetes, publication tokens or external inference. The
 pilot digest binds this sandbox only; it is not `REVIEWED_PILOT_SHA256`
 for a separate staging draft, or an artistic or commercial approval.
 
@@ -77,8 +90,18 @@ each. A killed or crashed inference process can restart once on the same
 runner. A quality veto is never retried by the workflow. The disposable
 runner holds the key; losing that runner requires a fresh rehearsal under
 the no-archive policy. No checkpoints or MP4 leave it. The finished export
-is technically inspected and discarded, with no release or scheduling path.
+is technically inspected (including stereo and two mono playback checks)
+and discarded, with no release or scheduling path.
 The separate cluster deployment below is not a dependency of this test.
+
+Only a dispatched sandbox on `autonomous-local-studio` with the separate
+`ENABLE_PRIVATE_TAKE_RECOVERY=true` opt-in may use `CHECKPOINT_STORAGE`
+and `SPEECH_TEST_KEY` from `speech-test`. This permits encrypted, verified
+take reuse across runners at the exact same revision after fresh admission.
+The dedicated take prefix is capped at 24 MiB within the 750 MiB bucket
+budget. Ambiguous objects, truncated listings, corrupt tokens and storage
+failures stop the rehearsal. No automatic deletion. Pushes, including
+`[no archive]` runs, never receive those credentials in the pilot step.
 
 ## Three-account speech test
 

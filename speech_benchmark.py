@@ -86,7 +86,8 @@ def audition(label, synthesize, session, retake=None):
         accepted = []
         for number in report["held_lines"]:
             line = clips[number - 1][0]
-            if not verify_take(line, retake(line))["issues"]:
+            check = verify_take(line, retake(line))
+            if not check["issues"] and not any(check["metrics"][engine]["wer"][0] for engine in ("whisper", "ctc")):
                 accepted.append(number)
         report["accepted_pickups"] = accepted
         report["remaining_holds"] = sorted(set(report["held_lines"]) - set(accepted))
@@ -111,7 +112,8 @@ def run(root):
                                             lambda text: voice.synthesize(text, 1.08)))
                 else:
                     voice = TinyVoice(root / "tiny")
-                    reports.append(audition(label, lambda text: voice.synthesize(text, label), session))
+                    reports.append(audition(label, lambda text: voice.synthesize(text, label), session,
+                                            lambda text: voice.synthesize(text, label, pickup=True)))
             except Exception as exc:
                 print(f"::error::{label} diagnostic held: {type(exc).__name__}", flush=True)
             finally:

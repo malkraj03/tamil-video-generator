@@ -27,6 +27,7 @@ class HostedPilotTests(unittest.TestCase):
         self.voice.return_value = self.clip
         self.render = self.enterContext(patch("hosted_pilot.render"))
         self.inspect = self.enterContext(patch("hosted_pilot.inspect_preview"))
+        self.playback = self.enterContext(patch("hosted_pilot.playback_proxies", return_value={"stereo": {}}))
 
     def run_private(self, **changes):
         return pilot.rehearse(self.root, self.root, dict(self.env, **changes), self.cipher)
@@ -61,6 +62,8 @@ class HostedPilotTests(unittest.TestCase):
         def render(*, preview, narrator):
             path = preview / "fixture.mp4"
             path.write_bytes(b"not a real film")
+            for lang in ("ta", "en"):
+                path.with_suffix(f".{lang}.srt").write_text(lang)
             for line in lines:
                 self.assertEqual(narrator(line), self.clip)
             return path, [(None, 0, 1, line) for line in lines]
@@ -71,7 +74,38 @@ class HostedPilotTests(unittest.TestCase):
         self.assertEqual(report["shots"], 22)
         self.assertFalse(report["release_eligible"])
         self.inspect.assert_called_once()
+        self.playback.assert_called_once()
+        self.assertNotEqual(report["captions"]["ta"], report["captions"]["en"])
         self.assertFalse(self.inspect.call_args.args[0].exists())
+
+    def test_new_runner_restores_only_authenticated_same_revision_takes(self):
+        objects = {}
+        remote = Mock()
+        remote.lookup.side_effect = objects.get
+        remote.save.side_effect = objects.__setitem__
+        with tempfile.TemporaryDirectory() as first:
+            cache = pilot.Recordings(Path(first), self.cipher, "rev", "pilot", remote)
+            cache.take(1, "மணி", self.voice)
+        fresh = pilot.Recordings(self.root, self.cipher, "rev", "pilot", remote)
+        self.assertEqual(fresh.take(1, "மணி", self.voice), self.clip)
+        self.voice.assert_called_once()
+        self.assertNotIn(b"RIFF", next(iter(objects.values())))
+        remote.lookup.side_effect = None
+        remote.lookup.return_value = next(iter(objects.values()))
+        with self.assertRaisesRegex(ValueError, "Stale"):
+            fresh.take(2, "மணி", self.voice)
+        self.assertFalse((self.root / "2.enc").exists())
+
+    def test_private_take_limits_and_ambiguous_refs_stop_before_write(self):
+        with patch("hosted_pilot._client") as client, patch("hosted_pilot.store") as store:
+            remote = pilot.PrivateTakes("settings")
+            item = dict(Key="v1/pilot-old.json/data", Size=24*1024**2)
+            client.return_value.list_objects_v2.return_value = dict(IsTruncated=False, Contents=[item, item])
+            with self.assertRaisesRegex(ValueError, "Ambiguous"):
+                remote.lookup(b"key")
+            with self.assertRaisesRegex(ValueError, "storage limit"):
+                remote.save(b"key", b"token")
+            store.assert_not_called()
 
     def test_changed_revision_corrupt_or_swapped_recording_stops_recovery(self):
         self.voice.side_effect = [self.clip, self.clip, InterruptedError()]

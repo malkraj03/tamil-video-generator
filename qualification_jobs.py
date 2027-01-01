@@ -4,7 +4,7 @@ import os
 import subprocess
 
 
-WRITING = {"creative_audition.py", "creative_rehearsal.py", "editorial_review.py",
+WRITING = {"creative_audition.py", "creative_rehearsal.py", "editorial_review.py", "semantic_trial.py",
            "test_creative_rehearsal.py"}
 SPEECH = {"ada_trial.py", "reference_trial.py", "speech_benchmark.py", "studio_media.py", "tiny_voice.py",
           "tamil_asr_probe.py", "speech_verification.py"}

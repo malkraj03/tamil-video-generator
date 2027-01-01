@@ -200,13 +200,17 @@ def _facts(text):
             previous = fact
 
 
+def assertions(text):
+    for claim in _facts(text):
+        if (claim.amounts or claim.dates or claim.units or claim.causal or claim.roles or claim.actions
+                or claim.entities or claim.objects or claim.negative or claim.uncertain):
+            yield claim
+
+
 def conflict(text, notes):
     """Return a sanitised veto reason, never a positive truth verdict."""
     sources = [fact for note in notes for fact in _facts(note)]
-    for claim in _facts(text):
-        if not (claim.amounts or claim.dates or claim.units or claim.causal or claim.roles or claim.actions or claim.entities
-                or claim.objects or claim.negative or claim.uncertain):
-            continue
+    for claim in assertions(text):
         if (len(claim.amounts) > 1 or len(claim.units - {"million", "crore"}) > 1
                 or len(claim.actions) > 1):
             return "Ambiguous factual relationships; separate the assertions"

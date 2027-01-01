@@ -60,7 +60,7 @@ class TinyVoice:
                                                   sess_options=options, providers=["CPUExecutionProvider"])
                        for name in ("text_encoder", "flow_decoder", "vocoder")}
 
-    def synthesize(self, text, voice):
+    def synthesize(self, text, voice, *, pickup=False):
         text = unicodedata.normalize("NFC", text)
         if not 1 <= len(text) <= 128 or any("c:" + c not in self.vocab for c in text):
             raise ValueError("Unsupported Tiny Tamil fixture")
@@ -73,6 +73,8 @@ class TinyVoice:
         feed = {key: np.array([value], dtype=np.int64) for key, value in inputs.items()}
         mu, log_duration, condition = self.models["text_encoder"].run(None, dict(tokens=tokens, **feed))
         durations = np.ceil(np.exp(log_duration[0, 0])) * np.float32(settings["length_scale"][speaker])
+        if pickup:
+            durations *= np.float32(1.08)
         ends = durations.cumsum(dtype=np.float64).astype(np.float32)
         if not 1 <= ends[-1] <= 1125:
             raise ValueError("Invalid Tiny frame count")

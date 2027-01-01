@@ -113,7 +113,9 @@ class Qualification(unittest.TestCase):
         retry = Mock()
         with patch("speech_benchmark.sound_scores", return_value={}), \
                 patch("speech_benchmark.compare", return_value=dict(held_lines=[2, 4], release_eligible=False)), \
-                patch("speech_benchmark.verify_take", side_effect=[dict(issues=[]), dict(issues=["timing"])]), \
+                patch("speech_benchmark.verify_take", side_effect=[
+                    dict(issues=[], metrics={"whisper": {"wer": [0, 5]}, "ctc": {"wer": [0, 5]}}),
+                    dict(issues=[], metrics={"whisper": {"wer": [1, 5]}, "ctc": {"wer": [0, 5]}})]), \
                 patch("builtins.print"):
             result = audition("ada", synth, Mock(), retry)
         self.assertEqual([c.args[0] for c in retry.call_args_list], [LINES[1], LINES[3]])

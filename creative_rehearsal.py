@@ -36,7 +36,9 @@ QWEN_PROSE = (MODELS["qwen8"][0], MODELS["tamil_qwen8"][0])
 SENTENCE_LIMIT = 96
 TAMIL_BRIEFS = {
     "key": ("காணாமல் போன பித்தளைச் சாவியைப் பற்றி ஒரு புதுக் கதை எழுது. "
-            "கண்ணில் படும் ஒரு தடயத்தை வைத்து எதிர்பாராத முடிவை விளக்கு. அமானுஷ்யம் வேண்டாம்."),
+            "முதல் வரியில் சாவி இல்லாமல் ஒருவர் என்ன இழக்கப் போகிறார் என்பதைக் காட்டு. "
+            "இரண்டாவது வரியில் கண்ணில் படும் ஒரு தடயம். கடைசி வரியில் அதே தடயத்தின் பொருள் மாறட்டும். "
+            "சாவியை யார் ஏன் மறைத்தார்கள் என்பது செயலில் தெரியட்டும். அமானுஷ்யம் வேண்டாம்."),
     "eclipse": ("சந்திர கிரகணத்தை விளக்கு. சூரியனுக்கும் நிலவுக்கும் இடையே பூமி வருவது, "
                 "பூமியின் நிழல் நிலவில் விழுவது, ஒவ்வொரு பௌர்ணமியிலும் இது நிகழாது என்பவை மட்டுமே உண்மைகள்."),
     "wells": ("கற்பனை ஊரின் ஆவணப்படத் தொடக்கம்: 1990ல் 12 கிணறுகள், 2020ல் 7 கிணறுகள். "
@@ -286,7 +288,10 @@ def evaluate(drafts, editor, scores=None):
 
 
 def direct(writer, brief):
-    prompt = ("Plan three visual beats: opening image, progression and payoff. Return exactly "
+    prompt = ("Plan three visual beats: opening image, progression and payoff. "
+              "For fiction, give one person a concrete stake; show a physical clue twice, "
+              "first as a puzzle, then as proof of the person's motive. No last-minute characters. "
+              "For factual work show the given contrast, preserve units and uncertainty and avoid invented causes. Return exactly "
               "three distinct lines in English, one short clause each. No dialogue, new facts, "
               "analysis or commentary. Brief: " + brief)
     for attempt, limit in enumerate((512, 768)):

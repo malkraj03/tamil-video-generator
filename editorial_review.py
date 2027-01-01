@@ -7,7 +7,7 @@ from urllib.parse import urlsplit
 import campaign
 import studio_ai
 from config import EDITORIAL_MIN_SCORE
-from factual_guard import MONTHS, conflict
+from factual_guard import MONTHS, assertions, conflict
 from gemini_engine import _clean_json, _generate_with_retry
 from production_budget import CREATIVE, can_revise_vertical
 from resilience import RejectedOutput
@@ -200,6 +200,34 @@ def factual_issue(scene, cited):
                 return f"{label} and measurement pairing conflicts with cited evidence"
 
 
+def corroboration_issue(scene, records):
+    """Require distinct matching passages, not two links attached to one note."""
+    for field in ("narration", "overlay_text"):
+        for claim in assertions(scene.get(field, "")):
+            if not (claim.amounts or claim.dates or claim.causal or claim.actions or claim.roles):
+                continue
+            matches = []
+            for record in records:
+                text = record["note"]
+                if not any(fact.supports(claim) for fact in assertions(text)):
+                    continue
+                hosts = set()
+                for url in record.get("sources", []):
+                    parsed = urlsplit(url)
+                    if parsed.scheme == "https" and parsed.hostname:
+                        host = parsed.hostname.rstrip(".").removeprefix("www.")
+                        for parent in ("wikipedia.org", "nasa.gov"):
+                            if host.endswith("." + parent):
+                                host = parent
+                        hosts.add(host)
+                if hosts:
+                    matches.append((hosts, " ".join(tokens(text))))
+            if not any(a.isdisjoint(b) and left != right and
+                       not any(x.endswith("." + y) or y.endswith("." + x) for x in a for y in b)
+                       for i, (a, left) in enumerate(matches) for b, right in matches[:i]):
+                return "Need two distinct source passages supporting the same relationship"
+
+
 def verify_facts(scenes, evidence, citations):
     """Recheck frozen shot-to-note bindings without running the reviewer again."""
     if not isinstance(citations, list) or len(citations) != len(scenes):
@@ -212,6 +240,8 @@ def verify_facts(scenes, evidence, citations):
         if any(not isinstance(note, str) or not note.strip() for note in cited):
             raise RejectedOutput("Invalid evidence note")
         if reason := factual_issue(scene, cited):
+            raise RejectedOutput(reason)
+        if reason := corroboration_issue(scene, [evidence[j] for j in ids]):
             raise RejectedOutput(reason)
 
 
@@ -288,6 +318,11 @@ def approve(engine, brand, draft, context, revise, *, factual, vertical=False):
                 raw = request(engine, claim_prompt(scenes, notes), response_schema=_CLAIM_SCHEMA, editorial=True)
                 verdict["unsupported_claims"] = claim_issues(raw, scenes, notes)
                 citations = [check["sources"] for check in json.loads(_clean_json(raw))["checks"]]
+            if not verdict["unsupported_claims"]:
+                for index, scene in enumerate(scenes):
+                    ids = scene.get("evidence_ids", []) if vertical else citations[index]
+                    if issue := corroboration_issue(scene, [context["evidence"][j] for j in ids]):
+                        verdict["unsupported_claims"].append([index, issue])
         if not failed and not verdict["unsupported_claims"] and not verdict["fixes"]:
             if studio_ai.active():
                 campaign.stage("moderation", draft, lambda: studio_ai.moderate(draft))
