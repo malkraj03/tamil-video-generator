@@ -195,6 +195,8 @@ assert instagram_story_engine.InstagramStoryEngine().client is None
         self.assertEqual(evaluate([dict(check, sources=[0, 1])]), [])
 
     def test_factual_rewrite_must_pass_new_evidence_check(self):
+        from generate_once import _verified_review
+
         good = dict(scores=dict.fromkeys(editorial_review.CRITERIA, 9), warnings=[], unsupported_claims=[], fixes=[])
         bad = dict(scene=0, sources=[0], status="unsupported", issues=["fabricated cause"])
         fixed = dict(bad, status="supported", issues=[])
@@ -208,6 +210,12 @@ assert instagram_story_engine.InstagramStoryEngine().client is None
                 {"evidence": [{"note": "The cause is unknown."}]}, revise, factual=True)
         self.assertEqual(result, corrected)
         self.assertEqual(receipt["scene_citations"], [[0]])
+        topic = {"evidence": [{"note": "The cause is unknown."}]}
+        self.assertTrue(_verified_review(topic, result, receipt))
+        self.assertFalse(_verified_review(topic, result, dict(receipt, scene_citations=[[]])))
+        legacy = dict(receipt, digest=editorial_review.fingerprint([topic, result]))
+        del legacy["scene_citations"]
+        self.assertFalse(_verified_review(topic, result, legacy))
         self.assertIn("fabricated cause", revise.call_args.args[1])
         self.assertEqual([call.args[0] for call in ask.call_args_list], ["editor"]*4 + ["moderation"])
 

@@ -295,6 +295,7 @@ def approve(engine, brand, draft, context, revise, *, factual, vertical=False):
                        "QUALITY_SCORECARD": scores, "REMAINING_WARNINGS": verdict["warnings"]}
             if citations is not None:
                 receipt["scene_citations"] = citations
+                receipt["digest"] = fingerprint([context, draft, citations])
             return draft, receipt
         if attempt == revisions or (vertical and not can_revise_vertical()):
             raise RejectedOutput("Production withheld after editorial revision: " + ", ".join(failed or ["mandatory fixes"])

@@ -31,9 +31,23 @@ logging.basicConfig(
 logger = logging.getLogger("pipeline")
 
 
+def _verified_review(topic, draft, receipt):
+    from editorial_review import fingerprint, verify_facts
+
+    if receipt.get("status") != "APPROVED":
+        return False
+    if os.getenv("STUDIO_MODE") != "local":
+        return receipt.get("digest") == fingerprint([topic, draft])
+    citations = receipt.get("scene_citations")
+    if not citations or receipt.get("digest") != fingerprint([topic, draft, citations]):
+        return False
+    verify_facts(draft["scenes"], topic["evidence"], citations)
+    return True
+
+
 def _editorial_plan(gemini, checkpoint=None):
     from screenplay_engine import build_screenplay, verify_narration
-    from editorial_review import approve, fingerprint, request
+    from editorial_review import approve, request
     from gemini_engine import _script_issues
     from resilience import Manager, RejectedOutput, RoutesExhausted
 
@@ -42,7 +56,7 @@ def _editorial_plan(gemini, checkpoint=None):
         topic, script = saved["topic"], saved["script"]
         if saved.get("review", {}).get("status") == "APPROVED":
             draft = {k: saved[k] for k in ("script", "scenes", "queries", "metadata")}
-            if saved["review"]["digest"] == fingerprint([topic, draft]):
+            if _verified_review(topic, draft, saved["review"]):
                 verify_narration(script, draft["scenes"], documentary=True)
                 return saved
         if not topic.get("evidence"):
@@ -163,12 +177,11 @@ def run_pipeline(skip_upload: bool = False, resolution: str = "1920x1080",
                         raise ValueError("Restored documentary asset hash mismatch")
         if resume_draft:
             run_id, topic_data, script, scenes, scene_images, scene_videos = _load_draft(resume_draft)
-            from editorial_review import fingerprint
             context = {k: v for k, v in topic_data.items() if k not in ("approved_metadata", "editorial_review")}
             restored = dict(script=script, scenes=scenes, metadata=topic_data.get("approved_metadata"),
                             queries=[s.get("direction", {}).get("visual_query") for s in scenes])
             receipt = topic_data.get("editorial_review", {})
-            if receipt.get("status") != "APPROVED" or receipt.get("digest") != fingerprint([context, restored]):
+            if not _verified_review(context, restored, receipt):
                 raise ValueError("Draft lacks a matching editorial approval; generate a reviewed plan instead")
             logger.info("Resuming saved draft %s (%s shots)", run_id, len(scenes))
         else:
