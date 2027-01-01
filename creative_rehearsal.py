@@ -10,8 +10,9 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
+import first_season
 from creative_audition import SCREEN, IncompleteGeneration, evidence_trial, json_schema, screen_issues
-from editorial_review import CRITERIA, EDITORIAL_MIN_SCORE, MalformedScorecard, _VERDICT_SCHEMA, _scorecard
+from editorial_review import CRITERIA, EDITORIAL_MIN_SCORE, MalformedScorecard, _VERDICT_SCHEMA, _scorecard, review_prompt
 from resilience import RejectedOutput
 
 
@@ -338,6 +339,19 @@ def candidate(root, role, download, timings):
             reader.engine.close()
 
 
+def review_pilot(editor):
+    episode = first_season.pilot()
+    scenes = [{k: s[k] for k in ("scene_number", "narration", "shot_direction", "emotion", "overlay_text")}
+              for s in episode["scenes"]]
+    prompt = review_prompt("serialized fiction", dict(episode, scenes=scenes),
+                           {"premise": first_season.BIBLE["premise"], "part": first_season.ARCS[0]})
+    card = _scorecard(editor.generate(prompt, schema=_VERDICT_SCHEMA, stage="pilot"))
+    if (any(v < EDITORIAL_MIN_SCORE for v in card["scores"].values())
+            or card["fixes"] or card["unsupported_claims"]):
+        raise RejectedOutput("Pilot editorial hold")
+    return hashlib.sha256(json.dumps(episode, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+
+
 def run(root, compare=False, summary_path=None, *, include_experimental=False):
     timings = {}
     drafts = {}
@@ -394,6 +408,10 @@ def run(root, compare=False, summary_path=None, *, include_experimental=False):
         except (RejectedOutput, IncompleteGeneration, SystemExit) as exc:
             print(f"::error::Evidence controls: {type(exc).__name__}; all candidates held")
         eligible = [role for role, failures in results.items() if calibrated and not failures]
+        if eligible and compare and os.getenv("HOSTED_PILOT") == "true":
+            pilot_digest = review_pilot(editor)
+            with open(os.environ["GITHUB_OUTPUT"], "a") as outputs:
+                print("pilot=" + pilot_digest, file=outputs)
         report = dict(release_eligible=False, editor=reviewer, calibrated=calibrated, controls=controls,
                       screens=results, shortlist=eligible, stage_ms=timings,
                       models={k: MODELS[k] for k in (("phi", *roles, reviewer) if compare else (*roles, reviewer))})

@@ -12,7 +12,7 @@ from pathlib import Path
 import numpy as np
 import requests
 
-from ada_trial import TamilVoice
+from ada_trial import TamilVoice, verify_take
 from reference_trial import aggregate, measurements, parallel_available, readings
 from speech_verification import tokens
 from studio_media import decode_speech
@@ -69,7 +69,7 @@ def compare(clips, benchmark=True):
                 parallel_ms=round(elapsed[True]*1000) if True in elapsed else None)
 
 
-def audition(label, synthesize, session):
+def audition(label, synthesize, session, retake=None):
     clips = []
     start = time.perf_counter()
     for text in LINES:
@@ -80,6 +80,16 @@ def audition(label, synthesize, session):
     sound = [sound_scores(session, wav) for _, wav in clips]
     report = compare(clips, benchmark=label == "ada")
     report.update(voice=label, synthesis_ms=synthesis_ms, raw_dnsmos=sound)
+    if retake and report["held_lines"]:
+        # Keep the original A/B metrics intact. A pickup must independently
+        # satisfy every take check, not merely improve its edit distance.
+        accepted = []
+        for number in report["held_lines"]:
+            line = clips[number - 1][0]
+            if not verify_take(line, retake(line))["issues"]:
+                accepted.append(number)
+        report["accepted_pickups"] = accepted
+        report["remaining_holds"] = sorted(set(report["held_lines"]) - set(accepted))
     print("::notice::Voice diagnostic: " + json.dumps(report), flush=True)
     return report
 
@@ -97,7 +107,8 @@ def run(root):
             try:
                 if label == "ada":
                     voice = TamilVoice(root / "ada", Path(work))
-                    reports.append(audition(label, lambda text: voice.synthesize(text, 1.0), session))
+                    reports.append(audition(label, lambda text: voice.synthesize(text, 1.0), session,
+                                            lambda text: voice.synthesize(text, 1.08)))
                 else:
                     voice = TinyVoice(root / "tiny")
                     reports.append(audition(label, lambda text: voice.synthesize(text, label), session))
@@ -112,6 +123,11 @@ def run(root):
         raise SystemExit("Incomplete speech comparison; no release")
     if all(report["held_lines"] for report in reports):
         raise SystemExit("All narrators have unresolved transcript differences; no release")
+    if os.getenv("HOSTED_PILOT") == "true":
+        if reports[0]["voice"] != "ada" or reports[0]["held_lines"]:
+            raise SystemExit("The pilot's fixed ADA voice did not pass; no narrator substitution")
+        with open(os.environ["GITHUB_OUTPUT"], "a") as outputs:
+            print("ada=passed", file=outputs)
 
 
 if __name__ == "__main__":

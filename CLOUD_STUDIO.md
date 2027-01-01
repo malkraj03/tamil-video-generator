@@ -1,5 +1,30 @@
 # Cloud studio
 
+## Hosted private pilot
+
+`[sandbox] [no archive]` on a development push touching a benchmark path,
+or dispatch mode `sandbox`, runs writing, speech and visuals in the same
+workflow. Only a successful matrix, a passing ADA baseline and a matching
+editor-reviewed pilot digest can admit the hosted pilot. No previous run's
+result is reused. The voice comparison measures one slower ADA pickup per
+failed line but never uses pickups to overwrite the original qualification.
+
+This is an integration test of the original scripted `first_season.pilot()`,
+not a way to turn three-sentence writing exercises into finished films.
+It uses the GitHub-hosted CPU and pinned public Hugging Face snapshots, no
+Kubernetes, publication tokens, archive secrets or external inference. The
+pilot digest binds this sandbox only; it is not `REVIEWED_PILOT_SHA256`
+for a separate staging draft, or an artistic or commercial approval.
+
+The worker verifies all 22 lines before rendering. It checkpoints accepted
+audio in authenticated, revision- and line-bound records of at most 1 MiB
+each. A killed or crashed inference process can restart once on the same
+runner. A quality veto is never retried by the workflow. The disposable
+runner holds the key; losing that runner requires a fresh rehearsal under
+the no-archive policy. No checkpoints or MP4 leave it. The finished export
+is technically inspected and discarded, with no release or scheduling path.
+The separate cluster deployment below is not a dependency of this test.
+
 ## Three-account speech test
 
 Use `Tamil speech integration test` to exercise the real speech and ASR

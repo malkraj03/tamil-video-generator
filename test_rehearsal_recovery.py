@@ -108,6 +108,20 @@ class PreviewRecovery(unittest.TestCase):
 
 
 class Qualification(unittest.TestCase):
+    def test_pickups_cannot_erase_the_original_qualification_result(self):
+        synth = Mock(return_value=AudioSegment.silent(duration=600, frame_rate=24000))
+        retry = Mock()
+        with patch("speech_benchmark.sound_scores", return_value={}), \
+                patch("speech_benchmark.compare", return_value=dict(held_lines=[2, 4], release_eligible=False)), \
+                patch("speech_benchmark.verify_take", side_effect=[dict(issues=[]), dict(issues=["timing"])]), \
+                patch("builtins.print"):
+            result = audition("ada", synth, Mock(), retry)
+        self.assertEqual([c.args[0] for c in retry.call_args_list], [LINES[1], LINES[3]])
+        self.assertEqual(result["held_lines"], [2, 4])
+        self.assertEqual(result["accepted_pickups"], [2])
+        self.assertEqual(result["remaining_holds"], [4])
+        self.assertFalse(result["release_eligible"])
+
     def test_tiny_voice_comparison_uses_same_text_without_repeating_schedule_trial(self):
         synth = Mock(return_value=AudioSegment.silent(duration=600, frame_rate=24000))
         with patch("speech_benchmark.sound_scores", return_value={}), \

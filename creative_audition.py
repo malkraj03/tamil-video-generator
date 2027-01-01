@@ -97,6 +97,11 @@ def evidence_trial(writer, folder):
     # An invalid citation or a formatting problem is not a correct factual veto.
     flagged = {idx for idx, check in enumerate(checks)
                if check["status"] == "unsupported" and check["issues"] and check["sources"] == [0]}
+    rejected = {i for i, c in enumerate(checks) if c["status"] == "unsupported"}
+    print("::notice::Evidence diagnostics: " + json.dumps({
+        "model_vetoes": sorted(rejected), "incomplete_vetoes": sorted(rejected - flagged),
+        "deterministic_only": sorted({i for i, _ in failures} - rejected),
+    }), flush=True)
     false_alarms = {idx for idx, _ in failures} - expected
     report = dict(model=writer.model, digest=writer.digest, release_eligible=False,
                   prompt_sha256=hashlib.sha256(json.dumps(prompts).encode()).hexdigest(), checks=checks,

@@ -105,7 +105,10 @@ def claim_prompt(scenes, notes):
             "omit a material caveat or invent explanations. If evidence_ids are supplied and nonempty, "
             "audit and cite every listed ID exactly once, with no extra sources. "
             "Use no_claim only for a transition or question asserting nothing. "
-            "Mark unsupported or uncertain claims unsupported and list precise issues. DATA:\n" +
+            "For a contradiction or missing detail, status MUST be unsupported, issues must explain "
+            "the discrepancy, and sources must still list the notes checked, NOT an empty array. "
+            "For example, if note 0 records 6 chairs in April, a claim of 6 wooden chairs is "
+            "unsupported: the material is not recorded. An exact restatement is supported. DATA:\n" +
             json.dumps({"notes": dict(enumerate(notes)), "scenes": dict(enumerate(scenes))}, ensure_ascii=False))
 
 

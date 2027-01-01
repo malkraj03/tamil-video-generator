@@ -5,7 +5,7 @@ on:
       mode:
         description: Qualification scope
         type: choice
-        options: [speech, visual, writing, motion, full]
+        options: [speech, visual, writing, motion, full, sandbox]
         default: speech
   push:
     branches: [autonomous-local-studio]
@@ -27,6 +27,8 @@ on:
       - preview_archive.py
       - test_rehearsal_recovery.py
       - qualification_jobs.py
+      - hosted_pilot.py
+      - test_hosted_pilot.py
       - speech_benchmark.py
       - tiny_voice.py
       - studio_media.py
@@ -56,10 +58,13 @@ jobs:
       - id: select
         env:
           BEFORE: ${{ github.event.before }}
-          MODE: ${{ inputs.mode }}
+          MODE: ${{ inputs.mode || (contains(github.event.head_commit.message, '[sandbox]') && 'sandbox') || 'auto' }}
         run: python3 qualification_jobs.py >> "$GITHUB_OUTPUT"
   benchmark:
     needs: scope
+    outputs:
+      pilot: ${{ steps.writing.outputs.pilot }}
+      ada: ${{ steps.speech.outputs.ada }}
     runs-on: ubuntu-24.04
     environment: speech-test
     timeout-minutes: 45
@@ -73,6 +78,7 @@ jobs:
       HF_HUB_DISABLE_TELEMETRY: '1'
       DRY_RUN: 'true'
       STUDIO_MODE: local
+      HOSTED_PILOT: ${{ inputs.mode == 'sandbox' || (github.event_name == 'push' && contains(github.event.head_commit.message, '[sandbox]')) }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -111,6 +117,9 @@ jobs:
           PY
       - name: Test quality rules without credentials
         run: python -m unittest test_creative_rehearsal test_rehearsal_recovery -q
+      - name: Exercise private pilot recovery without credentials
+        if: matrix.test == 'visual'
+        run: python -m unittest test_hosted_pilot -q
       - name: Render and inspect all six pilot inserts
         if: matrix.test == 'motion' || matrix.test == 'visual'
         run: python visual_rehearsal.py
@@ -122,6 +131,7 @@ jobs:
         run: |
           python -m pip install llama-cpp-python==0.3.16 'huggingface-hub>=0.34,<1'
       - name: Compare writers with independent editorial controls
+        id: writing
         if: matrix.test == 'writing'
         run: python creative_rehearsal.py compare
       - name: Prepare verified Tamil voice and recognizers
@@ -141,6 +151,7 @@ jobs:
           python scripts/cloud_models.py whisper-ta
           python tamil_asr_probe.py provision "$STUDIO_MODELS/ctc"
       - name: Compare ADA and both Indic Tiny Tamil voices without rendering
+        id: speech
         if: matrix.test == 'speech'
         env:
           HF_HUB_OFFLINE: '1'
@@ -166,3 +177,64 @@ jobs:
           if test -f "$RUNNER_TEMP/preview/third-bell-motion.json"; then
             python preview_archive.py "$RUNNER_TEMP/preview"
           fi
+  hosted-pilot:
+    needs: [scope, benchmark]
+    if: >-
+      !cancelled() && needs.scope.result == 'success' &&
+      (inputs.mode == 'sandbox' || (github.event_name == 'push' && contains(github.event.head_commit.message, '[sandbox]')))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      DRY_RUN: 'true'
+      STUDIO_MODE: local
+      ENABLE_AUTONOMOUS_PUBLISHING: 'false'
+      HF_HUB_DISABLE_XET: '1'
+      HF_HUB_DISABLE_TELEMETRY: '1'
+      PIP_NO_CACHE_DIR: '1'
+      PILOT_DIGEST: ${{ needs.benchmark.outputs.pilot }}
+      ADA_RESULT: ${{ needs.benchmark.outputs.ada }}
+    steps:
+      - name: Require same-run editorial, voice and visual qualification
+        env:
+          STATUS: ${{ needs.benchmark.result }}
+          TESTS: ${{ needs.scope.outputs.tests }}
+        run: |
+          if [[ "$STATUS" != success || "$TESTS" != '["writing", "speech", "visual"]' ||
+                ! "$PILOT_DIGEST" =~ ^[0-9a-f]{64}$ || "$ADA_RESULT" != passed ]]; then
+            echo "::error::Private pilot held before model provisioning or rendering; no release"
+            exit 1
+          fi
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Prepare private CPU runner and pinned snapshots
+        env:
+          CLOUD_ZERO_COST_CONFIRMED: ${{ vars.ENABLE_FREE_CREATIVE_TEST }}
+        run: |
+          umask 077
+          export STUDIO_HOME="$RUNNER_TEMP/private" STUDIO_MODELS="$RUNNER_TEMP/models"
+          mkdir "$STUDIO_HOME" "$STUDIO_MODELS"
+          printf 'STUDIO_HOME=%s\nSTUDIO_MODELS=%s\nTAMIL_ASR_DIR=%s/ctc\n' "$STUDIO_HOME" "$STUDIO_MODELS" "$STUDIO_MODELS" >> "$GITHUB_ENV"
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends ffmpeg fonts-noto-core libgl1 libegl1 libgomp1 libsndfile1
+          python -m pip install --index-url https://download.pytorch.org/whl/cpu torch==2.8.0
+          python -m pip install -r requirements-studio.txt 'huggingface-hub>=0.34,<1' onnxruntime==1.22.1 faster-whisper==1.2.1 transformers==4.57.6
+          python -m pip check
+          python ada_trial.py
+          python scripts/cloud_models.py whisper-ta
+          python tamil_asr_probe.py provision "$STUDIO_MODELS/ctc"
+      - name: Verify all takes before rendering the private pilot
+        env:
+          HF_HUB_OFFLINE: '1'
+          TRANSFORMERS_OFFLINE: '1'
+          OMP_NUM_THREADS: '2'
+        run: |
+          rc=0
+          python hosted_pilot.py || rc=$?
+          case "$rc" in
+            137|139) python hosted_pilot.py ;;
+            *) exit "$rc" ;;
+          esac

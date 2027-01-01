@@ -12,10 +12,12 @@ VISUAL = {"pilot_motion.py", "visual_rehearsal.py", "film_art.py"}
 REEL = {"reel_rehearsal.py", "motion_preview.py", "first_season.py", "render_review.py",
         "preview_archive.py"}
 SHARED = {".github/workflows/creative-rehearsal.yml", "qualification_jobs.py",
-          "requirements-studio.txt", "test_rehearsal_recovery.py"}
+          "requirements-studio.txt", "test_rehearsal_recovery.py", "hosted_pilot.py", "test_hosted_pilot.py"}
 
 
 def jobs(changed, mode="auto"):
+    if mode == "sandbox":
+        return ["writing", "speech", "visual"]
     if mode == "full" or changed is None and mode == "auto":
         return ["writing", "motion"]
     if mode in {"speech", "visual", "writing", "motion"}:
