@@ -23,6 +23,8 @@ MODELS = {
                "Mistral-7B-Instruct-v0.3-Q4_K_M.gguf", "1270d22c0fbb3d092fb725d4d96c457b7b687a5f5a715abe1e818da303e562b6"),
     "qwen8": ("Qwen/Qwen3-8B-GGUF", "7c41481f57cb95916b40956ab2f0b139b296d974",
               "Qwen3-8B-Q4_K_M.gguf", "d98cdcbd03e17ce47681435b5150e34c1417f50b5c0019dd560e4882c5745785"),
+    "tamil_qwen8": ("mradermacher/Qwen3-8B-tamil-16bit-Instruct-GGUF", "f70f0ce28bc3a4ec33a4d55a7e8b8c71c77dfb3e",
+                    "Qwen3-8B-tamil-16bit-Instruct.Q4_K_M.gguf", "60666485f175631c84259ed74458ffa22f9fc201ba940b21741c5167d5c66075"),
     "phi": ("bartowski/microsoft_Phi-4-mini-instruct-GGUF", "7ff82c2aaa4dde30121698a973765f39be5288c0",
             "microsoft_Phi-4-mini-instruct-Q4_K_M.gguf", "01999f17c39cc3074afae5e9c539bc82d45f2dd7faa3917c66cbef76fce8c0c2"),
     "tamil_mistral": ("mradermacher/Tamil-Mistral-7B-Instruct-v0.1-GGUF", "9371293dc3e7a7707e4fe7e3bd23d6deafbe67a7",
@@ -30,6 +32,7 @@ MODELS = {
     "nemo": ("bartowski/Mistral-Nemo-Instruct-2407-GGUF", "a2dd64a0a76ea1bdb2bb6ab6fa5496b003c7c908",
              "Mistral-Nemo-Instruct-2407-Q4_K_M.gguf", "7c1a10d202d8788dbe5628dc962254d10654c853cae6aaeca0618f05490d4a46"),
 }
+QWEN_PROSE = (MODELS["qwen8"][0], MODELS["tamil_qwen8"][0])
 SENTENCE_LIMIT = 96
 TAMIL_BRIEFS = {
     "key": ("காணாமல் போன பித்தளைச் சாவியைப் பற்றி ஒரு புதுக் கதை எழுது. "
@@ -107,7 +110,7 @@ class Reader:
     def _generate(self, prompt, schema, limit, stage):
         planner = self.model == MODELS["phi"][0]
         tamil = self.model == MODELS["tamil_mistral"][0]
-        qwen = self.model == MODELS["qwen8"][0]
+        qwen = self.model in QWEN_PROSE
         nemo = self.model == MODELS["nemo"][0]
         if tamil or qwen:
             if schema:
@@ -164,7 +167,7 @@ def probe_writer(writer):
     if writer.engine.token_eos() < 0:
         raise InvalidDraft("missing EOS token")
     prompt = "மழையைப் பற்றி நான்கு சொற்களில் ஒரே ஒரு சிறிய தமிழ் வாக்கியம் எழுது. முற்றுப்புள்ளியுடன் முடி."
-    if writer.model == MODELS["qwen8"][0]:
+    if writer.model in QWEN_PROSE:
         prompt += " /no_think"
     raw = writer.generate(prompt, schema=None, limit=128, stage="health")
     line = re.sub(r"^\s*<think>\s*</think>\s*", "", raw or "").strip()
@@ -251,7 +254,7 @@ def screen(name, text):
     return issues
 
 
-def evaluate(drafts, editor):
+def evaluate(drafts, editor, scores=None):
     failures = {}
     for name, brief in SCREEN.items():
         if name not in drafts:
@@ -272,6 +275,8 @@ def evaluate(drafts, editor):
             failures[name] = issues + [type(exc).__name__]
             print(f"::error::{name}: {type(exc).__name__}; review held")
             continue
+        if scores is not None:
+            scores[name] = card["scores"]
         issues.extend(k for k, v in card["scores"].items() if v < EDITORIAL_MIN_SCORE)
         issues.extend(k for k in ("fixes", "unsupported_claims") if card[k])
         if issues:
@@ -359,6 +364,8 @@ def run(root, compare=False, summary_path=None, *, include_experimental=False, p
     roles = ("qwen8",) if compare else ("writer",)
     if compare and include_experimental:
         roles = ("tamil_mistral", "qwen8")
+    elif compare and not pilot_output:
+        roles = ("qwen8", "tamil_qwen8")
     plans = None
     direction_holds = {}
     if compare:
@@ -387,10 +394,13 @@ def run(root, compare=False, summary_path=None, *, include_experimental=False, p
     reviewer = "nemo" if compare else "editor"
     with candidate(root, reviewer, compare, timings) as editor:
         results = {}
+        scores = {}
         for role, cases in drafts.items():
             print(f"Reviewing {role} with {reviewer}")
-            results[role] = evaluate(cases, editor)
+            scores[role] = {}
+            results[role] = evaluate(cases, editor, scores[role])
             results[role].update(holds[role])
+            print(f"::notice::{role} diagnostic scores: {json.dumps(scores[role])}", flush=True)
             print(f"::notice::{role} results: {json.dumps(results[role])}", flush=True)
         calibrated = False
         controls = None
@@ -413,7 +423,7 @@ def run(root, compare=False, summary_path=None, *, include_experimental=False, p
             with open(pilot_output, "a") as outputs:
                 print("pilot=" + pilot_digest, file=outputs)
         report = dict(release_eligible=False, editor=reviewer, calibrated=calibrated, controls=controls,
-                      screens=results, shortlist=eligible, stage_ms=timings,
+                      screens=results, scores=scores, shortlist=eligible, stage_ms=timings,
                       models={k: MODELS[k] for k in (("phi", *roles, reviewer) if compare else (*roles, reviewer))})
         print(f"::notice::Creative shortlist: {', '.join(eligible) or 'none'}; no production routing")
         print("::notice::Creative stage ms: " + json.dumps(timings))

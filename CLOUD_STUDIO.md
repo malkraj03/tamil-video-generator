@@ -127,8 +127,14 @@ push head commit to skip archival even when the repository opt-in is set.
   unmodified ONNX weights with short audio repeated to 9.01 seconds.
   These exploratory noise diagnostics do not score emotion or pronunciation.
 - Visual: render and inspect only the six short pilot inserts.
-- Writing: approximately 15 GB total of pinned public GGUF downloads, one
-  model at a time, each SHA-256 checked before loading. Qwen3-8B uses
+- Writing: approximately 20 GB total of pinned public GGUF downloads, one
+  model at a time, each SHA-256 checked before loading. A non-pilot comparison
+  pairs Qwen3-8B with the [Tamil-labelled Qwen3-8B fine-tune](https://huggingface.co/sabaridsnfuji/Qwen3-8B-tamil-16bit-Instruct)
+  ([Q4_K_M conversion](https://huggingface.co/mradermacher/Qwen3-8B-tamil-16bit-Instruct-GGUF)).
+  Both cards declare Apache-2.0, but the source card lists English and
+  does not document Tamil training data. This is a diagnostic only; the
+  hosted pilot excludes the fine-tune (about 15 GB total). Numeric editor
+  scores are not approval and are unreliable if calibration fails. Both use
   Tamil instructions and English staging by
   [Phi-4 Mini Instruct](https://huggingface.co/microsoft/Phi-4-mini-instruct).
   [Tamil-Mistral-7B-Instruct-v0.1](https://huggingface.co/Hemanth-thunder/Tamil-Mistral-7B-Instruct-v0.1)

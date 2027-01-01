@@ -92,8 +92,34 @@ class CreativeChecks(unittest.TestCase):
                 patch("creative_rehearsal.evidence_trial", side_effect=SystemExit("missed")), \
                 patch("builtins.print"), self.assertRaisesRegex(SystemExit, "held"):
             run(Path(root), compare=True)
-        self.assertEqual(judge.call_count, 1)
+        self.assertEqual(judge.call_count, 2)
         self.assertEqual(director.call_count, 3)
+
+    def test_tamil_finetune_and_baseline_get_identical_probe_and_plan(self):
+        prompts = []
+        for role in ("qwen8", "tamil_qwen8"):
+            writer = Reader.__new__(Reader)
+            writer.model, writer.engine = MODELS[role][0], Mock()
+            writer._grammar = lambda count: count
+            writer.engine.token_eos.return_value = 151645
+            writer.engine.detokenize.return_value = "மழை பெய்கிறது.".encode()
+            text = "1990ல் அந்த ஊரில் 12 கிணறுகள் இருந்தன.\n2020ல் 7 கிணறுகள் மட்டுமே இருந்தன.\nகாரணம் தெரியவில்லை."
+            writer.engine.create_completion.side_effect = [
+                {"choices": [dict(text=answer, finish_reason="stop")]} for answer in ("மழை பெய்கிறது.", text)]
+            probe_writer(writer)
+            write_draft(writer, "wells", "brief", "open\nturn\npayoff")
+            prompts.append(writer.engine.create_completion.call_args_list)
+        self.assertEqual(prompts[0], prompts[1])
+        self.assertEqual([c.kwargs["grammar"] for c in prompts[1]], [1, 3])
+
+    def test_pilot_does_not_provision_trial_writer(self):
+        with tempfile.TemporaryDirectory() as root, patch("creative_rehearsal.Reader"), \
+                patch("creative_rehearsal.direct", return_value="plan"), patch("builtins.print"), \
+                patch("creative_rehearsal.provision") as provision, \
+                patch("creative_rehearsal.probe_writer", side_effect=IncompleteGeneration("length")), \
+                self.assertRaisesRegex(SystemExit, "held"):
+            run(Path(root), compare=True, pilot_output=Path(root) / "output")
+        self.assertEqual([c.args[1] for c in provision.call_args_list], [["phi"], ["qwen8"]])
 
     @patch("creative_rehearsal.direct", return_value="open\nturn\npayoff")
     def test_only_passing_writer_is_shortlisted_and_not_released(self, director):
