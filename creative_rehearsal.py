@@ -352,7 +352,7 @@ def review_pilot(editor):
     return hashlib.sha256(json.dumps(episode, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
 
 
-def run(root, compare=False, summary_path=None, *, include_experimental=False):
+def run(root, compare=False, summary_path=None, *, include_experimental=False, pilot_output=None):
     timings = {}
     drafts = {}
     holds = {}
@@ -408,9 +408,9 @@ def run(root, compare=False, summary_path=None, *, include_experimental=False):
         except (RejectedOutput, IncompleteGeneration, SystemExit) as exc:
             print(f"::error::Evidence controls: {type(exc).__name__}; all candidates held")
         eligible = [role for role, failures in results.items() if calibrated and not failures]
-        if eligible and compare and os.getenv("HOSTED_PILOT") == "true":
+        if eligible and compare and pilot_output:
             pilot_digest = review_pilot(editor)
-            with open(os.environ["GITHUB_OUTPUT"], "a") as outputs:
+            with open(pilot_output, "a") as outputs:
                 print("pilot=" + pilot_digest, file=outputs)
         report = dict(release_eligible=False, editor=reviewer, calibrated=calibrated, controls=controls,
                       screens=results, shortlist=eligible, stage_ms=timings,
@@ -433,6 +433,7 @@ if __name__ == "__main__":
         provision(directory)
     elif command in ("run", "compare", "compare-experimental"):
         run(directory, compare=command != "run", summary_path=os.getenv("GITHUB_STEP_SUMMARY"),
-            include_experimental=command == "compare-experimental")
+            include_experimental=command == "compare-experimental",
+            pilot_output=os.environ["GITHUB_OUTPUT"] if os.getenv("HOSTED_PILOT") == "true" else None)
     else:
         raise SystemExit("Expected provision, run, compare or compare-experimental")
