@@ -69,6 +69,7 @@ class CreativeChecks(unittest.TestCase):
     def test_phi_directs_using_native_template_without_chatml(self):
         director = Reader.__new__(Reader)
         director.model, director.engine = MODELS["phi"][0], Mock()
+        director._plan_grammar = Mock(return_value="three beats")
         director.engine.create_completion.return_value = {
             "choices": [dict(text="open\nturn\npayoff", finish_reason="stop")]}
         self.assertEqual(direct(director, "brief"), "open\nturn\npayoff")
@@ -76,6 +77,8 @@ class CreativeChecks(unittest.TestCase):
         self.assertTrue(prompt.startswith("<|user|>"))
         self.assertTrue(prompt.endswith("<|end|><|assistant|>"))
         self.assertNotIn("/no_think", prompt)
+        self.assertEqual(director.engine.create_completion.call_args.kwargs["grammar"], "three beats")
+        self.assertNotIn("motive", prompt)
         director.engine.create_chat_completion.assert_not_called()
 
     def test_tamil_only_voice_cannot_drop_a_word_silently(self):

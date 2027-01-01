@@ -103,6 +103,13 @@ class Reader:
 
         return LlamaGrammar.from_string(prose_grammar(count), verbose=False)
 
+    def _plan_grammar(self):
+        from llama_cpp import LlamaGrammar
+
+        return LlamaGrammar.from_string(
+            r'root ::= beat "\n" beat "\n" beat' + "\n" +
+            r"""beat ::= [A-Za-z] [-A-Za-z0-9 ,.';:?!]{1,119}""", verbose=False)
+
     def generate(self, prompt, *, schema, limit=900, stage=None):
         if stage is None:
             return self._generate(prompt, schema, limit, stage)
@@ -138,7 +145,8 @@ class Reader:
                 raise ValueError("Phi is restricted to English direction")
             # Phi-4 Mini's native prompt differs from ChatML.
             result = self.engine.create_completion(
-                prompt=f"<|user|>{prompt}<|end|><|assistant|>", stop=["<|end|>", "<|endoftext|>"],
+                prompt=f"<|user|>{prompt}<|end|><|assistant|>", grammar=self._plan_grammar(),
+                stop=["<|end|>", "<|endoftext|>"],
                 temperature=.55, max_tokens=limit)
         else:
             result = self.engine.create_chat_completion(
@@ -288,11 +296,12 @@ def evaluate(drafts, editor, scores=None):
 
 
 def direct(writer, brief):
-    prompt = ("Plan three visual beats: opening image, progression and payoff. "
-              "For fiction, give one person a concrete stake; show a physical clue twice, "
-              "first as a puzzle, then as proof of the person's motive. No last-minute characters. "
-              "For factual work show the given contrast, preserve units and uncertainty and avoid invented causes. Return exactly "
-              "three distinct lines in English, one short clause each. No dialogue, new facts, "
+    direction = ""
+    if brief == SCREEN.get("key"):
+        direction = ("Give one person a concrete stake. Show one clue first as a puzzle, "
+                     "then as proof of the person's motive. No last-minute characters. ")
+    prompt = ("Plan three visual beats: opening image, progression and payoff. " + direction +
+              "Return exactly three distinct lines in English, one short clause each. No dialogue, new facts, "
               "analysis or commentary. Brief: " + brief)
     for attempt, limit in enumerate((512, 768)):
         try:
