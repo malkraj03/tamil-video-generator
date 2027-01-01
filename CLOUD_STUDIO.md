@@ -92,22 +92,30 @@ push head commit to skip archival even when the repository opt-in is set.
   exclude synthesis and warm-up. Parallel timing is absent below four CPUs.
   Any transcript or timestamp drift fails the comparison. No renderer,
   FLEURS download, storage access or automatic scheduling change is needed.
-  A successful timing job is **not** a passed narration review.
+  A successful timing job is **not** a passed narration review. Diagnostics
+  report line indices for differences from the script and possible number
+  or negation changes. The job fails when every voice has a held line. Even
+  a clean four-line sample cannot authorize a release.
   Raw signal, background and overall predictions use Microsoft's
   [DNSMOS P.835](https://github.com/microsoft/DNS-Challenge/tree/785ab12275d5cf9341c5e946b0eee9f8825ece3b/DNSMOS)
   ([CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)), pinned
   unmodified ONNX weights with short audio repeated to 9.01 seconds.
   These exploratory noise diagnostics do not score emotion or pronunciation.
 - Visual: render and inspect only the six short pilot inserts.
-- Writing: approximately 19.5 GB total of pinned public GGUF downloads, one
-  model at a time, each SHA-256 checked before loading. Both writers use
-  identical Tamil instructions and the same English staging by
+- Writing: approximately 15 GB total of pinned public GGUF downloads, one
+  model at a time, each SHA-256 checked before loading. Qwen3-8B uses
+  Tamil instructions and English staging by
   [Phi-4 Mini Instruct](https://huggingface.co/microsoft/Phi-4-mini-instruct).
-  Compare [Tamil-Mistral-7B-Instruct-v0.1](https://huggingface.co/Hemanth-thunder/Tamil-Mistral-7B-Instruct-v0.1)
-  (Apache-2.0 model card, mradermacher Q4_K_M conversion) against Qwen3-8B.
+  [Tamil-Mistral-7B-Instruct-v0.1](https://huggingface.co/Hemanth-thunder/Tamil-Mistral-7B-Instruct-v0.1)
+  (Apache-2.0 model card, mradermacher Q4_K_M conversion) exhausted the
+  unconstrained probe and repeated itself under constrained decoding. Only
+  `python creative_rehearsal.py compare-experimental` includes it for
+  explicit retesting alongside Qwen3-8B (+4.47 GB; requires `RUNNER_TEMP`).
   This is a candidate trial, not a production rights or quality determination.
   Before long drafts each writer must round-trip Tamil tokens, expose an EOS
-  ID and stop with a short nonrepetitive Tamil sentence within 128 tokens.
+  ID and complete one nonrepetitive Tamil sentence within 128 tokens. The
+  grammar limits the probe to 40 characters and drafts to three lines of
+  96 characters. Format compliance does not count as semantic approval.
   A failed probe holds that writer; no review model is loaded if neither
   writer produces a draft. Timings separate download, verification/load,
   direction, probe, drafting, correction, editorial inference and controls.
@@ -118,9 +126,11 @@ push head commit to skip archival even when the repository opt-in is set.
   Each exercise gets one planning retry (512 then 768 tokens) and one
   separate voiceover correction. Truncated or malformed plans are discarded;
   retries start from the original brief.
-  Mistral-Nemo-Instruct-2407 reviews both without seeing the writer identity.
-  It must also pass six controls, including explicit vetoes with reasons for
-  all four unsupported claims. The summary shortlists only complete passes;
+  Mistral-Nemo-Instruct-2407 reviews drafts without seeing the writer identity.
+  It must also pass six separate, blind controls, including explicit vetoes
+  with reasons and a valid citation for all four unsupported claims. The
+  production studio audits each factual Short shot against its cited notes
+  alone. The summary shortlists only complete passes;
   one writer passing does not certify the other. The wells case is synthetic.
 - Motion: six original two-second pilot inserts at 1080x1920, 30 fps. Checks
   actual decoded frame count, H.264 format and sustained motion in every shot.

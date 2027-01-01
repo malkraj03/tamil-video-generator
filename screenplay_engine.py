@@ -18,6 +18,22 @@ logger = logging.getLogger(__name__)
 _SECTION_RE = re.compile(r"\[SECTION:\s*(.+?)\]", re.IGNORECASE)
 
 
+def verify_narration(script, scenes, *, documentary=False):
+    """The scene plan must cover the entire approved script in order."""
+    if not isinstance(script, str) or not isinstance(scenes, list) or not scenes:
+        raise ValueError("Missing approved narration or scene direction")
+    if documentary:
+        script = _SECTION_RE.sub(" ", script)
+    spoken = []
+    for scene in scenes:
+        line = scene.get("narration") if isinstance(scene, dict) else None
+        if not isinstance(line, str) or not line.strip():
+            raise ValueError("Missing scene narration")
+        spoken.extend(line.split())
+    if spoken != script.split():
+        raise ValueError("Scene narration differs from approved script")
+
+
 def _split_tamil_sentences(text: str) -> List[str]:
     """Split Tamil text into sentences on ., !, ? and newlines."""
     # Split on sentence-ending punctuation or double newlines

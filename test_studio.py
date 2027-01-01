@@ -32,6 +32,18 @@ from video_engine import score_cues
 
 
 class StudioTests(unittest.TestCase):
+    def test_release_narration_covers_every_approved_word_in_order(self):
+        scenes = [dict(narration="மணி அடித்தது."), dict(narration="பதில் இல்லை.")]
+        script = "[SECTION: Hook]\nமணி அடித்தது.\n[SECTION: Conclusion]\nபதில் இல்லை."
+        studio.verify_narration(script, scenes, documentary=True)
+        for altered in (scenes[::-1], scenes[:1], scenes + scenes, [scenes[0], dict(narration="பதில் வந்தது.")]):
+            with self.assertRaisesRegex(ValueError, "differs"):
+                studio.verify_narration(script, altered, documentary=True)
+        with self.assertRaisesRegex(ValueError, "differs"):
+            studio.verify_narration("0. " + script, scenes, documentary=True)
+        with self.assertRaisesRegex(ValueError, "differs"):
+            studio.verify_narration(script, scenes)
+
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         policy = {k: [k] for k in ("writer", "editor", "seo", "seo_review", "asr", "speech",
@@ -141,10 +153,27 @@ assert instagram_story_engine.InstagramStoryEngine().client is None
     def test_short_needs_cited_sources_not_just_a_bibliography(self):
         urls = ["https://en.wikipedia.org/a", "https://ta.wikipedia.org/b", "https://science.nasa.gov/moon"]
         evidence = [dict(note="facts", sources=[url]) for url in urls]
-        for refs in ([0], [0, 1], [0, -1], [0, True]):
+        for refs in ([0], [0, 1], [0, -1], [0, True], [0, 2, 2], None):
             with self.assertRaises(RejectedOutput):
                 editorial_review.check_short_sources([dict(evidence_ids=refs)], evidence, urls)
         editorial_review.check_short_sources([dict(evidence_ids=[0, 2])], evidence, urls)
+
+    def test_short_audit_sees_only_the_cited_evidence_for_each_shot(self):
+        urls = ["https://a.org", "https://b.org"]
+        context = dict(sources=urls, evidence=[dict(note=n, sources=[url]) for n, url in
+                       zip(("first source", "second source"), urls)])
+        draft = dict(scenes=[dict(narration="hook?"), dict(narration="second claim", evidence_ids=[1]),
+                             dict(narration="first claim", evidence_ids=[0])])
+        card = dict(scores=dict.fromkeys(editorial_review.CRITERIA, 10), warnings=[], unsupported_claims=[], fixes=[])
+        transition = dict(checks=[dict(scene=0, status="no_claim", sources=[], issues=[])])
+        claim = dict(checks=[dict(scene=0, status="supported", sources=[0], issues=[])])
+        with patch("editorial_review.request", side_effect=list(map(json.dumps, [card, transition, claim, claim]))) as ask, \
+                patch("studio_ai.moderate", return_value=ai.identity(draft)):
+            editorial_review.approve(Mock(), "facts Short", draft, context, Mock(), factual=True, vertical=True)
+        second = ask.call_args_list[2].args[1]
+        self.assertIn("second source", second)
+        self.assertNotIn("first source", second)
+        self.assertNotIn("first claim", second)
 
     def test_claim_audit_rejects_incomplete_checks_and_unlinked_digits(self):
         notes = ["In 1990 there were 12 wells.", "In 2020 there were 7 wells."]

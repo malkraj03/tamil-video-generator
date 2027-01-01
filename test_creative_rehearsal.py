@@ -35,6 +35,7 @@ class CreativeChecks(unittest.TestCase):
 
     def test_tamil_writer_receives_native_instruction_prompt(self):
         writer = Reader.__new__(Reader)
+        writer._grammar = Mock()
         writer.model, writer.engine = MODELS["tamil_mistral"][0], Mock()
         text = "1990ல் அந்த ஊரில் 12 கிணறுகள் இருந்தன.\n2020ல் 7 கிணறுகள் மட்டுமே இருந்தன.\nகாரணம் தெரியவில்லை."
         writer.engine.create_completion.return_value = {"choices": [dict(text=text, finish_reason="stop")]}
@@ -44,6 +45,21 @@ class CreativeChecks(unittest.TestCase):
         self.assertIn("கிணறுகள்", prompt)
         self.assertNotIn("/no_think", prompt)
         self.assertEqual(writer.engine.create_completion.call_count, 1)
+        writer._grammar.assert_called_once_with(3)
+
+    def test_qwen_probe_uses_non_thinking_completion_and_discards_length_stop(self):
+        writer = Reader.__new__(Reader)
+        writer.model, writer.engine, writer._grammar = MODELS["qwen8"][0], Mock(), Mock()
+        writer.engine.token_eos.return_value = 151645
+        writer.engine.detokenize.return_value = "மழை பெய்கிறது.".encode()
+        writer.engine.create_completion.return_value = {
+            "choices": [dict(text="மழை பெய்கிறது.", finish_reason="length")]}
+        with patch("builtins.print"), self.assertRaises(IncompleteGeneration):
+            probe_writer(writer)
+        options = writer.engine.create_completion.call_args.kwargs
+        self.assertTrue(options["prompt"].endswith("<think>\n\n</think>\n\n"))
+        self.assertIs(options["grammar"], writer._grammar.return_value)
+        writer._grammar.assert_called_once_with(1)
 
     def test_secondary_subject_and_false_certainty_are_not_hidden_by_correct_numbers(self):
         issues = screen("wells", "1990ல் 12 கிணறுகள் இருந்தன. 2020ல் 7 வீடுகள் இருந்தன. காரணம் தெரியும்.")
@@ -76,7 +92,7 @@ class CreativeChecks(unittest.TestCase):
                 patch("creative_rehearsal.evidence_trial", side_effect=SystemExit("missed")), \
                 patch("builtins.print"), self.assertRaisesRegex(SystemExit, "held"):
             run(Path(root), compare=True)
-        self.assertEqual(judge.call_count, 2)
+        self.assertEqual(judge.call_count, 1)
         self.assertEqual(director.call_count, 3)
 
     @patch("creative_rehearsal.direct", return_value="open\nturn\npayoff")
@@ -90,7 +106,7 @@ class CreativeChecks(unittest.TestCase):
                 patch("creative_rehearsal.provision"), patch("creative_rehearsal.write_cases"), \
                 patch("creative_rehearsal.evaluate", side_effect=[{"key": ["fixes"]}, {}]), \
                 patch("creative_rehearsal.evidence_trial", side_effect=passed), patch("builtins.print"):
-            report = run(Path(root), compare=True)
+            report = run(Path(root), compare=True, include_experimental=True)
         self.assertEqual(report["shortlist"], ["qwen8"])
         self.assertFalse(report["release_eligible"])
 
@@ -164,11 +180,32 @@ class CreativeChecks(unittest.TestCase):
     def test_evidence_controls_reject_a_rubber_stamp(self):
         editor = Mock(model="fixture", digest="test")
         editor.generate.return_value = json.dumps(dict(checks=[
-            dict(scene=i, status="supported", sources=[0], issues=[]) for i in range(6)]))
+            dict(scene=0, status="supported", sources=[0], issues=[])]))
         with tempfile.TemporaryDirectory() as folder, patch("builtins.print"), self.assertRaises(SystemExit):
             evidence_trial(editor, Path(folder) / "controls")
         checks = editor.generate.call_args.kwargs["schema"]["properties"]["checks"]
-        self.assertEqual((checks["minItems"], checks["maxItems"]), (6, 6))
+        self.assertEqual((checks["minItems"], checks["maxItems"]), (1, 1))
+        self.assertEqual(editor.generate.call_count, 6)
+        prompts = [call.args[0] for call in editor.generate.call_args_list]
+        self.assertEqual(len(set(prompts)), 6)
+        self.assertNotIn("அறிவியல்", prompts[2])
+
+    def test_editor_must_independently_veto_and_cite_each_control(self):
+        for sources in ([0], []):
+            editor = Mock(model="fixture", digest="test")
+            editor.generate.side_effect = [json.dumps(dict(checks=[dict(
+                scene=0, status="unsupported" if rejected else "supported",
+                sources=sources if rejected else [0], issues=["source conflict"] if rejected else [])]))
+                for rejected in (False, True, True, True, False, True)]
+            with tempfile.TemporaryDirectory() as folder, patch("builtins.print"):
+                target = Path(folder) / "controls"
+                if sources:
+                    evidence_trial(editor, target)
+                else:
+                    with self.assertRaises(SystemExit):
+                        evidence_trial(editor, target)
+                report = json.loads((target / "report.json").read_text())
+                self.assertEqual(report["missed"], [] if sources else [1, 2, 3, 5])
 
     def test_editor_cannot_override_failed_screen_or_hide_a_veto(self):
         card = dict(scores=dict.fromkeys(CRITERIA, 10), fixes=[], warnings=[], unsupported_claims=[])

@@ -55,7 +55,8 @@ def measurements(expected, whisper, ctc):
 def aggregate(rows):
     if not rows:
         raise ValueError("No recordings to evaluate")
-    result = dict(count=len(rows), disagreement=sum(row["disagreement"] for row in rows))
+    result = dict(count=len(rows), disagreement=sum(row["disagreement"] for row in rows),
+                  both_exact=sum(row["whisper"]["wer"][0] == row["ctc"]["wer"][0] == 0 for row in rows))
     for engine in ("whisper", "ctc"):
         checks = [row[engine] for row in rows]
         metrics = {k: sum(check[k] for check in checks) for k in ("boundaries_only", "numbers", "possible_negation")}

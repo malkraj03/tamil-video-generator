@@ -149,6 +149,16 @@ class Qualification(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "DNSMOS"):
             verified(b"truncated")
 
+    def test_separate_reader_matches_do_not_qualify_a_voice(self):
+        clips = [("வரவில்லை", "a"), ("மணி", "b")]
+        with patch("speech_benchmark.readings", side_effect=[
+                ([dict(text="வரவில்லை")], "வந்தார்"), ([dict(text="மழை")], "மணி")]):
+            report = compare(clips, benchmark=False)
+        self.assertEqual(report["metrics"]["both_exact"], 0)
+        self.assertEqual(report["held_lines"], [1, 2])
+        self.assertEqual(report["critical_lines"], [1])
+        self.assertFalse(report["release_eligible"])
+
     def test_readers_share_one_waveform_and_preserve_independent_results(self):
         for cores in (2, 4):
             with self.subTest(cores=cores), patch.dict(os.environ, STUDIO_MODELS="models",

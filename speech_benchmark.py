@@ -60,7 +60,12 @@ def compare(clips, benchmark=True):
             raise ValueError("Scheduling changed transcripts or timestamps; no recommendation")
         cues, other = answers[0]
         rows.append(measurements(tokens(text), tokens(" ".join(c["text"] for c in cues)), tokens(other)))
-    return dict(release_eligible=False, metrics=aggregate(rows), sequential_ms=round(elapsed[False]*1000),
+    held = [i for i, row in enumerate(rows, 1) if row["whisper"]["wer"][0] or row["ctc"]["wer"][0]]
+    critical = [i for i, row in enumerate(rows, 1)
+                if any(row[engine][flag] for engine in ("whisper", "ctc")
+                       for flag in ("numbers", "possible_negation"))]
+    return dict(release_eligible=False, held_lines=held, critical_lines=critical,
+                metrics=aggregate(rows), sequential_ms=round(elapsed[False]*1000),
                 parallel_ms=round(elapsed[True]*1000) if True in elapsed else None)
 
 
@@ -105,6 +110,8 @@ def run(root):
             print("```json\n" + json.dumps(reports, indent=2) + "\n```", file=summary)
     if len(reports) != 3:
         raise SystemExit("Incomplete speech comparison; no release")
+    if all(report["held_lines"] for report in reports):
+        raise SystemExit("All narrators have unresolved transcript differences; no release")
 
 
 if __name__ == "__main__":

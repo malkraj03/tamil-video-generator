@@ -68,6 +68,17 @@ def timed(timings, stage):
         timings[stage] = timings.get(stage, 0) + round(1000 * (time.perf_counter() - start))
 
 
+def prose_grammar(count):
+    """Limit only the surface form; subject, meaning and quality still need review."""
+    if count not in (1, 3):
+        raise ValueError("Unexpected rehearsal length")
+    root = r' "\n" '.join(["sentence"] * count)
+    # A 128-token probe must fit even when the tokenizer falls back to UTF-8 bytes.
+    limit = 40 if count == 1 else SENTENCE_LIMIT
+    return (f"root ::= {root}\n"
+            f"sentence ::= [அ-ஹ0-9] [-ஂ-௿0-9 ,;:]{{1,{limit-2}}} [.!?]\n")
+
+
 class Reader:
     def __init__(self, role, root):
         from llama_cpp import Llama
@@ -81,21 +92,41 @@ class Reader:
         self.engine = Llama(model_path=str(path), chat_format="mistral-instruct" if role in ("editor", "nemo") else "chatml",
                             n_ctx=4096, n_threads=3, n_gpu_layers=0, seed=42, verbose=False)
 
+    def _grammar(self, count):
+        from llama_cpp import LlamaGrammar
+
+        return LlamaGrammar.from_string(prose_grammar(count), verbose=False)
+
     def generate(self, prompt, *, schema, limit=900, stage=None):
         if stage is None:
-            return self._generate(prompt, schema, limit)
+            return self._generate(prompt, schema, limit, stage)
         with timed(getattr(self, "timings", {}), stage):
-            return self._generate(prompt, schema, limit)
+            return self._generate(prompt, schema, limit, stage)
 
-    def _generate(self, prompt, schema, limit):
+    def _generate(self, prompt, schema, limit, stage):
         planner = self.model == MODELS["phi"][0]
         tamil = self.model == MODELS["tamil_mistral"][0]
-        if tamil:
+        qwen = self.model == MODELS["qwen8"][0]
+        nemo = self.model == MODELS["nemo"][0]
+        if tamil or qwen:
             if schema:
                 raise ValueError("Tamil writer expects prose")
+            if tamil:
+                formatted = ("சரியான பதிலுடன் வேலையை வெற்றிகரமாக முடிக்க, தேவையான தகவலை உள்ளிடவும்."
+                             f"\n\n### Instruction:\n{prompt}\n\n### Response:")
+            else:
+                formatted = (f"<|im_start|>user\n{prompt}<|im_end|>\n"
+                             "<|im_start|>assistant\n<think>\n\n</think>\n\n")
+            grammar = self._grammar(1 if stage == "health" else 3) if stage != "planning" else None
             result = self.engine.create_completion(
-                prompt=f"வழங்கப்பட்ட வழிகாட்டுதல்களைப் பின்பற்று.\n\n### Instruction:\n{prompt}\n\n### Response:\n",
-                stop=["</s>", "\n###"], temperature=.55, max_tokens=limit)
+                prompt=formatted, grammar=grammar, stop=["</s>"] if tamil else ["<|im_end|>"],
+                temperature=0 if stage == "health" else .55, max_tokens=limit)
+        elif nemo:
+            from llama_cpp import LlamaGrammar
+
+            grammar = LlamaGrammar.from_json_schema(json.dumps(json_schema(schema)), verbose=False)
+            result = self.engine.create_completion(prompt=f"[INST]{prompt}[/INST]", grammar=grammar,
+                                                   stop=["</s>"], temperature=0, max_tokens=limit)
         elif planner:
             if schema:
                 raise ValueError("Phi is restricted to English direction")
@@ -116,8 +147,8 @@ class Reader:
                   f"prompt={usage.get('prompt_tokens')}, generated={usage.get('completion_tokens')}, limit={limit}")
             if reason == "length":
                 raise IncompleteGeneration("Token budget exhausted")
-            raise ValueError("Incomplete creative response")
-        return answer["text"] if planner or tamil else answer["message"]["content"]
+            raise IncompleteGeneration("Incomplete creative response")
+        return answer["text"] if planner or tamil or qwen or nemo else answer["message"]["content"]
 
 
 class InvalidDraft(ValueError):
@@ -131,7 +162,7 @@ def probe_writer(writer):
         raise InvalidDraft("Tamil tokenizer mismatch")
     if writer.engine.token_eos() < 0:
         raise InvalidDraft("missing EOS token")
-    prompt = "மழையைப் பற்றி ஒரே ஒரு சிறிய தமிழ் வாக்கியம் எழுது. முற்றுப்புள்ளியுடன் முடி."
+    prompt = "மழையைப் பற்றி நான்கு சொற்களில் ஒரே ஒரு சிறிய தமிழ் வாக்கியம் எழுது. முற்றுப்புள்ளியுடன் முடி."
     if writer.model == MODELS["qwen8"][0]:
         prompt += " /no_think"
     raw = writer.generate(prompt, schema=None, limit=128, stage="health")
@@ -307,11 +338,13 @@ def candidate(root, role, download, timings):
             reader.engine.close()
 
 
-def run(root, compare=False, summary_path=None):
+def run(root, compare=False, summary_path=None, *, include_experimental=False):
     timings = {}
     drafts = {}
     holds = {}
-    roles = ("tamil_mistral", "qwen8") if compare else ("writer",)
+    roles = ("qwen8",) if compare else ("writer",)
+    if compare and include_experimental:
+        roles = ("tamil_mistral", "qwen8")
     plans = None
     direction_holds = {}
     if compare:
@@ -380,7 +413,8 @@ if __name__ == "__main__":
     command = sys.argv[1]
     if command == "provision":
         provision(directory)
-    elif command in ("run", "compare"):
-        run(directory, compare=command == "compare", summary_path=os.getenv("GITHUB_STEP_SUMMARY"))
+    elif command in ("run", "compare", "compare-experimental"):
+        run(directory, compare=command != "run", summary_path=os.getenv("GITHUB_STEP_SUMMARY"),
+            include_experimental=command == "compare-experimental")
     else:
-        raise SystemExit("Expected provision, run or compare")
+        raise SystemExit("Expected provision, run, compare or compare-experimental")

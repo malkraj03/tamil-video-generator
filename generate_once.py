@@ -32,7 +32,7 @@ logger = logging.getLogger("pipeline")
 
 
 def _editorial_plan(gemini, checkpoint=None):
-    from screenplay_engine import build_screenplay
+    from screenplay_engine import build_screenplay, verify_narration
     from editorial_review import approve, fingerprint, request
     from gemini_engine import _script_issues
     from resilience import Manager, RejectedOutput, RoutesExhausted
@@ -43,6 +43,7 @@ def _editorial_plan(gemini, checkpoint=None):
         if saved.get("review", {}).get("status") == "APPROVED":
             draft = {k: saved[k] for k in ("script", "scenes", "queries", "metadata")}
             if saved["review"]["digest"] == fingerprint([topic, draft]):
+                verify_narration(script, draft["scenes"], documentary=True)
                 return saved
         if not topic.get("evidence"):
             topic = gemini.research_topic(topic)
@@ -60,6 +61,7 @@ def _editorial_plan(gemini, checkpoint=None):
     def produce(text):
         scenes = [{**s, "sentences": s["sentences"][i:i+2], "narration": " ".join(s["sentences"][i:i+2])}
                   for s in build_screenplay(text) for i in range(0, len(s["sentences"]), 2)]
+        verify_narration(text, scenes, documentary=True)
         queries = gemini.generate_scene_queries(scenes)
         if len(queries) != len(scenes):
             raise ValueError("Visual queries must match every shot")

@@ -15,6 +15,7 @@ from daily_state import save
 from editorial_review import CRITERIA, check_short_sources
 from render_review import check_encoding, validate_subtitles
 from resilience import Manager, RejectedOutput, WaitingForProvider
+from screenplay_engine import verify_narration
 from seo_package import CRITERIA as SEO_CRITERIA
 from studio_feedback import collect
 from short_inventory import remember_cast
@@ -60,8 +61,8 @@ def verify(plan, role):
     if set(scores) != set(CRITERIA) or not all(
             type(x) in (int, float) and config.EDITORIAL_MIN_SCORE <= x <= 10 for x in scores.values()):
         raise ValueError("Missing director approval")
-    if not production["FINAL_APPROVED_SCRIPT"].strip() or not production["FINAL_APPROVED_SCENE_PLAN"]:
-        raise ValueError("Missing approved narration or scene direction")
+    verify_narration(production["FINAL_APPROVED_SCRIPT"], production["FINAL_APPROVED_SCENE_PLAN"],
+                     documentary=role == "long")
     if role == "vertical":
         state = delivery.read(config.INSTAGRAM_SERIES_FILE)
         pending = state.get("pending_episode") or {}

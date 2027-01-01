@@ -82,18 +82,24 @@ def evidence_trial(writer, folder):
         "ஜூன் மாதம் 50 புத்தகங்களை நூலகம் விற்றது.",
     )]
     folder.mkdir(parents=True, exist_ok=False)
-    prompt = claim_prompt(scenes, notes)
     schema = json_schema(_CLAIM_SCHEMA)
-    schema["properties"]["checks"].update(minItems=len(scenes), maxItems=len(scenes))
-    raw = writer.generate(prompt, schema=schema)
-    failures = claim_issues(raw, scenes, notes)
+    schema["properties"]["checks"].update(minItems=1, maxItems=1)
+    # Neighbouring claims are not evidence. Audit each one blind, with only its source.
+    prompts = [claim_prompt([scene], notes) for scene in scenes]
+    checks = []
+    failures = []
+    for index, (scene, prompt) in enumerate(zip(scenes, prompts, strict=True)):
+        raw = writer.generate(prompt, schema=schema)
+        failures.extend([index, reason] for _, reason in claim_issues(raw, [scene], notes))
+        check, = json.loads(raw)["checks"]
+        checks.append(dict(check, scene=index))
     expected = {1, 2, 3, 5}
-    checks = json.loads(raw)["checks"]
     # An invalid citation or a formatting problem is not a correct factual veto.
-    flagged = {idx for idx, check in enumerate(checks) if check["status"] == "unsupported" and check["issues"]}
+    flagged = {idx for idx, check in enumerate(checks)
+               if check["status"] == "unsupported" and check["issues"] and check["sources"] == [0]}
     false_alarms = {idx for idx, _ in failures} - expected
     report = dict(model=writer.model, digest=writer.digest, release_eligible=False,
-                  prompt_sha256=hashlib.sha256(prompt.encode()).hexdigest(), checks=checks,
+                  prompt_sha256=hashlib.sha256(json.dumps(prompts).encode()).hexdigest(), checks=checks,
                   missed=sorted(expected - flagged), false_alarms=sorted(false_alarms))
     (folder / "report.json").write_text(json.dumps(report, indent=2, ensure_ascii=False))
     print(f"::notice::Evidence controls: missed={report['missed']}, false alarms={report['false_alarms']}")
