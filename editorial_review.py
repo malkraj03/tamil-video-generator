@@ -7,6 +7,7 @@ from urllib.parse import urlsplit
 import campaign
 import studio_ai
 from config import EDITORIAL_MIN_SCORE
+from factual_guard import MONTHS, conflict
 from gemini_engine import _clean_json, _generate_with_retry
 from production_budget import CREATIVE, can_revise_vertical
 from resilience import RejectedOutput
@@ -118,18 +119,11 @@ def _numbers(text):
     return set(re.findall(r"[+-]?\d+(?:\.\d+)?%?", normalized))
 
 
-_MONTHS = (
-    ("January", "ஜனவரி"), ("February", "பிப்ரவரி"), ("March", "மார்ச்"), ("April", "ஏப்ரல்"),
-    ("May", "மே"), ("June", "ஜூன்"), ("July", "ஜூலை"), ("August", "ஆகஸ்ட்"),
-    ("September", "செப்டம்பர்"), ("October", "அக்டோபர்"), ("November", "நவம்பர்"), ("December", "டிசம்பர்"),
-)
-
-
 def _month_pairs(text):
     pairs = {}
     for clause in re.split(r"[;.!?\n]|(?<=\D),\s+|\s+and\s+|\s+மற்றும்\s+", text):
         values = _numbers(clause)
-        months = [en for en, ta in _MONTHS if re.search(
+        months = [en for en, ta in MONTHS if re.search(
             rf"\b{en}\b|(?:^|\s){ta}(?:\s|$)", clause)]
         if len(months) == len(values) == 1:
             pairs.setdefault(months[0], set()).update(values)
@@ -187,6 +181,40 @@ def check_short_sources(scenes, evidence, sources):
         raise RejectedOutput("Short needs cited evidence from at least two distinct source hosts")
 
 
+def factual_issue(scene, cited):
+    for field in ("narration", "overlay_text"):
+        text = scene.get(field, "")
+        if not cited and text.strip() and not re.fullmatch(r"[^.!?]+\?", text.strip()):
+            return "Uncited assertion or ambiguous transition"
+        detail = conflict(text, cited)
+        if detail:
+            return detail
+        evidence = "\n".join(cited)
+        if _numbers(text) - _numbers(evidence):
+            return "Measurement missing from cited evidence"
+        if detail := _unsupported_detail(text, evidence):
+            return detail
+        for extractor, label in ((_year_pairs, "Year"), (_month_pairs, "Month")):
+            supported = extractor(evidence)
+            if any(k in supported and not values <= supported[k] for k, values in extractor(text).items()):
+                return f"{label} and measurement pairing conflicts with cited evidence"
+
+
+def verify_facts(scenes, evidence, citations):
+    """Recheck frozen shot-to-note bindings without running the reviewer again."""
+    if not isinstance(citations, list) or len(citations) != len(scenes):
+        raise RejectedOutput("Missing scene evidence bindings")
+    for scene, ids in zip(scenes, citations, strict=True):
+        if (not isinstance(ids, list) or any(type(j) is not int or not 0 <= j < len(evidence) for j in ids)
+                or len(set(ids)) != len(ids)):
+            raise RejectedOutput("Invalid scene evidence bindings")
+        cited = [evidence[j]["note"] for j in ids]
+        if any(not isinstance(note, str) or not note.strip() for note in cited):
+            raise RejectedOutput("Invalid evidence note")
+        if reason := factual_issue(scene, cited):
+            raise RejectedOutput(reason)
+
+
 def claim_issues(raw, scenes, notes):
     try:
         checks = json.loads(_clean_json(raw))["checks"]
@@ -201,35 +229,17 @@ def claim_issues(raw, scenes, notes):
                     or not isinstance(issues, list) or any(not isinstance(s, str) or not s.strip() for s in issues)):
                 raise ValueError
             required = scene.get("evidence_ids", [])
-            numbers = _numbers(scene["narration"] + " " + scene.get("overlay_text", ""))
+            if not isinstance(scene["narration"], str):
+                raise ValueError
             if status == "unsupported" or issues:
                 fixes.append([i, issues or ["unsupported assertion"]])
             elif status == "no_claim":
-                if ids or required or numbers or any(
-                        _unsupported_detail(scene.get(field, ""), "\n".join(notes))
-                        for field in ("narration", "overlay_text")):
+                if ids or required or factual_issue(scene, []):
                     fixes.append([i, "Cannot omit evidence for this scene"])
             elif not ids or len(set(ids)) != len(ids) or (required and set(ids) != set(required)):
                 fixes.append([i, "Missing or unrelated evidence references"])
-            elif numbers - _numbers(" ".join(notes[j] for j in ids)):
-                fixes.append([i, "Measurement missing from cited evidence"])
-            else:
-                evidence = "\n".join(notes[j] for j in ids)
-                supported = _year_pairs(evidence)
-                months = _month_pairs(evidence)
-                for field in ("narration", "overlay_text"):
-                    detail = _unsupported_detail(scene.get(field, ""), evidence)
-                    if detail:
-                        fixes.append([i, detail])
-                        break
-                    claims = _year_pairs(scene.get(field, ""))
-                    if any(year in supported and not values <= supported[year] for year, values in claims.items()):
-                        fixes.append([i, "Year and measurement pairing conflicts with cited evidence"])
-                        break
-                    dated = _month_pairs(scene.get(field, ""))
-                    if any(month in months and not values <= months[month] for month, values in dated.items()):
-                        fixes.append([i, "Month and measurement pairing conflicts with cited evidence"])
-                        break
+            elif detail := factual_issue(scene, [notes[j] for j in ids]):
+                fixes.append([i, detail])
         return fixes
     except (ValueError, TypeError, KeyError, AttributeError):
         raise RejectedOutput("Incomplete scene evidence audit") from None
@@ -241,6 +251,7 @@ def approve(engine, brand, draft, context, revise, *, factual, vertical=False):
     schema_retry_available = True
     revisions = 2 if vertical else 1
     for attempt in range(revisions + 1):
+        citations = None
         prompt = review_prompt(brand, draft, context)
         while True:
             try:
@@ -276,11 +287,15 @@ def approve(engine, brand, draft, context, revise, *, factual, vertical=False):
             else:
                 raw = request(engine, claim_prompt(scenes, notes), response_schema=_CLAIM_SCHEMA, editorial=True)
                 verdict["unsupported_claims"] = claim_issues(raw, scenes, notes)
+                citations = [check["sources"] for check in json.loads(_clean_json(raw))["checks"]]
         if not failed and not verdict["unsupported_claims"] and not verdict["fixes"]:
             if studio_ai.active():
                 campaign.stage("moderation", draft, lambda: studio_ai.moderate(draft))
-            return draft, {"status": "APPROVED", "digest": fingerprint([context, draft]),
-                           "QUALITY_SCORECARD": scores, "REMAINING_WARNINGS": verdict["warnings"]}
+            receipt = {"status": "APPROVED", "digest": fingerprint([context, draft]),
+                       "QUALITY_SCORECARD": scores, "REMAINING_WARNINGS": verdict["warnings"]}
+            if citations is not None:
+                receipt["scene_citations"] = citations
+            return draft, receipt
         if attempt == revisions or (vertical and not can_revise_vertical()):
             raise RejectedOutput("Production withheld after editorial revision: " + ", ".join(failed or ["mandatory fixes"])
                                  + f"; unsupported claims={len(verdict['unsupported_claims'])}, fixes={len(verdict['fixes'])}")

@@ -204,9 +204,10 @@ assert instagram_story_engine.InstagramStoryEngine().client is None
         replies = [good, dict(checks=[bad]), good, dict(checks=[fixed]), dict(safe=True, issues=[])]
         with patch("studio_ai._ollama", side_effect=list(map(json.dumps, replies))) as ask, \
                 patch("studio_ai.reserve", return_value=True), patch("studio_ai.health"):
-            result, _ = editorial_review.approve(gemini_engine.GeminiEngine(), "documentary", draft,
+            result, receipt = editorial_review.approve(gemini_engine.GeminiEngine(), "documentary", draft,
                 {"evidence": [{"note": "The cause is unknown."}]}, revise, factual=True)
         self.assertEqual(result, corrected)
+        self.assertEqual(receipt["scene_citations"], [[0]])
         self.assertIn("fabricated cause", revise.call_args.args[1])
         self.assertEqual([call.args[0] for call in ask.call_args_list], ["editor"]*4 + ["moderation"])
 

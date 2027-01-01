@@ -48,10 +48,26 @@ class EditorialQualificationTests(unittest.TestCase):
         self.assertIn("spoken:base", errors["invalid"])
 
     def test_failed_early_response_does_not_skip_later_controls(self):
-        self.reader.generate.side_effect = [eq.IncompleteGeneration("held")] + ['{"A":8,"B":2}'] * 29
+        calls = len(eq.PAIRS) * (len(eq.VARIANTS)-1)
+        self.reader.generate.side_effect = ([eq.IncompleteGeneration("held")] + ['{"A":8,"B":2}'] * (calls-1)
+                                            + ['{"score":8}'] * (2*len(eq.PAIRS)))
         result = eq.contrast(self.reader)
         self.assertEqual(eq.diagnostics(result)["invalid"], ["story:base"])
-        self.assertEqual(self.reader.generate.call_count, 30)
+        self.assertEqual(self.reader.generate.call_count, calls + 2*len(eq.PAIRS))
+
+    def test_standalone_scoring_hides_counterpart_and_detects_reversals(self):
+        criterion, preferred, flawed = eq.PAIRS["ownership"]
+        self.reader.generate.return_value = '{"score":9}'
+        self.assertEqual(eq.solo(self.reader, preferred, criterion), 9)
+        prompt = self.reader.generate.call_args.args[0]
+        self.assertIn(preferred, prompt)
+        self.assertNotIn(flawed, prompt)
+        self.perfect["ownership"]["solo"] = [8, 9]
+        self.assertEqual(eq.diagnostics(self.perfect)["solo"], ["ownership"])
+        for raw in ('{"score":9,"score":1}', '{"score":true}', '{"score":11}', '{"A":9,"B":6}'):
+            self.reader.generate.return_value = raw
+            with self.assertRaises(ValueError):
+                eq.solo(self.reader, preferred, criterion)
 
     def test_evidence_failure_overrides_perfect_scores_and_no_text_leaks(self):
         def controls(reader, folder):
@@ -65,6 +81,8 @@ class EditorialQualificationTests(unittest.TestCase):
         self.assertFalse(report["diagnostic_pass"])
         self.assertFalse(report["release_eligible"])
         self.assertEqual(report["evidence"]["missed"], [2])
+        self.assertFalse(report["specialties"]["factual"])
+        self.assertTrue(report["specialties"]["storytelling"])
         self.assertNotIn("private text", json.dumps(report))
 
     def test_even_perfect_results_do_not_grant_release(self):
@@ -75,4 +93,6 @@ class EditorialQualificationTests(unittest.TestCase):
         with patch.object(eq, "contrast", return_value=self.perfect), patch.object(eq, "evidence_trial", controls):
             report = eq.qualify(self.reader)
         self.assertTrue(report["diagnostic_pass"])
+        self.assertEqual(set(eq.PAIRS), set().union(*eq.SPECIALTIES.values()))
+        self.assertTrue(all(report["specialties"].values()))
         self.assertFalse(report["release_eligible"])

@@ -1,5 +1,28 @@
 # Cloud studio
 
+## Source-bound factual checks
+
+The factual studio checks Tamil and English narration and overlays separately.
+`factual_guard.py` extracts a limited set of objects, named entities, owner
+and recipient roles, actions, dates, quantities, units, qualifiers, negation,
+uncertainty and causal language. Recognized details must fit together in a
+single clause of a cited note. A number in another note cannot support a
+different subject or date. Ambiguous multi-measurement clauses and detected
+conflicting records are held for revision. Uncited declarative copy is held
+even if the reviewer returns `no_claim`.
+
+Shorts use their existing shot citations. For documentaries the studio
+stores the editor's source indices in `scene_citations` on the approval
+receipt. The release check replays deterministic checks against those notes;
+older documentary sheets without the bindings require fresh review. Do not
+invent or backfill citations. Fiction is not treated as sourced reporting.
+
+This is a veto layer, not independent web research. The bilingual vocabulary,
+grammar, quantities and name handling are bounded; unknown relationships
+can escape detection and legitimate paraphrases can be held. A match does
+not prove the source trustworthy, the translation correct or the story
+ready. The separate model review and production gates still apply.
+
 ## Independent editorial qualification
 
 `Tamil editorial qualification` runs on changes to its own workflow,
@@ -13,14 +36,19 @@ environment with llama-cpp-python 0.3.16 and huggingface-hub installed, set
 `RUNNER_TEMP` and run `python editorial_qualification.py qwen25` (or `editor`,
 `nemo`). The temporary model is removed when the job exits normally.
 
-Each reviewer scores six fixed Tamil contrast pairs independently across
-five conditions: baseline, repeat, swapped passage positions, reformatted
-data and reversed scoring order. Reports normalize the numbers to
+Each reviewer scores ten fixed Tamil contrast pairs across five paired
+conditions: baseline, repeat, swapped passage positions, reformatted data
+and reversed scoring order. Each passage is also scored alone, without its
+counterpart. This yields 70 scoring requests per reviewer before the six
+evidence controls. Reports normalize the numbers to
 `[preferred, flawed]`. A pass requires every preferred score to meet the
 studio threshold, every flawed score to fall below it, exact repeatability
 and no ranking or decision reversals. The six separate evidence controls
 must also have zero misses and false alarms; deterministic catches do not
-earn the model credit. A held reviewer fails its own job without cancelling
+earn the model credit. Separate storytelling, spoken-text and factual
+diagnostics require all controls in that group to pass; factual diagnostics
+also require independent evidence calibration. These groups never route
+production work. A held reviewer fails its own job without cancelling
 the others. Summaries contain scores and failure categories, not prose.
 
 These are author-labelled regression checks, not a representative human
