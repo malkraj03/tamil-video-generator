@@ -96,6 +96,10 @@ if __name__ == "__main__":
             with tempfile.TemporaryDirectory() as work:
                 report = evaluate(load(name, Path(work)))
                 print(f"::notice::{name} entailment: " + json.dumps(report), flush=True)
+                if not report["diagnostic_pass"]:
+                    print(f"::error title={name} failed Tamil calibration::"
+                          f"Unsupported claims above 0.10: {report['misses']}; "
+                          f"supported claims below 0.90: {report['false_alarms']}", flush=True)
                 if os.getenv("GITHUB_STEP_SUMMARY"):
                     with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as out:
                         print("```json\n" + json.dumps(dict(report, model=MODELS[name]), indent=2) + "\n```", file=out)

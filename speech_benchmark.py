@@ -64,7 +64,10 @@ def compare(clips, benchmark=True):
     critical = [i for i, row in enumerate(rows, 1)
                 if any(row[engine][flag] for engine in ("whisper", "ctc")
                        for flag in ("numbers", "possible_negation"))]
-    return dict(release_eligible=False, held_lines=held, critical_lines=critical,
+    # Attribute mismatches without putting private audio or transcripts in CI logs.
+    mismatch_lines = {engine: [i for i, row in enumerate(rows, 1) if row[engine]["wer"][0]]
+                      for engine in ("whisper", "ctc")}
+    return dict(release_eligible=False, held_lines=held, critical_lines=critical, mismatch_lines=mismatch_lines,
                 metrics=aggregate(rows), sequential_ms=round(elapsed[False]*1000),
                 parallel_ms=round(elapsed[True]*1000) if True in elapsed else None)
 
@@ -123,6 +126,9 @@ def run(root):
             print("```json\n" + json.dumps(reports, indent=2) + "\n```", file=summary)
     if len(reports) != 3:
         raise SystemExit("Incomplete speech comparison; no release")
+    if os.getenv("HOSTED_PILOT") == "true" and reports[0]["held_lines"]:
+        print(f"::error title=ADA baseline held::Transcript mismatch on lines {reports[0]['held_lines']}; "
+              f"critical lines {reports[0]['critical_lines']}. Pickups do not replace the baseline.")
     if all(report["held_lines"] for report in reports):
         raise SystemExit("All narrators have unresolved transcript differences; no release")
     if os.getenv("HOSTED_PILOT") == "true":

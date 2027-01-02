@@ -205,6 +205,11 @@ class CreativeChecks(unittest.TestCase):
         self.assertIn("IncompleteGeneration", held["eclipse"])
         self.assertIn("missing Tamil", held["wells"])
         self.assertEqual(editor.generate.call_count, 3)
+        fields = editor.generate.call_args.kwargs["schema"]["properties"]
+        for score in fields["scores"]["properties"].values():
+            self.assertEqual((min(score["enum"]), max(score["enum"])), (1, 10))
+            self.assertIn(8.5, score["enum"])
+        self.assertEqual(fields["fixes"]["items"]["minLength"], 1)
 
     def test_evidence_controls_reject_a_rubber_stamp(self):
         editor = Mock(model="fixture", digest="test")

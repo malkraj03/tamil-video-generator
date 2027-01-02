@@ -171,6 +171,7 @@ class Qualification(unittest.TestCase):
                 ([dict(text="வரவில்லை")], "வந்தார்"), ([dict(text="மழை")], "மணி")]):
             report = compare(clips, benchmark=False)
         self.assertEqual(report["metrics"]["both_exact"], 0)
+        self.assertEqual(report["mismatch_lines"], {"whisper": [2], "ctc": [1]})
         self.assertEqual(report["held_lines"], [1, 2])
         self.assertEqual(report["critical_lines"], [1])
         self.assertFalse(report["release_eligible"])

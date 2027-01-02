@@ -26,6 +26,7 @@ OBJECTS = {
     "reservoir": r"\breservoirs?\b|நீர்த்தேக்க",
     "camera": r"\bcameras?\b|கேமரா",
     "railway": r"\brailway\b|ரயில் பாதை",
+    "road": r"\broads?\b|சாலை",
 }
 QUALIFIERS = {
     "science": r"\bscience\b|அறிவியல்", "history": r"\bhistory\b|வரலாற்று",
@@ -48,10 +49,12 @@ ACTION = {
     "buy": r"\b(?:bought|buy|buys)\b|வாங்கி|வாங்கு|வாங்கவில்லை",
     "give": r"\b(?:gave|give|donated|donate)\b|கொடுத்த|வழங்கி|நன்கொடை",
     "lend": r"\b(?:lend|lent|loaned)\b|இரவலாக|கடனாக",
+    "borrow": r"\bborrow(?:ed|s)?\b|இரவல் வாங்க",
+    "return": r"\breturn(?:ed|s)?\b|திருப்பிக் கொடுத்த",
     "own": r"\bown(?:s|ed)?\b|சொந்தம|உரிமைய",
     "open": r"\bopen(?:ed|s)?\b|திறக்க|திறந்த",
     "close": r"\bclos(?:e|ed|es)\b|மூட",
-    "fall": r"\b(?:fell|fall|decline|declined|decreased)\b|குறைந்த|சரிந்த",
+    "fall": r"\b(?:fell|fall|decline|declined|decreased)\b|குறைந்த|சரிந்த|சரிவு",
     "rise": r"\b(?:rose|rise|increased)\b|உயர்ந்த|அதிகரித்த",
 }
 ENTITIES = {
@@ -59,10 +62,12 @@ ENTITIES = {
     "madurai": r"\bmadurai\b|மதுரை", "ravi": r"\bravi\b|(?<![ஂ-௿])ரவி",
     "meena": r"\bmeena\b|(?<![ஂ-௿])மீனா", "earth": r"\bearth\b|பூமி",
     "moon": r"\bmoon\b|நிலவ|நிலா|சந்திரன்", "sun": r"\bsun\b|சூரிய",
+    "latha": r"\blatha\b|லதா", "arun": r"\barun\b|அருண்|அருணிடம்",
 }
 UNCERTAIN = re.compile(r"\b(?:unknown|unclear|unconfirmed|possibly|estimated|approximately|might|could)\b|"
                        r"\bmay (?:be|have)\b|no (?:explanation|cause)|not (?:known|established|confirmed)|"
-                       r"தெரியவில்லை|தெரியாது|உறுதியில்லை|ருக்கலாம்|சுமார்|பதிவு இல்லை|அறியப்படவில்லை")
+                       r"தெரியவில்லை|தெரியாது|உறுதியில்லை|ருக்கலாம்|சுமார்|பதிவு இல்லை|அறியப்படவில்லை|"
+                       r"காரணம் பதிவு செய்யப்படவில்லை")
 NEGATIVE = re.compile(r"\b(?:not|never|no|without)\b|இல்லை|வில்லை|கிடையாது|அல்ல(?=\s|$)|நிகழாது")
 CAUSE = re.compile(r"\b(?:because|due to|caused by|led to|therefore)\b|காரணமாக|காரணத்தால்|இதனால்|"
                    r"அதனால்|வறட்சியால்|மழையால்|பற்றாக்குறையால்|தான் காரணம்")
@@ -77,6 +82,7 @@ def _matches(text, patterns):
 
 def _roles(text):
     roles = set()
+    borrowing = re.search(ACTION["borrow"], text)
     # A question about what the viewer sees does not name a recipient of goods.
     text = re.sub(r"(?:^|\s)உங்களுக்கு (?=(?:முதலில் )?என்ன தெரிகிறது)", " ", text)
     # Same-script names outside the bilingual glossary still bind to an
@@ -104,7 +110,8 @@ def _roles(text):
                 roles.add(("owner", name))
             elif re.search(r"\bto $", before) or re.match(r"(?:வுக்கு|க்கு|த்துக்கு|த்திற்கு)", after):
                 roles.add(("to", name))
-            elif re.search(r"\bfrom $", before) or re.match(r"(?:விடமிருந்து|யிடமிருந்து|விலிருந்து)", after):
+            elif (re.search(r"\bfrom $", before) or re.match(r"(?:விடமிருந்து|யிடமிருந்து|விலிருந்து)", after)
+                  or borrowing and (after.startswith(("யிடம்", "விடம்")) or match.group().endswith("ிடம்"))):
                 roles.add(("from", name))
             elif re.match(r"(?:'s|’s|வின்|வுடைய|யின்|யுடைய|த்தின்)", after):
                 roles.add(("owner", name))
@@ -114,7 +121,7 @@ def _roles(text):
                 roles.add(("owner", name))
             elif re.match(r"\s+received\b", after):
                 roles.add(("to", name))
-            elif name in ("ravi", "meena") and not re.search(r"\bby $", before):
+            elif name in ("ravi", "meena", "latha", "arun") and not re.search(r"\bby $", before):
                 roles.add(("actor", name))
     return frozenset(roles)
 
@@ -168,7 +175,11 @@ def _fact(text):
     months = {en for en, ta in MONTHS if re.search(
         rf"\b{en.lower()}\b(?! (?:be|have)\b)|(?:^|\s){ta}(?:யில்|இல்|ல்)?(?=\s|$)", text)}
     uncertain = bool(UNCERTAIN.search(text))
-    actions = _matches(text, ACTION)
+    # In these compounds the verbs mean borrow/return, not purchase/donate.
+    verbs = text.replace("இரவல் வாங்கி", "borrowed ").replace("திருப்பிக் கொடுத்த", "returned ")
+    actions = _matches(verbs, ACTION)
+    if {"borrow", "return"} <= actions:
+        actions = (actions - {"borrow", "return"}) | {"returned_loan"}
     if "lend" in actions:
         actions = actions - {"give"}
     return Fact(frozenset(years | months), tuple(v for v in values if v not in years),
@@ -180,6 +191,8 @@ def _fact(text):
 
 def _clauses(text):
     # Split only at an identifiable second assertion. Keep decimal points intact.
+    if re.search(ACTION["borrow"], text):
+        text = re.sub(r"\band returned it\b", "returned it", text)
     text = re.sub(r"((?:19|20)\d{2}(?:ல்|இல்)\s.+?)\s+(?=(?:19|20)\d{2}(?:ல்|இல்)\s)", r"\1;", text)
     text = re.sub(r"(?<=களும்)\s+(?=(?:" + "|".join(ta for _, ta in MONTHS) + r")\s)", ";", text)
     return [c.strip() for c in re.split(r";|\s+(?:and|மற்றும்)\s+", text) if c.strip()]

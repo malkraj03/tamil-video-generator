@@ -8,6 +8,20 @@ from semantic_trial import CASES, evaluate
 
 
 class FactChecks(unittest.TestCase):
+    def test_relation_screen_on_semantic_controls(self):
+        for label, (note, good, bad) in CASES.items():
+            with self.subTest(label=label):
+                self.assertIsNone(conflict(good, [note]))
+                self.assertTrue(conflict(bad, [note]))
+
+    def test_loan_return_and_participants_must_match(self):
+        note = "Meena borrowed a book from Ravi and returned it."
+        text = "மீனா ரவியிடம் புத்தகத்தை இரவல் வாங்கித் திருப்பிக் கொடுத்தார்."
+        self.assertIsNone(conflict(text, [note]))
+        self.assertTrue(conflict(text, ["Meena borrowed a book from Ravi."]))
+        self.assertTrue(conflict(text, ["Ravi borrowed a book from Meena and returned it."]))
+        self.assertTrue(conflict("மீனா ரவியிடம் புத்தகத்தை விலைக்கு வாங்கினார்.", [note]))
+
     def test_visual_question_is_not_a_transfer_of_ownership(self):
         self.assertFalse(conflict("இந்தக் காட்சியில் உங்களுக்கு முதலில் என்ன தெரிகிறது?", ["A dam spans the river."]))
         self.assertTrue(conflict("உங்களுக்கு 12 புத்தகங்கள் கொடுத்தார்கள்.", ["Ravi received 12 books."]))

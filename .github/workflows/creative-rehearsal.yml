@@ -197,7 +197,7 @@ jobs:
   hosted-pilot:
     needs: [scope, benchmark]
     if: >-
-      !cancelled() && needs.scope.result == 'success' &&
+      !cancelled() && needs.scope.result == 'success' && needs.benchmark.result == 'success' &&
       (inputs.mode == 'sandbox' || (github.event_name == 'push' && contains(github.event.head_commit.message, '[sandbox]')))
     runs-on: ubuntu-24.04
     environment: speech-test
