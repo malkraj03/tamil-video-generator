@@ -77,6 +77,8 @@ def _matches(text, patterns):
 
 def _roles(text):
     roles = set()
+    # A question about what the viewer sees does not name a recipient of goods.
+    text = re.sub(r"(?:^|\s)உங்களுக்கு (?=(?:முதலில் )?என்ன தெரிகிறது)", " ", text)
     # Same-script names outside the bilingual glossary still bind to an
     # explicit grammatical role. Do not guess transliterations.
     for role, pattern in (

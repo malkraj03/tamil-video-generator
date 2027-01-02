@@ -1,4 +1,5 @@
 """Single-writer, persistent local studio. The validated manifest, not a pilot, binds publication."""
+import json
 import os
 import sqlite3
 import sys
@@ -7,18 +8,23 @@ from contextlib import closing
 from datetime import datetime
 from pathlib import Path
 
+import account_check
+import cinematic
 import config
+import content_strategy as strategy
 import daily_cycle
 import daily_delivery as delivery
+import fact_short
 import studio_ai
 from daily_state import save
+from audience_quality import explainer_fixes, require_report
 from editorial_review import CRITERIA, check_short_sources, verify_facts
-from render_review import check_encoding, validate_subtitles
+from render_review import check_encoding, validate_subtitles, verify_observations
 from resilience import Manager, RejectedOutput, WaitingForProvider
-from screenplay_engine import verify_narration
+from screenplay_engine import dialogue_text, verify_narration
 from seo_package import CRITERIA as SEO_CRITERIA
+from speech_verification import spoken_tokens
 from studio_feedback import collect
-from short_inventory import remember_cast
 
 
 SHEETS = {"vertical": "story-production.json", "short": "short-production.json",
@@ -39,6 +45,49 @@ def qualify():
     return studio_ai.identity(studio_ai.policy())
 
 
+def make_vertical(day, role, journal):
+    if role == "vertical":
+        path, script = fact_short.studio_vertical(day, role, journal)
+        (delivery.BUNDLE / SHEETS[role]).write_text(json.dumps(script, ensure_ascii=False), encoding="utf-8")
+        return delivery.pack(path, role, script["part_title"], script["caption"], keywords=script["hashtags"],
+                             production=script, journal=journal, content_type="explainer Reel")
+    if role == "short":
+        return delivery.facts_short(day, journal=journal)
+    raise ValueError("Unknown vertical destination")
+
+
+def verify_preview(production, role, day):
+    profile = {"vertical": fact_short.REEL, "short": fact_short.COMEDY}[role]
+    scenes = production["FINAL_APPROVED_SCENE_PLAN"]
+    if (production.get("profile") != profile or production.get("series_id")
+            or production.get("scenes") != scenes):
+        raise RejectedOutput("Wrong destination format or changed scene plan")
+    fact_short.validate_sheet(production, production, datetime.fromisoformat(day).date(), profile=profile)
+    if role == "short" and (production["evidence"] or production["sources"]):
+        raise RejectedOutput("Comedy cannot be packaged as sourced reporting")
+
+
+def verify_vertical(production, role, day, item):
+    scenes = production["FINAL_APPROVED_SCENE_PLAN"]
+    if role == "vertical":
+        if item.get("series_id") or item.get("content_type") != "explainer Reel":
+            raise RejectedOutput("Expected a standalone educational Reel")
+        verify_preview(production, role, day)
+        verify_facts(scenes, production["evidence"], [s["evidence_ids"] for s in scenes])
+        return
+    if production.get("profile") or production.get("scenes") != scenes:
+        raise RejectedOutput("Wrong destination format or changed scene plan")
+    if role == "short":
+        if production.get("series_id"):
+            raise RejectedOutput("Short cannot advance a series")
+        fact_short.validate_sheet(production, production, datetime.fromisoformat(day).date())
+        fact_short.require_visual_callback(scenes, "facts")
+        check_short_sources(scenes, production["evidence"], production["sources"])
+        verify_facts(scenes, production["evidence"], [s["evidence_ids"] for s in scenes])
+        return
+    raise ValueError("Unknown vertical destination")
+
+
 def verify(plan, role):
     master = delivery.BUNDLE / (role + ".mp4")
     sheet = delivery.BUNDLE / SHEETS[role]
@@ -57,24 +106,25 @@ def verify(plan, role):
     footage = production.get("footage")
     if not footage or not all(f.get("source") and f.get("license") and f.get("sha256") for f in footage):
         raise ValueError("Incomplete footage provenance")
+    if production.get("narrator_slot") != studio_ai.explainer_voice():
+        raise RejectedOutput("Scheduled narrator differs from the studio policy")
+    cinematic.verify_explainer(production)
     scores = production["QUALITY_SCORECARD"]
+    receipt = production if role == "long" else production.get("editorial_review", {})
+    report = require_report(receipt, production["FINAL_APPROVED_SCENE_PLAN"], True)
+    if len(production["FINAL_APPROVED_SCENE_PLAN"]) < 5 or not report.get("arc"):
+        raise RejectedOutput("Scheduled explainer needs a reviewed discovery and follow-up demonstration")
+    if report["band"] != "excellent" or explainer_fixes(production["FINAL_APPROVED_SCENE_PLAN"]):
+        raise RejectedOutput("Scheduled explainer needs a concrete opening and at least 90/100")
+    if scores != receipt["QUALITY_SCORECARD"]:
+        raise ValueError("Editorial scores changed after approval")
     if set(scores) != set(CRITERIA) or not all(
             type(x) in (int, float) and config.EDITORIAL_MIN_SCORE <= x <= 10 for x in scores.values()):
         raise ValueError("Missing director approval")
     verify_narration(production["FINAL_APPROVED_SCRIPT"], production["FINAL_APPROVED_SCENE_PLAN"],
                      documentary=role == "long")
-    if role == "vertical":
-        state = delivery.read(config.INSTAGRAM_SERIES_FILE)
-        pending = state.get("pending_episode") or {}
-        posted = any(p["part_number"] == item["part_number"] for p in state["published"])
-        if state["series_id"] != item["series_id"] or (not posted and (
-                pending.get("part_number") != item["part_number"]
-                or pending.get("FINAL_APPROVED_SCRIPT") != production["FINAL_APPROVED_SCRIPT"])):
-            raise ValueError("Episode handoff changed")
-    elif role == "short":
-        scenes = production["FINAL_APPROVED_SCENE_PLAN"]
-        check_short_sources(scenes, production["evidence"], production["sources"])
-        verify_facts(scenes, production["evidence"], [scene.get("evidence_ids", []) for scene in scenes])
+    if role in ("vertical", "short"):
+        verify_vertical(production, role, plan["day"], item)
     elif not production["topic"].get("evidence") or len(production["FINAL_METADATA"]["chapters"]) < 2:
         raise ValueError("Incomplete documentary evidence or chapter arc")
     else:
@@ -82,8 +132,15 @@ def verify(plan, role):
                      production.get("scene_citations"))
     delivery.approved_hash(plan, role)
     delivery.validate(master, role != "long")
-    validate_subtitles(master, production["FINAL_APPROVED_SCENE_PLAN"], story=role == "vertical")
-    check_encoding(master, role)
+    validate_subtitles(master, production["FINAL_APPROVED_SCENE_PLAN"], story=False)
+    duration = check_encoding(master, role)
+    report = delivery.read(delivery.BUNDLE / f"{role}.review.json")
+    script = dialogue_text(production["FINAL_APPROVED_SCRIPT"], documentary=role == "long")
+    dialogue = spoken_tokens(script)
+    if not dialogue or report.get("dialogue_id") != studio_ai.identity(dialogue):
+        raise ValueError("Missing or stale final soundtrack verification")
+    verify_observations(report["scores"], duration)
+    return duration
 
 
 def manifest(journal):
@@ -113,7 +170,9 @@ def verify_trial(journal):
 
 
 def prepare(journal, now, run):
-    policy = qualify()
+    if now.tzinfo is None:
+        raise ValueError("Expected timezone-aware studio clock")
+    now = now.astimezone(daily_cycle.IST)
     day = now.date().isoformat()
     cycle = journal.get("cycle", {})
     recovery = os.getenv("STUDIO_RECOVERY") == "true"
@@ -127,11 +186,14 @@ def prepare(journal, now, run):
         return
     if cycle.get("production_status") == "NEEDS_OPERATOR":
         raise RejectedOutput("Studio stopped after a permanent veto")
+    if cycle and cycle["publishing_status"] != "COMPLETE" and not daily_cycle.release_window(journal, now):
+        return
+    if (not cycle or cycle["publishing_status"] == "COMPLETE") and not daily_cycle.due(journal, now):
+        return
+    policy = qualify()
     if not cycle or cycle["publishing_status"] == "COMPLETE":
         if journal.get("pending"):
             raise ValueError("Reconcile unfinished publication first")
-        if not daily_cycle.due(journal, now):
-            return
         try:
             studio_ai.preflight()
         except WaitingForProvider:
@@ -165,16 +227,15 @@ def prepare(journal, now, run):
         if journal.get("pending") or journal.get("approved_manifest"):
             raise ValueError("Cannot regenerate a frozen release")
         os.environ["PRODUCTION_FORMAT"] = dest
-        if dest == "instagram":
-            plan[role] = delivery.story(journal=journal)
-        elif dest == "shorts":
-            plan[role] = delivery.facts_short(plan["day"], journal=journal)
+        strategy.log("generation", cycle=cycle["cycle_id"], role=role)
+        if dest in ("instagram", "shorts"):
+            plan[role] = make_vertical(plan["day"], role, journal)
         elif dest == "youtube":
             delivery.add_long(plan, "1920x1080")
             plan[role]["thumbnail_sha256"] = studio_ai.file_digest(delivery.BUNDLE / "thumbnail.jpg")
         sheet = delivery.BUNDLE / SHEETS[role]
         plan[role]["production_sha256"] = studio_ai.file_digest(sheet)
-        verify(plan, role)
+        duration = verify(plan, role)
         production = delivery.read(sheet)
         category = production["topic"].get("category") if role == "long" else production.get("category")
         plan[role]["feedback_category"] = category or production.get("theme", "")
@@ -183,12 +244,14 @@ def prepare(journal, now, run):
         history = journal.setdefault("approved_scripts", [])
         if key in history:
             raise RejectedOutput("Duplicate approved script")
+        strategy.check_passages(script, journal.get("content_history", {}).values())
         history.append(key)
-        if role == "vertical":
-            remember_cast(journal, delivery.BUNDLE, plan[role])
-        if role == "short":
-            journal["last_short_category"] = production["category"]
-            journal.setdefault("short_topics", []).append(" ".join(production["topic"].casefold().split()))
+        cid = strategy.register(journal, role, production, duration)
+        plan[role]["content_id"] = cid
+        strategy.log("verified", content_id=cid, role=role)
+        if role in ("vertical", "short"):
+            topics = journal.setdefault("studio_topics", {}).setdefault(role, [])
+            topics.append(production.get("topic") or production["part_title"])
             journal.pop("short_draft", None)
         save(delivery.JOURNAL, journal)
     digest = manifest(journal)
@@ -200,7 +263,7 @@ def prepare(journal, now, run):
     return digest
 
 
-def publish(journal, expected):
+def publish(journal, expected, *, now=None):
     if os.getenv("DRY_RUN") != "false" or not expected or journal.get("approved_manifest") != expected:
         raise ValueError("No live studio release")
     if manifest(journal) != expected:
@@ -208,6 +271,15 @@ def publish(journal, expected):
     plan = journal["studio_plan"]
     if plan["dry"] != "false":
         raise ValueError("Sandbox release cannot be promoted")
+    now = (now or datetime.now(daily_cycle.IST)).astimezone(daily_cycle.IST)
+    if not daily_cycle.release_window(journal, now):
+        raise WaitingForProvider("Frozen release waiting for its next matching calendar day")
+    receipts = (journal.get("pending") or {}).get("receipts", {})
+    remaining = [dest for dest in plan["destinations"] if not receipts.get(dest, {}).get("id")]
+    accounts = account_check.check(remaining)
+    if any(status != "verified" for status in accounts.values()):
+        raise WaitingForProvider("Destination verification failed: " + json.dumps(accounts))
+    journal["last_daily_slot"] = now.date().isoformat()
     delivery.deliver(plan, journal, expected, plan["run"], plan["destinations"])
 
 
@@ -231,6 +303,10 @@ def report(journal):
 if __name__ == "__main__":
     os.umask(0o077)
     journal = delivery.read(delivery.JOURNAL) if delivery.JOURNAL.exists() else {}
+    if sys.argv[1] == "feedback":
+        # A measurement failure must not consume a release retry.
+        collect(journal, datetime.now(daily_cycle.IST))
+        sys.exit(0)
     if sys.argv[1] == "verify-trial":
         # Read-only validation must never update retry counters or promote a trial.
         if (os.getenv("DRY_RUN") == "true" and not journal.get("approved_manifest")
@@ -248,8 +324,6 @@ if __name__ == "__main__":
                         print("reel=true", file=output)
         elif sys.argv[1] == "publish":
             publish(journal, os.environ["STUDIO_MANIFEST"])
-        elif sys.argv[1] == "feedback":
-            collect(journal, datetime.now(daily_cycle.IST))
         else:
             raise ValueError("Unknown studio action")
     except WaitingForProvider:

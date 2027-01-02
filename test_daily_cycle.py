@@ -18,6 +18,59 @@ from natural_speech import GeminiNarrator
 import daily_delivery as delivery
 
 
+class StudioCalendarTests(unittest.TestCase):
+    def setUp(self):
+        self.enterContext(patch.dict(os.environ, STUDIO_MODE="local", PRODUCTION_PHASE="PHASE_3",
+                                     ENABLE_INSTAGRAM_REELS="true", ENABLE_YOUTUBE_SHORTS="true",
+                                     ENABLE_YOUTUBE_LONG_VIDEO="true", DRY_RUN="false"))
+
+    def test_leap_month_restart_and_next_bundle(self):
+        start = cycle.scheduled_time("2028-02-27")
+        journal = {}
+        releases = []
+        for i in range(28):
+            now = start + timedelta(days=i, minutes=7)
+            day = now.date().isoformat()
+            journal = json.loads(json.dumps(journal))
+            before = json.dumps(journal)
+            status = cycle.claim(journal, day, str(i), now=now)
+            if status == "done":
+                self.assertEqual(before, json.dumps(journal))
+                releases.append("-")
+                continue
+            slot = journal["cycle"]["current_slot"]
+            releases.append(slot)
+            destinations = cycle.BUNDLES[slot]
+            self.assertEqual(journal["cycle"]["destinations"], destinations)
+            cycle.complete(journal, dict(destinations=destinations, receipts={k:dict(id=k) for k in destinations}))
+            self.assertEqual(journal["cycle"]["next_bundle"], "B" if i%4==0 else "A")
+            self.assertFalse(cycle.due(journal, now))
+        self.assertEqual("".join(releases), "ABA-"*7)
+
+    def test_delayed_and_disabled_work_never_moves_the_anchor(self):
+        journal = {}
+        cycle.claim(journal, "2027-01-01", "first")
+        for day in (2,4,6):
+            self.assertFalse(cycle.release_window(journal,cycle.scheduled_time(f"2027-01-0{day}")))
+        self.assertTrue(cycle.release_window(journal,cycle.scheduled_time("2027-01-03")))
+        journal["cycle"]["publishing_status"]="COMPLETE"
+        self.assertEqual(cycle.claim(journal, "2027-01-03", "missed-documentary"),"new")
+        self.assertEqual(journal["cycle"]["current_slot"],"A")
+        journal["cycle"]["publishing_status"]="COMPLETE"
+        with patch.dict(os.environ, ENABLE_YOUTUBE_LONG_VIDEO="false"):
+            self.assertEqual(cycle.claim(journal, "2027-01-06", "disabled"),"done")
+        self.assertEqual(cycle.claim(journal, "2027-01-10", "enabled"),"new")
+        self.assertEqual(journal["cycle"]["current_slot"],"B")
+
+    def test_long_only_and_pair_only(self):
+        for pair,interval in ((True,2),(False,4)):
+            with patch.dict(os.environ, ENABLE_INSTAGRAM_REELS=str(pair), ENABLE_YOUTUBE_SHORTS=str(pair),
+                            ENABLE_YOUTUBE_LONG_VIDEO=str(not pair)):
+                journal = {}
+                cycle.claim(journal, "2027-01-01", "first")
+                self.assertEqual(cycle.eligible_at(journal),cycle.scheduled_time(f"2027-01-0{1+interval}"))
+
+
 class AlternateDayTests(unittest.TestCase):
     def setUp(self):
         self.enterContext(patch.dict(os.environ, ENABLE_INSTAGRAM_REELS="true", ENABLE_YOUTUBE_SHORTS="true",

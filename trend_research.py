@@ -1,10 +1,6 @@
 """
-Trend Research - discovers what Tamil audiences are actively searching for
-on YouTube, so topic selection is data-driven instead of random.
-
-Uses Google/YouTube's free autocomplete suggestion endpoint (no API key,
-no quota). This surfaces real search demand, which improves discoverability
-and helps the channel rank for queries people actually type.
+Discovery leads from public feeds and autocomplete. Suggestions are not
+search volume, viewer approval or evidence for claims.
 
 Public API:
     get_youtube_suggestions(query) -> List[str]
@@ -13,8 +9,10 @@ Public API:
 
 import json
 import logging
+import os
 import re
 import xml.etree.ElementTree as ET
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
 from typing import List
@@ -49,9 +47,58 @@ def fresh_india_searches():
             leads.append(title)
     return leads[:12]
 
+
+def _creator_topics(channel):
+    """Use recent public YouTube titles as topic leads, not transcripts or scripts."""
+    if not re.fullmatch(r"UC[A-Za-z0-9_-]{22}", channel):
+        return []
+    try:
+        response = requests.get("https://www.youtube.com/feeds/videos.xml",
+                                params={"channel_id": channel}, timeout=6, allow_redirects=False)
+        response.raise_for_status()
+        items = ET.fromstring(response.content).findall("{*}entry")
+    except (requests.RequestException, ET.ParseError):
+        return []
+    topics = []
+    for item in items:
+        try:
+            published = datetime.fromisoformat(item.findtext("{*}published", "").replace("Z", "+00:00"))
+            age = datetime.now(timezone.utc) - published
+        except (ValueError, TypeError):
+            continue
+        title = " ".join(item.findtext("{*}title", "").split())
+        if timedelta() <= age <= timedelta(days=30) and 4 <= len(title) <= 120:
+            topics.append(title)
+    return topics[:2]
+
+
+def tamil_leads():
+    seeds = ("ரயில் எப்படி", "விமானம் எப்படி", "பாலம் எப்படி", "மின்சாரம் எப்படி",
+             "விவசாய கருவிகள்", "கப்பல் எப்படி", "தண்ணீர் எப்படி", "மழை எப்படி")
+    start = datetime.now(timezone.utc).date().toordinal() % len(seeds)
+    channels = list(dict.fromkeys(os.getenv("STUDIO_CREATOR_CHANNELS", "").split(",")))[:3]
+    with ThreadPoolExecutor(max_workers=7) as pool:
+        feed = pool.submit(fresh_india_searches)
+        queries = [pool.submit(get_youtube_suggestions, seeds[(start+i) % len(seeds)], "ta")
+                   for i in range(3)]
+        creators = [pool.submit(_creator_topics, c.strip()) for c in channels]
+    leads = []
+    for query in queries:
+        matches = [s for s in query.result() if 5 <= len(s) <= 90 and
+                   not re.search("வரைவது|ஓட்டுவது|குடிக்க|பாடல்|drawing|song|lyrics", s, re.I)]
+        matches.sort(key=lambda s: not re.search("இயங்கு|பறக்கி|கட்டுவது|மிதக்க|பெய்கி|உருவா|works", s, re.I))
+        leads.extend(matches[:1])
+    leads.extend(c.result()[0] for c in creators if c.result())
+    return list(dict.fromkeys(leads + feed.result()))[:12]
+
 # Seed keywords per content category to probe for search demand.
 # Mixed English + Tamil romanisation so we capture both audiences.
 _CATEGORY_SEEDS = {
+    "Construction": ["bridge construction tamil", "tunnel boring machine tamil", "concrete expansion joint tamil"],
+    "Agriculture": ["drip irrigation tamil", "paddy harvester working tamil", "farm machinery tamil"],
+    "Everyday products": ["pressure cooker working tamil", "how refrigerator works tamil", "zipper working tamil"],
+    "Vehicles": ["vehicle differential tamil", "hydraulic brakes tamil", "tractor gearbox tamil"],
+    "Engineering": ["hydraulic jack tamil", "canal lock working tamil", "water pump working tamil"],
     "Tamil History": ["tamil history", "tamil king history", "tamilnadu history",
                       "tamil history stories"],
     "Indian History": ["indian history", "india history mystery",
@@ -128,10 +175,10 @@ def get_google_suggestions(query: str, hl: str = "ta") -> List[str]:
 
 
 def get_trending_topics(category: str, num_seeds: int = 4) -> List[str]:
-    """Gather real search-demand suggestions for a content category.
+    """Gather search suggestions for a content category.
 
     Probes several seed keywords, collects suggestions, and returns a
-    deduplicated list of phrases people are actually searching for.
+    deduplicated list of autocomplete phrases.
     """
     seeds = _CATEGORY_SEEDS.get(category, [category.lower()])
     seen = set()

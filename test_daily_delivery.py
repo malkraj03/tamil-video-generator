@@ -12,6 +12,23 @@ from natural_speech import GeminiNarrator, SpeechUnavailable
 
 
 class DailyDeliveryTests(unittest.TestCase):
+    def test_rejected_short_cover_does_not_repost_video(self):
+        video = delivery.BUNDLE / "short.mp4"
+        video.write_bytes(b"short")
+        cover = delivery.BUNDLE / "short.cover.jpg"
+        cover.write_bytes(b"art")
+        self.plan.update(brand_version=2, short=dict(title="Tamil", description="Test",
+                         sha256=delivery._fingerprint(video), thumbnail_sha256=delivery._fingerprint(cover)))
+        journal = {}
+        with patch.object(delivery, "YouTubeUploader") as yt:
+            yt.return_value.upload_video.return_value = "short-id"
+            yt.return_value.set_thumbnail.return_value = False
+            delivery.deliver(self.plan, journal, "delivery-1", "1", ["shorts"])
+            delivery.deliver(self.plan, journal, "delivery-1", "1", ["shorts"])
+            yt.return_value.set_thumbnail.assert_called_once_with("short-id", str(cover))
+            yt.return_value.upload_video.assert_called_once()
+            self.assertFalse(journal["last_receipts"]["shorts"]["thumbnail_set"])
+
     def test_export_approval_from_different_file_blocks_upload(self):
         self.plan["render_review_version"] = 1
         (delivery.BUNDLE / "long.review.json").write_text(json.dumps(
@@ -339,13 +356,18 @@ class DailyDeliveryTests(unittest.TestCase):
         checkpoint = self.path.parent / "editorial" / "release.json"
         gemini = Mock()
         gemini.generate_topic.return_value = {"topic": "ELIZA"}
-        gemini.research_topic.side_effect = lambda topic: {**topic, "evidence": ["fixture"]}
+        urls = ["https://example.org/eliza"]
+        gemini.research_topic.side_effect = lambda topic: {**topic, "sources": urls,
+            "evidence": [dict(note="Hello ELIZA.", sources=urls)]}
         gemini.generate_script.return_value = "[SECTION: Hook] Hello ELIZA."
         gemini.generate_scene_queries.return_value = ["computer terminal"]
         from editorial_review import CRITERIA
         gemini.generate_metadata.return_value = {"title": "ELIZA"}
         verdict = {"scores": dict.fromkeys(CRITERIA, 9), "fixes": [], "unsupported_claims": [], "warnings": []}
-        with patch("editorial_review.request", return_value=json.dumps(verdict)):
+        audit = dict(checks=[dict(scene=0, status="supported", sources=[0], issues=[])])
+        director = dict(shots=[dict(scene=0, action="Terminal prints greeting", aligned=True,
+            visual_value=True, animation=True, transition=True, language=True, fix="")])
+        with patch("editorial_review.request", side_effect=list(map(json.dumps, [verdict, audit, director]))):
             first = _editorial_plan(gemini, checkpoint)
         fresh_runner = Mock()
         self.assertEqual(_editorial_plan(fresh_runner, checkpoint), first)

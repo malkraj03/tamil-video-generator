@@ -20,6 +20,10 @@ import sys
 from datetime import datetime
 from pathlib import Path
 
+import campaign
+import cinematic
+import studio_ai
+from audience_quality import CandidateRejected
 from daily_cycle import enabled_formats
 from resilience import WaitingForProvider
 from visual_engine import footage_manifest
@@ -32,12 +36,15 @@ logger = logging.getLogger("pipeline")
 
 
 def _verified_review(topic, draft, receipt):
+    from audience_quality import require_report
     from editorial_review import fingerprint, verify_facts
 
     if receipt.get("status") != "APPROVED":
         return False
-    if os.getenv("STUDIO_MODE") != "local":
-        return receipt.get("digest") == fingerprint([topic, draft])
+    try:
+        require_report(receipt, draft["scenes"], True)
+    except ValueError:
+        return False
     citations = receipt.get("scene_citations")
     if not citations or receipt.get("digest") != fingerprint([topic, draft, citations]):
         return False
@@ -48,8 +55,11 @@ def _verified_review(topic, draft, receipt):
 def _editorial_plan(gemini, checkpoint=None):
     from screenplay_engine import build_screenplay, verify_narration
     from editorial_review import approve, request
-    from gemini_engine import _script_issues
+    from gemini_engine import DOCUMENTARY_BRIEF, _script_issues
     from resilience import Manager, RejectedOutput, RoutesExhausted
+
+    def staged(name, key, make):
+        return campaign.stage("documentary_"+name, key, make) if studio_ai.active() else make()
 
     if checkpoint and checkpoint.is_file():
         saved = json.loads(checkpoint.read_text(encoding="utf-8"))
@@ -62,16 +72,17 @@ def _editorial_plan(gemini, checkpoint=None):
         if not topic.get("evidence"):
             topic = gemini.research_topic(topic)
     else:
-        lead = gemini.generate_topic()
+        lead = staged("lead", "initial", gemini.generate_topic)
         try:
-            topic = gemini.research_topic(lead)
+            topic = staged("research", lead, lambda: gemini.research_topic(lead))
         except (RejectedOutput, RoutesExhausted) as exc:
             if isinstance(exc, RoutesExhausted) and (exc.stage != "research" or lead.get("category") != "Trending Topics"):
                 raise
             Manager().guard("automatic_fallback")
             logger.warning("Research could not support the first documentary lead; trying one different evergreen topic")
-            topic = gemini.research_topic(gemini.generate_topic(category="Engineering Marvels"))
-        script = gemini.generate_script(topic)
+            lead = staged("lead", "evergreen", lambda: gemini.generate_topic(category="Engineering Marvels"))
+            topic = staged("research", lead, lambda: gemini.research_topic(lead))
+        script = staged("script", [topic, DOCUMENTARY_BRIEF], lambda: gemini.generate_script(topic))
     def produce(text):
         scenes = [{**s, "sentences": s["sentences"][i:i+2], "narration": " ".join(s["sentences"][i:i+2])}
                   for s in build_screenplay(text) for i in range(0, len(s["sentences"]), 2)]
@@ -82,12 +93,25 @@ def _editorial_plan(gemini, checkpoint=None):
         return dict(script=text, scenes=scenes, queries=queries, metadata=gemini.generate_metadata(topic, text))
     def revise(old, issues):
         text = request(gemini, "Rewrite the complete documentary narration, preserving its [SECTION: ...] markers. "
-                       "Address the editor's issues using only supplied evidence. No commentary.\n"
+                       f"{DOCUMENTARY_BRIEF} Address the editor's issues using only supplied evidence. No commentary.\n"
                        + json.dumps([topic, old["script"], issues], ensure_ascii=False))
         if _script_issues(text):
             raise ValueError("Documentary rewrite did not meet the script contract")
         return produce(text)
-    draft, review = approve(gemini, "documentary", produce(script), topic, revise, factual=True)
+    def assess():
+        initial = staged("plan", [topic, script], lambda: produce(script))
+        return approve(gemini, "documentary", initial, topic, revise, factual=True)
+    try:
+        draft, review = assess()
+    except CandidateRejected:
+        if not studio_ai.active():
+            raise
+        lead = staged("lead", "replacement", gemini.generate_topic)
+        if lead["topic"].strip().casefold() == topic["topic"].strip().casefold():
+            raise CandidateRejected("Repeated documentary lead")
+        topic = staged("research", lead, lambda: gemini.research_topic(lead))
+        script = staged("script", topic, lambda: gemini.generate_script(topic))
+        draft, review = assess()
     plan = dict(topic=topic, **draft, review=review)
     if checkpoint:
         checkpoint.parent.mkdir(parents=True, exist_ok=True)
@@ -104,6 +128,10 @@ def _prepare_content(gemini, run_id, w, h, checkpoint=None):
 
     plan = _editorial_plan(gemini, checkpoint)
     scenes, queries = plan["scenes"], plan["queries"]
+    topic = {**plan["topic"], "approved_metadata": plan["metadata"], "editorial_review": plan["review"]}
+    if studio_ai.active():
+        # Wait for verified narration to set the exact duration of every 3D shot.
+        return topic, plan["script"], scenes, [], []
     videos = fetch_scene_videos(queries, width=w, height=h, distinct=True) if config.USE_STOCK_VIDEO else []
     require_motion_coverage(videos, len(scenes))
     images = []
@@ -112,7 +140,6 @@ def _prepare_content(gemini, run_id, w, h, checkpoint=None):
         with VideoFileClip(str(source), audio=False) as clip:
             clip.save_frame(str(image), t=min(1, clip.duration / 2))
         images.append(image)
-    topic = {**plan["topic"], "approved_metadata": plan["metadata"], "editorial_review": plan["review"]}
     return topic, plan["script"], scenes, images, videos
 
 
@@ -130,6 +157,8 @@ def _load_draft(path):
         raise ValueError("Draft has an empty shot")
     images = [Path(p) for p in draft["scene_images"]]
     videos = [Path(p) for p in draft["scene_videos"]]
+    if studio_ai.active() and not images and not videos:
+        return run_id, draft["topic"], draft["script"], scenes, images, videos
     if len(images) != len(scenes) or len(videos) != len(scenes):
         raise ValueError("Draft footage does not match its shots")
     if any(not p.is_file() for p in images):
@@ -159,7 +188,8 @@ def run_pipeline(skip_upload: bool = False, resolution: str = "1920x1080",
         config.VIDEO_HEIGHT = h
         config.VIDEO_FPS = fps
         from visual_engine import require_motion_source
-        require_motion_source()
+        if not studio_ai.active():
+            require_motion_source()
 
         from gemini_engine import GeminiEngine
         gemini = GeminiEngine()
@@ -188,6 +218,7 @@ def run_pipeline(skip_upload: bool = False, resolution: str = "1920x1080",
             topic_data, script, scenes, scene_images, scene_videos = _prepare_content(
                 gemini, run_id, w, h, editorial_checkpoint)
 
+        blocking = cinematic.plan(scenes, portrait=False, explainer=True) if studio_ai.active() else None
         if work and resume_draft:
             footage = saved.get("footage", [])
             if (len(footage) != len(scene_videos) or len(set(scene_videos)) != len(scene_videos)
@@ -199,8 +230,11 @@ def run_pipeline(skip_upload: bool = False, resolution: str = "1920x1080",
         from tts_engine import TTSEngine
         from dataclasses import asdict
         locked = json.loads((work/"identity.json").read_text()) if work and (work/"identity.json").is_file() else None
+        voice = locked[2] if locked else None
+        if studio_ai.active():
+            voice = studio_ai.explainer_voice()
         tts = TTSEngine(category=topic_data.get("category", ""), topic=topic_data["topic"],
-                        **({"expressive_voice": locked[2]} if locked else {}))
+                        expressive_voice=voice)
         if work:
             work.mkdir(exist_ok=True)
             identity = [os.environ["PRODUCTION_CYCLE_ID"], tts._narrator.model, tts.narration_profile.voice]
@@ -254,7 +288,8 @@ def run_pipeline(skip_upload: bool = False, resolution: str = "1920x1080",
         if not config.VIDEO_MIN_DURATION_SECS <= duration <= config.VIDEO_MAX_DURATION_SECS:
             if editorial_checkpoint:
                 editorial_checkpoint.unlink(missing_ok=True)
-            raise ValueError(f"Finished narration would produce {duration:.1f}s; revise script to 360–600s")
+            raise ValueError(f"Finished narration would produce {duration:.1f}s; revise script to "
+                             f"{config.VIDEO_MIN_DURATION_SECS}-{config.VIDEO_MAX_DURATION_SECS}s")
         write_srt(sentence_audios, config.VIDEO_DIR / f"tamil_video_{run_id}.ta.srt")
         write_srt(sentence_audios, config.VIDEO_DIR / f"tamil_video_{run_id}.en.srt")
         total_audio_dur = sum(sa.duration_s for sa in sentence_audios)
@@ -265,6 +300,19 @@ def run_pipeline(skip_upload: bool = False, resolution: str = "1920x1080",
         logger.info("STEP 7: Composing video...")
         logger.info("=" * 60)
 
+        if blocking:
+            from visual_engine import require_motion_coverage
+            from moviepy.editor import VideoFileClip
+            stage = "cinematic 3D footage"
+            scene_videos = cinematic.render(blocking, sentence_audios, portrait=False)
+            require_motion_coverage(scene_videos, len(scenes))
+            footage = footage_manifest(scene_videos)
+            scene_images = []
+            for i, source in enumerate(scene_videos):
+                image = config.IMAGE_DIR / f"{run_id}_shot_{i:03d}.jpg"
+                with VideoFileClip(str(source), audio=False) as clip:
+                    clip.save_frame(str(image), t=clip.duration * .45)
+                scene_images.append(image)
         from video_engine import VideoEngine
         stage = "video composition"
         video_eng = VideoEngine()
@@ -317,7 +365,7 @@ def run_pipeline(skip_upload: bool = False, resolution: str = "1920x1080",
         description = metadata["description"]
         if topic_data.get("sources"):
             description += "\n\nReferences:\n" + "\n".join(topic_data["sources"])
-        description += "\n\nNarrated in Tamil and English with synthetic speech. Stock footage is illustrative."
+        description += "\n\nNarrated in Tamil and English with synthetic speech. Visuals are illustrative."
         description += "\n\n" + "\n".join(f"{c['start_seconds']//60}:{c['start_seconds']%60:02d} {c['section']}" for c in chapters)
         tags = metadata.get("tags", [topic_data.get("category", "Tamil Facts"), "Tamil", "facts"])
         result["title"] = title
@@ -370,6 +418,7 @@ def run_pipeline(skip_upload: bool = False, resolution: str = "1920x1080",
             "description": description, "tags": tags, "qc_passed": True,
             "speech_model": tts._narrator.model if tts._narrator else None,
             "production": {"topic": topic_data, "voiceover": script, "scenes": scenes, "footage": footage,
+                           **({"cinematic_shots": blocking, "narrator_slot": tts.narration_profile.voice} if blocking else {}),
                            "thumbnail_text": thumb_text, "FINAL_APPROVED_SCRIPT": script,
                            "FINAL_APPROVED_SCENE_PLAN": scenes, "FINAL_VIDEO_PROMPTS": [s.get("direction") for s in scenes],
                            "FINAL_METADATA": {**metadata, "description": description, "chapters": chapters},

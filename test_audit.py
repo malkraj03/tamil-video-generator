@@ -160,6 +160,19 @@ class AuditTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "unreadable"):
             TamilTTSGenerator._combine_audio_files(None, [self.root / "missing.mp3"])
 
+    def test_documentary_minimum_is_five_minutes_of_landscape_video(self):
+        from render_review import check_encoding
+        v = dict(codec_name="h264", avg_frame_rate="30/1", width=1920, height=1080)
+        a = dict(codec_name="aac", channels=2, sample_rate="48000")
+        for seconds in (299.967, 300, 315, 600, 601):
+            with self.subTest(seconds=seconds), patch("render_review.streams", return_value=(
+                    dict(v, duration=seconds), dict(a, duration=seconds))):
+                if 300 <= seconds <= 600:
+                    self.assertEqual(check_encoding("fixture", "long"), seconds)
+                else:
+                    with self.assertRaises(ValueError):
+                        check_encoding("fixture", "long")
+
     def test_final_gate_rejects_slow_slideshow_bad_codec_and_desync(self):
         from render_review import check_encoding
         v = dict(codec_name="h264", avg_frame_rate="30000/1001", width=1080, height=1920, duration="50")
@@ -173,8 +186,12 @@ class AuditTests(unittest.TestCase):
                     check_encoding("fixture", role)
         with patch("render_review.streams", return_value=(dict(v, duration="95"), dict(a, duration="95"))):
             self.assertEqual(check_encoding("fixture", "explainer"), 95)
-            with self.assertRaises(ValueError):
-                check_encoding("fixture", "vertical")
+            for role in ("short", "vertical"):
+                self.assertEqual(check_encoding("fixture", role), 95)
+        with patch("render_review.streams", return_value=(dict(v, duration="180.1"), dict(a, duration="180.1"))):
+            for role in ("short", "vertical"):
+                with self.assertRaises(ValueError):
+                    check_encoding("fixture", role)
 
     def test_simultaneous_half_open_workers_only_get_one_lease(self):
         from resilience import Manager

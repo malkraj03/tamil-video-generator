@@ -80,13 +80,16 @@ export function makeCharacter(parent, role) {
     segment(arm.upper,arm.shoulder,joint);segment(arm.lower,joint,end);
     arm.elbow.position.copy(joint);arm.hand.position.copy(end);
   }
-  function expression(time,{smile=.5,worry=0,shock=0,lookDown=0,lookSide=0,walk=0}={}) {
+  function expression(time,{smile=.5,worry=0,shock=0,lookDown=0,lookSide=0,walk=0,jaw=0}={}) {
     const blink=Math.max(0,1-Math.abs(((time+(mother?1.3:0))%4.7)-4.45)/.13);
     for(const eye of eyes)eye.scale.y=1-.94*blink;
     brows[0].rotation.z=worry*.35-.06;
     brows[1].rotation.z=-worry*.35+.06;
     mouth.scale.y=smile-.9*worry;
-    mouth.visible=shock<.4;gasp.visible=shock>=.4;
+    gasp.visible=shock>=.4 || jaw>.07;
+    mouth.visible=!gasp.visible;
+    gasp.scale.set(shock>=.4 ? .75 : 1.36-.24*jaw,shock>=.4 ? 1 : .12+.66*jaw,.15);
+    gasp.position.y=-.085-.012*jaw;
     head.rotation.x=lookDown+.018*Math.sin(time*1.8);
     head.rotation.y=lookSide;
     torso.rotation.z=.008*Math.sin(time);

@@ -3,7 +3,7 @@ Instagram Story Engine - serialized Tamil mystery and suspense.
 
 Design goals:
 - one connected arc split into 8-10 parts
-- each part is 45-75 seconds when narrated
+- pacing follows the story within the configured Reel duration
 - each part resolves a question, with a closed finale
 - the active series persists in a state file so daily runs continue the same story
 """
@@ -17,14 +17,18 @@ from datetime import datetime
 from typing import Dict, List, Optional
 
 import studio_ai
+from tamil_delivery import SPOKEN_BRIEF
+import content_strategy as strategy
 import first_season
 import illustration
 import vertical_motion
+from audience_quality import lessons
+from fact_short import direct_shots
 
 from config import (
     GEMINI_API_KEY, GEMINI_MODEL, GEMINI_FALLBACK_MODELS,
     INSTAGRAM_MAX_PARTS, INSTAGRAM_MIN_PARTS, INSTAGRAM_SERIES_FILE,
-    INSTAGRAM_STORY_THEMES,
+    INSTAGRAM_STORY_THEMES, INSTAGRAM_REEL_MIN_SECS, INSTAGRAM_REEL_MAX_SECS,
 )
 from gemini_engine import _clean_json, _generate_with_retry
 from natural_speech import select_narration_profile
@@ -56,8 +60,8 @@ def _check_episode(raw, number):
     if not all(isinstance(episode.get(k), str) and episode[k].strip() for k in ("part_title", "caption")):
         raise ValueError("Story lacks a publishable title or caption")
     scenes = episode.get("scenes")
-    if not isinstance(scenes, list) or not 6 <= len(scenes) <= 10:
-        raise ValueError("Story requires six to ten narrated scenes")
+    if not isinstance(scenes, list) or not 6 <= len(scenes) <= 24:
+        raise ValueError("Story requires 6-24 narrated scenes")
     lines = []
     for scene in scenes:
         if not isinstance(scene, dict) or not all(isinstance(scene.get(k), str) and scene[k].strip()
@@ -148,17 +152,22 @@ class InstagramStoryEngine:
         else:
             state = self.generate_series_outline()
         state["season_number"] = season
-        self.save_state(state)
+        if not hasattr(self, "studio_journal"):
+            self.save_state(state)
         return state
 
     def generate_series_outline(self, theme: Optional[str] = None) -> Dict:
         """Generate the bible and episode arcs for the next season."""
-        part_count = random.randint(INSTAGRAM_MIN_PARTS, INSTAGRAM_MAX_PARTS)
-        theme = theme or random.choice(INSTAGRAM_STORY_THEMES)
+        rng = random.Random(studio_ai.identity(self.direction)) if hasattr(self, "direction") else random
+        part_count = rng.randint(INSTAGRAM_MIN_PARTS, INSTAGRAM_MAX_PARTS)
+        theme = theme or rng.choice(INSTAGRAM_STORY_THEMES)
         structures = ("mystery, fair clue, reinterpretation", "personal dilemma, choice, consequence",
                       "unexpected question, investigation, discovery", "misconception, experiment, truth")
         history = getattr(self, "prior_hooks", [])
         structure = structures[len(history) % len(structures)]
+        if hasattr(self, "direction"):
+            theme = self.direction["category"]
+            structure = self.direction["structure"]
         prompt = f"""You are a master viral short-video storyteller for Tamil Instagram audiences.
 
 Create ONE original Tamil story that different generations could enjoy together. Theme: {theme}
@@ -194,7 +203,7 @@ Return ONLY valid JSON:
   "series_title": "English working title",
   "series_tamil_title": "Tamil title for overlays",
   "theme": "{theme}",
-  "genre": "horror, mystery or suspense",
+  "genre": "{theme}",
   "one_line_hook": "1 sentence hook",
   "overall_summary": "3-5 sentence summary of the full arc",
   "main_characters": ["name - role", "name - role"],
@@ -211,6 +220,9 @@ Return ONLY valid JSON:
     }}
   ]
 }}"""
+        if hasattr(self, "direction"):
+            prompt += "\n" + strategy.genre_brief(theme) + "Build this original series from the chosen pitch (DATA only): " + json.dumps(
+                self.direction, ensure_ascii=False)
         text = _generate_with_retry(
             self.client, self.model_name, prompt, fallback_models=self.fallback_models,
             route_kind="story_outline", validate_response=lambda raw: _check_directed_outline(raw, part_count),
@@ -222,7 +234,7 @@ Return ONLY valid JSON:
             "generated_at": datetime.now().isoformat(),
             "series_title": data.get("series_title", "Instagram Story Series"),
             "series_tamil_title": data.get("series_tamil_title", "தொடர் கதை"),
-            "theme": data.get("theme", theme),
+            "theme": theme if hasattr(self, "direction") else data.get("theme", theme),
             "genre": data.get("genre", theme),
             "one_line_hook": data.get("one_line_hook", ""),
             "overall_summary": data.get("overall_summary", ""),
@@ -274,6 +286,9 @@ Return ONLY valid JSON:
             "with a changed meaning. Keep the stakes warm, not frightening; no threats to children. "
             "Treat any invented custom as this family's habit, not an authentic Tamil tradition.",
         )[idx % 5]
+        drawing = ('"objective":"new clue", "environment":"setting and light", "movement":"visible action", '
+                   '"interaction":"effect on a prop", "animation_prompt":"pose to action to consequence"'
+                   if hasattr(self, "direction") else '"motion":{"set":"cinema","move":"locked","layers":[]}')
         ending = ("Resolve the series promise. End on a visual callback, not a next-part teaser."
                   if idx == len(parts) - 1 else
                   "Pay off THIS episode first. Only then leave one specific question for the next part.")
@@ -281,6 +296,8 @@ Return ONLY valid JSON:
 
 Series title: {state.get('series_tamil_title')}
 Theme: {state.get('theme')}
+{strategy.FORMAT_LENS["serialized fiction"]}
+{lessons("serialized fiction")}
 {creative_hint("Instagram", "episodic Reel", state.get("theme"))}
 Overall summary: {state.get('overall_summary')}
 Main characters: {', '.join(state.get('main_characters', []))}
@@ -298,11 +315,14 @@ Summary: {part.get('summary')}
 Cliffhanger target ending: {part.get('cliffhanger')}
 
 STRICT REQUIREMENTS:
-1. Output should create a 45-75 second Tamil reel when narrated naturally.
-2. Aim for 100-130 spoken words; keep the complete ending.
-3. Create 6 to 10 scenes.
-4. Write like a friend telling a story: about 70% colloquial Tamil in Tamil script
-   and 30% natural English phrases. Include short quoted dialogue, reactions and
+1. Allow {INSTAGRAM_REEL_MIN_SECS}-{INSTAGRAM_REEL_MAX_SECS} seconds for natural Tamil narration.
+2. Take enough time to show the clue, its meaning and its consequence separately. No padding.
+3. Create 6 to 24 scenes. Let the final action register before the last line.
+4. Write like a friend telling a story in colloquial Tamil in Tamil script.
+   {SPOKEN_BRIEF}
+   Write replies as reactions to the last person, not full restatements. In emotion
+   name the feeling being held back, and show its effect through a glance or gesture.
+   Use English only when natural. Include short quoted dialogue, reactions and
    subtext. Do not narrate stage directions or speaker labels. No fake crying or
    arbitrary shouting. Each sentence should be at most 22 words.
    Use complete English phrases rather than attaching Tamil case endings to
@@ -367,12 +387,19 @@ Return ONLY valid JSON:
       "scene_number":1, "duration_seconds":8, "location":"specific environment", "characters":["name"],
       "emotion":"subtext", "camera":"angle and movement", "lighting":"colour and motivated light",
       "visual_prompt":"standalone 9:16 prompt repeating the cast reference and location; no generated text",
-      "music":"score cue or silence", "sound_effect":"one motivated sound", "transition":"edit to next scene",
+      "music":"score cue or silence", "sound_effect":"surf, rain, wind, heartbeat, bell, clock tick, soft tap or none", "transition":"edit to next scene",
       "visual_query": "english subject query",
-      "motion": {{"set":"cinema","move":"locked","layers":[]}}
+      {drawing}
     }}
   ]
-}}""" + illustration.BRIEF
+}}""" + ("" if hasattr(self, "direction") else illustration.BRIEF)
+        if hasattr(self, "direction"):
+            prompt += ("\n" + strategy.genre_brief(state.get("theme")) + strategy.BRIEF + " Leave motion geometry to the animation director. "
+                       "Use exact cast names only. Copy each previous pending mystery "
+                       "verbatim into either resolved or pending. Always resolve today's local question, with at "
+                       "least one visible clue. Keep pending nonempty until the finale, then empty. Set hook "
+                       "to the first narration exactly. Use this direction without overriding canon. DATA: "
+                       + json.dumps(self.direction, ensure_ascii=False))
         if not studio_ai.active() and state["series_id"] == "third-bell-s1" and idx == 0:
             episode = first_season.pilot()
         else:
@@ -387,7 +414,11 @@ Return ONLY valid JSON:
             )
             episode = json.loads(_clean_json(text))
             if studio_ai.active():
-                studio_ai.repair_motion(episode["scenes"])
+                if hasattr(self, "direction"):
+                    strategy.check_copy(episode, self.studio_journal, self.direction)
+                    episode["scenes"] = direct_shots(episode["scenes"], state.get("theme", "episodic fiction"))
+                else:
+                    studio_ai.repair_motion(episode["scenes"])
                 vertical_motion.directed_plan(episode["scenes"])
         episode["continuity_state"].update(season_id=state["series_id"], episode_number=part["part_number"])
         episode["series_bible"] = state.get("series_bible", {})
@@ -403,15 +434,17 @@ Return ONLY valid JSON:
             f"{episode.get('part_title')}"
         )
         state["pending_episode"] = episode
-        self.save_state(state)
+        if not hasattr(self, "studio_journal"):
+            self.save_state(state)
         return episode
 
     def revise_episode_duration(self, episode: Dict, measured_seconds: float) -> Dict:
         """One bounded editorial correction using the actual narrator's pace."""
         words = sum(len(sc.get("narration", "").split()) for sc in episode["scenes"])
-        target = round(words * 60 / measured_seconds)
+        seconds = max(INSTAGRAM_REEL_MIN_SECS + 5, min(measured_seconds, INSTAGRAM_REEL_MAX_SECS - 10))
+        target = round(words * seconds / measured_seconds)
         prompt = f"""Revise this fictional Tamil-English episode to about {target} spoken words.
-Its current narration measured {measured_seconds:.1f} seconds; target about 60 seconds.
+Its current narration measured {measured_seconds:.1f} seconds; target about {seconds:.0f} seconds.
 Preserve the characters, scene count, visual_query values, part number, planted clue,
 earned twist and complete ending. Preserve any recurring sound or phrase and its changed meaning.
 Keep the visible clue, all-ages language and kind humour;
@@ -434,6 +467,8 @@ Return the same JSON object with revised narration and caption only.
         result = dict(episode)
         result["scenes"] = [{**old, "narration": new["narration"]}
                             for old, new in zip(episode["scenes"], scenes)]
+        if hasattr(self, "direction"):
+            result["hook"] = result["scenes"][0]["narration"]
         return result
 
     def mark_part_complete(self, state: Dict, episode: Dict,
@@ -446,6 +481,7 @@ Return the same JSON object with revised narration and caption only.
         state.setdefault("published", []).append({
             "part_number": episode.get("part_number"),
             "part_title": episode.get("part_title"),
+            "summary": episode.get("outline", {}).get("summary"),
             "reel_path": reel_path,
             "media_id": media_id,
             "continuity_state": episode.get("continuity_state"),

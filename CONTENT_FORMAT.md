@@ -2,18 +2,102 @@
 
 Scheduled production uses `config.py` for duration and review thresholds.
 `daily_cycle.py` selects the formats and cadence; see `ZERO_BUDGET.md` for flags.
-Documentaries target 7 minutes with a hard 6–10 minute output range, including the
+Documentaries target 7 minutes with a hard 5–10 minute output range, including the
 intro/outro. Narration uses Tamil script plus natural English phrases, without
-repeating each sentence in both languages. Original scripts prioritize fun facts,
-ancient stories and supported trends. Legends and uncertain claims must be marked.
+repeating each sentence in both languages. Studio subjects are construction,
+agriculture, everyday products, vehicles and practical engineering.
 Generation prompts are not fact checking; factual claims still need editorial review.
 
-Shorts run 35–60 seconds, with a separately measured 1–2 second hook, 5–8
+## Visual explainer standard
+
+`videos/coastal-optics.mp4` is the approved private look, voice and music reference.
+The local MP4 was removed during cleanup. Run `python coastal_baseline.py --sources-only`
+to verify the retained inputs; omit the flag to verify an original MP4 as well.
+Match its sense of depth, motivated light, material detail, observer viewpoint and
+cut from the environment into the mechanism. Adapt to the subject; do not force
+rain or night onto daylight events. Keep the Vasant sandbox review mix unchanged.
+For the differential review use `differential_review.py preview` and `render`
+after voice preparation. Both use the native cinematic shader. The older
+Three.js differential is a blocking study, not the approved finishing style.
+Check the silhouette, tyre contact, countable path marks and moving gear
+reference in a preview before rendering. Do not silently substitute a draft
+renderer when the native GPU backend is unavailable.
+This does not qualify a voice for distribution or replace the cloud policy.
+
+Keep the narrated picture free of burned-in dialogue and beat cards. Tamil and
+English SRT files stay separate and are still checked against the final audio.
+For a directed review cut, selectively point to a key part, contact point or
+measured result with a short Tamil label. Keep the hook and prediction clean;
+show counts only after the answer. Track the physical target, fade before the
+cut, and check the pointer on mobile at the start, middle and end. Leave most
+shots unlabelled. Keep a clean master; `differential_callouts.py` is a local
+example with tracks specific to the approved differential timeline.
+`overlay_text` is a planning note. Put essential numbers, qualifications and
+safety information in the narration. Demonstrate the difference with a physical
+reference viewers can track, then test the explanation under a changed condition.
+
+The opening must show a puzzle even with the title and sound removed. Choose
+one missing part, competing requirements, an insufficient upgrade or a labelled
+thought experiment. Show why the obvious answer falls short. Hold a visual
+reference steady so viewers can see what changed, then let them predict a
+second case before revealing it. Separate proposals, prototypes, measured
+results and live services. A social post is inspiration, not evidence.
+The first useful result must arrive by the middle scene. It should expose a
+second constraint that matters to the same viewer, not a new topic. The
+director records `first_result`, `next_problem` and `proof` as distinct,
+ordered scene indices, with a reason why they belong together. Both answers
+need citations. A high average cannot override a disconnected second half.
+The director also records a `prediction_scene` before the first result and
+describes the viewer's prediction, the actual observation and its application
+in the changed case. Older approvals lacking these fields need fresh review.
+For machines, trace one item through a working first stage, its remaining
+limitation and the next part that resolves it. End with a continuous run.
+See [the paddy cleaner](blueprints/paddy-cleaner.md),
+[the groundnut example](blueprints/groundnut.md) and
+[the Panama water reuse example](blueprints/panama-water.md).
+
+## Documentary pacing
+
+Use the same puzzle, prediction, visual demonstration and return to the opening
+as the vertical films. Earn the extra time with evidence, contrasting examples
+and limitations. The finished 16:9 export must reach 300 seconds without padding.
+
+## Local studio (`studio.py`, including the cloud worker)
+
+Instagram: standalone engineering explainers, 5–24 scenes, 45–180 seconds.
+Pitch three practical investigations. Use comparable explainer history, not
+fiction-series statistics. Require cited institutional and secondary evidence.
+Avoid a tour of the components: let each visible constraint earn the next
+change. Follow one assembly, plot or site through to the working result.
+
+YouTube Shorts: evidence-led educational storytelling, 5–24 scenes,
+35–180 seconds. Measure the 1–2 second opening separately.
+Choose the shortest clear explanation. Show alternatives separately before
+comparing, then revisit the opening question. Never speed up or trim the answer.
+Use 3–8 relevant hashtags for Shorts and 3–5 for Reels. The signed-off Shorts
+cover is attempted after upload; a rejected thumbnail never triggers a repost.
+Use institutional material or journal abstracts indexed by OpenAlex plus
+secondary material. Abstracts are candidate passages, not automatic proof.
+
+After admission the studio checkpoints three pitches, with one bounded retry.
+Scheduled factual films must score at least 90/100 overall in addition to
+the editorial floor of 8.5 for every criterion. `STUDIO_VERTICAL_REVISIONS`
+sets the copy revision limit (default 2, range 0–3); changing it cannot
+promote a rejected release. A hold is preferable to a fixed backup script.
+Comedy and serialized stories are not scheduled studio fallbacks.
+Both scheduled formats require independent final review. Sound and picture observations must each cover the
+opening, middle and ending. This checks review coverage, not artistic merit.
+Long videos use recent India search leads as inspiration, not evidence for
+breaking news. The current local research route verifies evergreen topics only.
+
+## Legacy scheduling (not the local studio)
+
+Shorts run 35–180 seconds, with a separately measured 1–2 second hook, 5–24
 scenes and a supported factual payoff. The first frame carries the hook's
 visual question. Longer scenes alternate framing and timed text over moving
 footage without adding pauses or interrupting the narration.
 
-Reels run 45–75 seconds. New fictional seasons span 8–10 episodes. Each episode
+Reels run 45–180 seconds. New fictional seasons span 8–10 episodes. Each episode
 has a dilemma, an emotional choice, a planted clue, an earned reversal and a complete
 ending that opens the next question. Overlong episodes are rejected rather than
 cutting off the twist. Existing series continuity is preserved.

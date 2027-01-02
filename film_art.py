@@ -193,7 +193,7 @@ class Art:
                 self.path(INK, (19, -19), (39, -12, 53, -22), (48, -6, 33, 0))
             self.c.restore()
 
-    def person(self, t, older=False, look=0, down=0, talk=0, shock=0, tilt=0):
+    def person(self, t, older=False, look=0, down=0, talk=0, shock=0, tilt=0, *, loose_scarf=True):
         """Local origin is between the eyes; rotate the head separately from the torso."""
         ink = INK
         skin = gradient(-130, -70, 94, 100, "ffba71", "e6814d", "b94c35", "642739")
@@ -244,13 +244,14 @@ class Art:
                 self.path(GOLD, (-65, 159), (-21, 314, 67, 161), w=3)
                 self.oval(LIT, -4, 235, 8, 11)
                 # The wind pulls the end of the scarf behind her shoulder.
-                self.path(
-                    "a32c49",
-                    (74, 199),
-                    (201, 220, 251, 106 + sin(t * 3) * 31, 450, 171),
-                    (439, 251),
-                    (227, 175 + cos(t * 3) * 59, 226, 372, 70, 265),
-                )
+                if loose_scarf:
+                    self.path(
+                        "a32c49",
+                        (74, 199),
+                        (201, 220, 251, 106 + sin(t * 3) * 31, 450, 171),
+                        (439, 251),
+                        (227, 175 + cos(t * 3) * 59, 226, 372, 70, 265),
+                    )
                 self.path(
                     gradient(100, 188, 154, 441, "ff4c48", "b51f44", "571d42"),
                     (60, 161),

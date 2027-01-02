@@ -27,12 +27,14 @@ from typing import Dict, List
 
 import campaign
 import edge_tts
+import studio_ai
 from pydub import AudioSegment
 from pydub.effects import compress_dynamic_range, high_pass_filter, low_pass_filter
 from pydub.silence import detect_leading_silence, detect_silence
 
 from config import AUDIO_DIR, TEMP_DIR, TTS_VOICE, TTS_DEFAULT_RATE, TTS_HOOK_RATE
 from release_diagnostics import record
+from tamil_delivery import scene_intent
 
 logger = logging.getLogger(__name__)
 
@@ -164,6 +166,7 @@ class SentenceAudio:
     take_inputs: tuple = ()
     pickup: bool = False
     story_pickup: tuple = ()
+    delivery_mood: str = ""
 
     @property
     def clip_duration_s(self) -> float:
@@ -188,6 +191,20 @@ def set_audio_timeline(audios: List[SentenceAudio]) -> None:
         elif sa.natural_delivery:
             # The expressive engine already performs the pauses inside each utterance.
             sa.gap_after_s = .35 if audios[i + 1].section != sa.section else .18
+            if sa.delivery_mood:
+                following = audios[i + 1]
+                if (sa.section == following.section and sa.section != "Story"
+                        and sa.delivery_mood in ("notice", "connect", "explain")
+                        and not sa.reply and not following.reply):
+                    sa.gap_after_s = .08 if sa.sentence.rstrip().endswith((",", ":", ";")) else .14
+                elif sa.reply != following.reply and sa.section == following.section:
+                    # A real answer comes sooner than the pause for a viewer to guess.
+                    sa.gap_after_s = {"tender": .48, "suspense": .38,
+                                      "wry": .28}.get(following.delivery_mood, .16)
+                else:
+                    sa.gap_after_s = max(sa.gap_after_s, {"invite": .48, "discover": .28,
+                                         "resolve": .46, "explain": .26, "suspense": .48,
+                                         "tender": .54}.get(sa.delivery_mood, .18))
         elif audios[i + 1].section != sa.section:
             sa.gap_after_s = _scene_gap_ms(sa.section) / 1000
         else:
@@ -320,7 +337,15 @@ class TTSEngine:
             new_section = (current and section != current[-1][1]
                            and self._narrator.purpose != "story")
             change_voice = current and bool(scene.get("reply")) != bool(scenes[current[-1][0]].get("reply"))
-            if current and (new_section or change_voice or count + words > group_limit):
+            change_beat = False
+            if current and studio_ai.active():
+                previous = scene_intent(scenes[current[-1][0]], current[-1][2])
+                following = scene_intent(scene, text)
+                # Pointing to a part and explaining it is one thought, not two voice resets.
+                continuous = (self._narrator.purpose != "story" and section not in ("Story", "Hook")
+                              and {previous, following} <= {"notice", "connect", "explain"})
+                change_beat = previous != following and not continuous
+            if current and (new_section or change_voice or change_beat or count + words > group_limit):
                 groups.append(current)
                 current, count = [], 0
             current.append((idx, section, text, words))
@@ -342,8 +367,12 @@ class TTSEngine:
             path = self.output_dir / f"{run_id}_s{group[0][0]:02d}_chapter.wav"
             reply = bool(scenes[group[0][0]].get("reply"))
             actor = self._speaker(reply)
-            take = (text, section, actor.voice, actor.purpose) if campaign.active() else ()
-            pickup = campaign.rejected_take(take)
+            local = studio_ai.active() and bool(os.getenv("STUDIO_STAGE_DIR"))
+            mood = scene_intent(scenes[group[0][0]], group[0][2]) if studio_ai.active() else ""
+            take = (text, section, actor.voice, actor.purpose) if campaign.active() or local else ()
+            if local:
+                take += (mood,)
+            pickup = studio_ai.rejected_take(take) if local else campaign.rejected_take(take)
             if campaign.active():
                 def narrate():
                     if pickup and section == "Story":
@@ -361,6 +390,10 @@ class TTSEngine:
                 name = campaign.stage("pickup" if pickup else "narration", take,
                                       narrate, lambda _: [path], model=actor.primary_model)
                 speech_cache = actor.cache_dir / name
+            elif mood:
+                speech_cache = actor.synthesize(text, path, section, pickup=pickup, mood=mood)
+            elif pickup:
+                speech_cache = actor.synthesize(text, path, section, pickup=True)
             else:
                 speech_cache = actor.synthesize(text, path, section)
             duration = self._duration(path)
@@ -371,6 +404,7 @@ class TTSEngine:
             results.append(SentenceAudio(
                 sentence=text, audio_path=path, duration_s=duration,
                 scene_idx=group[0][0], section=section, natural_delivery=True, reply=reply,
+                delivery_mood=mood,
                 speech_cache_path=speech_cache,
                 take_inputs=take, pickup=pickup,
                 shot_weights=tuple((idx, words) for idx, _, _, words in group),
@@ -387,7 +421,8 @@ class TTSEngine:
 
     @staticmethod
     def _retake(sa, actor):
-        if sa.section == "Story" and sa.story_pickup:
+        acting = {"mood": sa.delivery_mood} if studio_ai.active() and sa.delivery_mood else {}
+        if sa.section == "Story" and sa.story_pickup and actor.primary_model != "maya-tamil-8bit":
             cut, end, phrase, original = sa.story_pickup
             if campaign.file_hash(sa.audio_path) != original:
                 raise ValueError("Narration changed before sentence repair")
@@ -398,7 +433,7 @@ class TTSEngine:
             if 0 < cut < end <= len(audio) and all(any(a <= t <= b for a, b in pauses) for t in joins):
                 with tempfile.TemporaryDirectory(dir=sa.audio_path.parent) as folder:
                     replacement = Path(folder) / "phrase.wav"
-                    cache = actor.synthesize(phrase, replacement, sa.section, pickup=True)
+                    cache = actor.synthesize(phrase, replacement, sa.section, pickup=True, **acting)
                     with replacement.open("rb") as source:
                         pickup = AudioSegment.from_wav(source)
                     joined = _join_sentence(audio[:cut], pickup)
@@ -415,7 +450,7 @@ class TTSEngine:
                     words=len(phrase.split()),
                 )
                 return cache
-        return actor.synthesize(sa.sentence, sa.audio_path, sa.section, pickup=True)
+        return actor.synthesize(sa.sentence, sa.audio_path, sa.section, pickup=True, **acting)
 
     def repair_chapter(self, sa):
         if not self._narrator:

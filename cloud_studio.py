@@ -91,10 +91,16 @@ def stage_env(env, stage):
         if not live:
             raise ValueError("Sandbox cannot publish")
         required(env, "STUDIO_MANIFEST", "[a-f0-9]{64}")
-        keys = ("STUDIO_MANIFEST", "YOUTUBE_CLIENT_ID", "YOUTUBE_CLIENT_SECRET", "YOUTUBE_REFRESH_TOKEN",
+        keys = ("STUDIO_MANIFEST", "YOUTUBE_CHANNEL_ID", "YOUTUBE_CLIENT_ID", "YOUTUBE_CLIENT_SECRET", "YOUTUBE_REFRESH_TOKEN",
                 "INSTAGRAM_IG_USER_ID", "INSTAGRAM_ACCESS_TOKEN", "IG_ARTIFACT_VIDEO_URL")
+    elif stage == "feedback":
+        if not live or env.get("STUDIO_INSIGHTS") != "true" or settings["STUDIO_RECOVERY"] == "true":
+            raise ValueError("Insights require an opted-in live schedule")
+        settings["ENABLE_AUTONOMOUS_PUBLISHING"] = "false"
+        keys = ("STUDIO_ANALYTICS_REFRESH_TOKEN", "YOUTUBE_CLIENT_ID", "YOUTUBE_CLIENT_SECRET",
+                "STUDIO_INSTAGRAM_INSIGHTS_TOKEN")
     elif stage == "prepare":
-        keys = ("PIXABAY_API_KEY", "PEXELS_API_KEY")
+        keys = ("PIXABAY_API_KEY", "PEXELS_API_KEY", "STUDIO_CREATOR_CHANNELS")
     elif stage == "verify-trial" and not live:
         keys = ()
     else:
@@ -111,13 +117,21 @@ def remote(*args, **kwargs):
     return kubectl("exec", "-i", pod_name(os.environ), "-c", "studio", "--", *args, **kwargs)
 
 
+def runtime_archive(revision):
+    """Use the same committed renderer assets for rehearsal and cloud startup."""
+    return subprocess.check_output([
+        "git", "archive", revision, "--", "*.py", "assets/fonts", "assets/beacon.frag",
+        "assets/orbit.vert", "assets/orbit.frag", "assets/blue-marble.jpg", "assets/lunar-face.jpg",
+        "assets/orbital-sky.jpg", "animation", "config.json",
+    ])
+
+
 def start(env):
     spec = pod_spec(env)
     claim = kubectl("get", "pvc", env["CLOUD_STATE_CLAIM"], "-o", "json", capture_output=True)
     if json.loads(claim.stdout)["spec"]["accessModes"] != ["ReadWriteOncePod"]:
         raise ValueError("Studio journal requires exclusive ReadWriteOncePod storage")
-    archive = subprocess.check_output(["git", "archive", env["GITHUB_SHA"], "--",
-                                       "*.py", "assets/fonts", "animation", "config.json"])
+    archive = runtime_archive(env["GITHUB_SHA"])
     kubectl("create", "-f", "-", input=json.dumps(spec).encode())
     with open(env["GITHUB_OUTPUT"], "a") as output:
         print("created=true", file=output)
@@ -159,7 +173,7 @@ def verify_trials(env, *, prepare_missing=False):
 
 def stage(env, action):
     settings = stage_env(env, action)
-    if action == "publish":
+    if action in ("publish", "feedback"):
         verify_trials(env)
     elif (action == "prepare" and settings["DRY_RUN"] == "false"
           and settings["STUDIO_RECOVERY"] != "true" and not verify_trials(env, prepare_missing=True)):
@@ -189,7 +203,9 @@ def stage(env, action):
 
 if __name__ == "__main__":
     action = sys.argv[1]
-    if action == "start":
+    if action == "rehearsal-archive":
+        sys.stdout.buffer.write(runtime_archive("HEAD"))
+    elif action == "start":
         start(os.environ)
     elif action == "stop":
         kubectl("delete", "pod", pod_name(os.environ), "--ignore-not-found", "--wait=false")

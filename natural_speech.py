@@ -23,6 +23,7 @@ from model_routing import RouteWindow
 from resilience import Manager, WaitingForProvider
 from production_budget import BudgetHold
 from release_diagnostics import record
+from tamil_delivery import DEMONSTRATOR, direction, intent
 
 
 @dataclass(frozen=True)
@@ -37,6 +38,7 @@ _EXPLANATORY_FACTS = NarrationProfile("explanatory_facts", "Charon", "facts")
 _EMOTIONAL_STORY = NarrationProfile("emotional_story", "Sulafat", "story")
 
 _EXPLANATORY_CATEGORIES = {
+    "construction", "agriculture", "everyday products", "vehicles", "engineering",
     "tamil history", "indian history", "world history", "science facts",
     "technology & ai", "space & astronomy", "engineering marvels",
     "mysteries & unsolved cases",
@@ -102,20 +104,24 @@ def delivery_style(section: str, purpose: str, text: str = "", *, pickup=False) 
     if purpose == "story":
         base += (
             "Tell an intimate fictional story with understated emotion. "
-            "Use the written Tamil forms exactly, not dialect substitutions. Pronounce the ends "
-            "of words clearly, especially consonants, case markers, pronouns and gender endings. "
-            "Leave a clearly audible half-second pause at each sentence boundary. "
-            "Change language only where the text does. Do not contract written words. "
+            "Keep the speaker's everyday Tamil register as scripted. Carry the thought through "
+            "short sentences in one breath. React as if the other person is beside you. "
+            "Let familiar words flow together, but keep every word and ending audible. "
+            "Change language only where the text does. "
             "Let the meaning and dialogue guide the feeling. Tenderness should be gentle, "
             "surprise a small shift in emphasis; avoid performing every line as a climax. "
             "When a familiar detail returns, let its new meaning change the emphasis. "
             "Give the listener a short breath before the reveal, then say it plainly. "
             "Keep quiet lines clear; no spooky whisper or imitation of another narrator. "
         )
-    elif purpose == "short":
-        base += "A nimble, curious host. Punch the question, pause for the guess, land the answer without rushing."
+    elif purpose == "short" and section == "Story":
+        base += ("Play this fictional exchange straight. Use a small shift of emphasis on the unexpected "
+                 "word. Leave room for the other speaker; no ominous whisper or canned laugh. ")
     else:
-        base += "Sound curious and lightly playful while explaining an interesting fact to a friend. "
+        base += DEMONSTRATOR + ("Stress the part that changes, then relax "
+                 "on the explanation. Carry the same thought through camera cuts. No rhythmic "
+                 "pause after each noun, repeated question tunes or artificial excitement. ")
+    base += direction(intent(text, section)) + " "
     if section.lower() == "hook":
         base += "Open with genuine curiosity and a small upward inflection on the question. "
         if purpose == "short":
@@ -128,7 +134,7 @@ def delivery_style(section: str, purpose: str, text: str = "", *, pickup=False) 
         base += (
             "Retake: read the printed Tamil as written, even inside dialogue. "
             "Keep each word distinct, including short connecting words. "
-            "Do not blend the end of one word into the next. "
+            "Keep the rhythm of a conversation rather than separating each word. "
             "Convey emotion through pitch and pauses, not by changing the wording. "
         )
     elif pickup:
@@ -171,13 +177,17 @@ class GeminiNarrator:
                           "retry_options": {"attempts": 1}},
         )
 
-    def synthesize(self, text: str, output: Path, section: str, *, pickup=False):
+    def synthesize(self, text: str, output: Path, section: str, *, pickup=False, mood=None):
         if studio_ai.active():
             style = delivery_style(section, self.purpose, text, pickup=pickup)
-            speaker = studio_ai.policy()["voices"][self.voice]
-            cached = self._cache_path(self.model, speaker + style, text)
+            policy = studio_ai.policy()
+            speaker = policy["voices"][self.voice]
+            mood = mood or intent(text, section)
+            explainer = self.purpose != "story" and section != "Story"
+            cached = self._cache_path([self.model, policy["limits"][self.model]["digest"], "pcm-v4"], [speaker, style, mood, pickup], text)
             if not cached.is_file():
-                encoded = studio_ai.invoke("speech", dict(text=text, speaker=speaker, style=style))
+                encoded = studio_ai.invoke("speech", dict(text=text, speaker=speaker, style=style,
+                                                          pickup=pickup, mood=mood, explainer=explainer))
                 raw = base64.b64decode(encoded, validate=True)
                 self._validate(raw, text)
                 tmp = cached.with_suffix(".tmp")

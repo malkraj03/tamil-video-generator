@@ -16,7 +16,7 @@ import illustration
 import pilot_motion
 from film_art import SHOTS, Art, compose
 from resilience import RejectedOutput
-from science_motion import diagram
+from science_motion import EARTH_CREDIT, MAP_CREDIT, diagram
 from speech_verification import spoken_tokens
 
 FPS = 30
@@ -90,7 +90,7 @@ def pose(art, shot, t, u, clock, level):
         compose(art, shot, t, u, clock, level)
         return
     if "layers" in shot:
-        illustration.draw(art, shot, u, clock)
+        illustration.draw(art, shot, u, clock, level=level)
         return
     if "diagram" in shot:
         # Keep the orbital path between the beat card and subtitle strip.
@@ -248,7 +248,9 @@ def draw_scene(path, cuts, voice, gap, clock):
         json.dumps(
             {
                 "source": ",".join(_credit(s) for _, s, _, _ in cuts),
-                "license": "Original procedural artwork",
+                "license": ("NASA imagery; original animated diagram; https://www.nasa.gov/nasa-brand-center/images-and-media/"
+                            if any(isinstance(s, dict) and "diagram" in s for _, s, _, _ in cuts)
+                            else "Original procedural artwork"),
             }
         )
     )
@@ -260,7 +262,7 @@ def _credit(shot):
     if "layers" in shot:
         return "illustration.py:" + shot["set"]
     if "diagram" in shot:
-        return "science_motion.py:" + shot["diagram"]
+        return "science_motion.py:" + shot["diagram"] + "; " + MAP_CREDIT + "; " + EARTH_CREDIT
     return "film_art.py:" + shot["actor"]
 
 

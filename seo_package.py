@@ -88,7 +88,9 @@ def chapter_starts(production, duration):
 def _schema(role, series):
     spec = dict(category="specific category", primary_keyword="one search phrase", secondary_keywords=["phrases"],
                 long_tail_keywords=["specific questions"], regional_keywords=["only if justified, otherwise []"],
-                hashtags=["3-5 topic-specific #tags including Tamil audience"], cta="natural invitation",
+                hashtags=["5-8 specific Tamil and English #tags, strongest three first" if role == "short"
+                          else "Prefer five specific #tags including topic and Tamil audience; never exceed five"],
+                cta="natural invitation",
                 opening_hook="describe the actual opening", first_frame="recommendation grounded in the export",
                 discussion_question="genuine question", search_intent="what this viewer wants answered",
                 distinguishing_angle="what the recorded video actually contributes",
@@ -124,7 +126,7 @@ def _validate(draft, role, series, starts):
             _text(draft[key])
         elif isinstance(example, list) and key not in ("titles", "thumbnail_concepts", "hashtag_roles"):
             _list(draft[key], 0 if key in ("chapter_titles", "regional_keywords") else 1, 20)
-    tags = _list(draft["hashtags"], 3, 5)
+    tags = _list(draft["hashtags"], 3, 8 if role == "short" else 5)
     for tag in tags:
         if (not tag.startswith("#") or not 1 <= len(tag[1:]) <= 48 or tag[1:].casefold() in BANNED
                 or not all(c == "_" or unicodedata.category(c)[0] in "LMN" for c in tag[1:])):
@@ -190,7 +192,7 @@ def _public(d, role, series, starts, sources):
         d["chapters"] = d.pop("chapter_titles")
     if sources:
         public += "\n\nSources:\n" + "\n".join(sources)
-    if role in ("long", "short"):
+    if role in ("long", "short") or (role == "vertical" and not series):
         public += "\n\nSynthetic Tamil-English narration; illustrative visuals."
     public += "\n\n" + " ".join(d["hashtags"])
     limit = (2200 if role in ("vertical", "explainer") else 5000)
@@ -210,6 +212,11 @@ def make_package(path, role, production, report, captions, *, engine=None, previ
     if " --> " not in transcript:
         raise ValueError("Missing final spoken transcript")
     platform, kind = FORMATS[role]
+    comedy = role == "short" and bool(production.get("profile"))
+    if production.get("profile") and role == "vertical":
+        kind = FORMATS["explainer"][1]
+    if comedy:
+        kind = "standalone fictional Tamil comedy Short"
     topic = production.get("topic", {})
     seed = (topic.get("topic") if isinstance(topic, dict) else topic) or production.get("part_title")
     category = production.get("category") or (topic.get("category") if isinstance(topic, dict) else None) or production.get("theme")
@@ -231,6 +238,10 @@ def make_package(path, role, production, report, captions, *, engine=None, previ
         if not image:
             raise ValueError("Could not sample final picture")
         frames.append(studio_ai.part(image, "image/jpeg"))
+    cover = Path(path).with_suffix(".cover.jpg")
+    if role == "short" and cover.is_file():
+        frames.append(studio_ai.part(cover.read_bytes(), "image/jpeg"))
+        facts["last_image"] = "Actual proposed Shorts cover. Review its readability, subject and promise."
     engine = engine or GeminiEngine()
     def ask(prompt, task="seo"):
         raw = _generate_with_retry(engine.client, engine.model_name, [prompt, *frames],
@@ -244,9 +255,17 @@ def make_package(path, role, production, report, captions, *, engine=None, previ
         "copy their wording or claim their contents were inspected. Keep the upload unique against prior openings. "
         "Use category-specific audience intent; titles and covers must deliver on the opening. No links, inline "
         "hashtags, keyword stuffing, spoiler, artificial engagement, invented cast details or unsupported claims. "
+        "Use distinct tags for the object, subject, search intent and Tamil audience. Avoid generic reach tags. "
+        "Aim for eight distinct relevant hashtags on Shorts and five on Reels and documentaries. "
+        "Lead with the exact topic, niche and Tamil audience. Use fewer if unsupported. "
+        "Put the viewer's actual search question in the first Tamil sentence and a concrete clue "
+        "from the film in the second. Include a natural English search synonym if useful. "
+        "Reject illegible or misleading cover art. "
         "Never force a follow or subscription pitch. A genuine question is enough. For a finale, close the "
         "story without promising a next part. YouTube: important terms first, five different title angles, clear "
-        "value in first two lines, verified educational payoff; documentary gets fuller context, Short is concise. "
+        "value in first two lines; documentary gets fuller context, Short is concise. "
+        "For fiction require category 24, make clear this is a fictional comedy, do not report it as news. "
+        "For explainers promise only the demonstrated mechanism and avoid unsupported historical claims. "
         "Use 16:9 documentary concepts and 9:16 Shorts concepts, each with one focal point. "
         "Instagram: propose five different caption openings, choose the strongest for the public caption, "
         "use a story-first opening, a genuine question, "
@@ -271,10 +290,14 @@ def make_package(path, role, production, report, captions, *, engine=None, previ
         last_draft = json.loads(json.dumps(draft))
         try:
             _validate(draft, role, series, starts)
+            if comedy and draft["category_id"] != "24":
+                raise ValueError("Fiction requires entertainment classification")
             opening = draft.get("description", draft.get("caption")).strip().splitlines()[0]
             if any(opening.casefold() == p.casefold() for p in previous):
                 raise ValueError("Opening repeats previously published copy")
             draft = _public(draft, role, series, starts, sources)
+            if comedy:
+                draft["description"] = "Original fiction / கற்பனை நகைச்சுவை\n" + draft["description"]
         except (ValueError, KeyError, TypeError) as exc:
             fixes = "\nCorrect the previous draft: " + str(exc) + "\n" + json.dumps(last_draft, ensure_ascii=False)
             continue
@@ -304,7 +327,8 @@ def make_package(path, role, production, report, captions, *, engine=None, previ
 
 def upload_fields(role, package):
     if role == "vertical":
-        return dict(title=package["series"]["episode_title"], description=package["caption"],
+        title = package["series"]["episode_title"] if "series" in package else package["opening_line"]
+        return dict(title=title, description=package["caption"],
                     instagram_caption=package["caption"])
     return dict(title=package["recommended_title"], description=package["description"], tags=package["video_tags"],
                 category_id=package["category_id"])

@@ -1,5 +1,67 @@
 # Cloud studio
 
+## Cinematic 3D
+
+New studio Shorts, standalone explainer Reels and documentaries use `cinematic.py`.
+The main studio prioritizes construction solutions, agriculture, everyday products,
+vehicle mechanisms and practical engineering. Reels use the evidence-backed
+engineering profile; no fiction series state is advanced. The existing filename
+`story-production.json` is retained for compatibility with frozen bundle tooling.
+
+All three destinations use `STUDIO_POLICY.explainer_voice` (default `Charon`,
+alternative `Sulafat`). These are slots in `voices`, not promises about the
+underlying speaker. Map the selected slot to a qualified Tamil narrator. The
+policy is frozen per cycle; do not swap it during recovery. A social video is
+not a voice licence. Scheduled releases recheck the slot, the 90/100 editorial
+minimum, and a non-cartoon 3D shot and footage record for every scene.
+
+`wheel_review.py` is a separate, private camera-sampling test. In a provisioned
+Apple Silicon checkout run `HF_HUB_OFFLINE=1 temp/maya-env/bin/python wheel_review.py voice`
+then `.venv/bin/python wheel_review.py`. The synthetic Vasant read and the
+hand-directed demonstration are not an approved cloud run. The model uses
+eight evenly spaced spokes: 40 degrees clockwise per sample appears to move
+five degrees backwards; 45 degrees returns the same unmarked pattern.
+
+The writer translates each approved shot into a bounded JSON scene, not
+executable code. The worker renders it with Three.js in Chromium at 30 fps
+after speech alignment. The lighthouse is a dedicated procedural ocean,
+tower and light rig. Other scenes use modeled parts, actor rigs and moving
+cameras; the renderer cannot reconstruct arbitrary landmarks or faces.
+Inspect recognizable objects, physical contact and continuity in the complete
+AV review. Do not substitute the lighthouse for an unsupported scene.
+
+Include `assets/beacon.frag`, `animation/cinematic.js` and `cinematic.py`
+in the scheduled revision. The runtime image already installs the locked
+Three.js and Chromium dependencies. Test both sandbox slots on the new
+revision and check renderer time, writer quotas and storage before enabling
+live delivery. The older stock/Gemini pipeline is separate.
+
+The optional `eva` scene uses `orbit_motion.py` and ModernGL (tested with
+5.13.0 on macOS; a Linux worker needs an EGL OpenGL 3.3 context). Install
+and qualify the renderer in the worker image before expecting this scene
+type in the cloud. Only named pairs of astronauts in Earth orbit are
+eligible. The first approved red/blue suit assignment persists across
+shots; a later swap is rejected. The texture adapts NASA AS17-148-22727
+as an illustration, not mission footage. See `assets/SPACE.md`.
+
+`orbit_story.py speak` and `orbit_film.py` are a private two-voice
+audition, not a release path. Run the former in the offline Maya
+environment and the latter in the render environment with ModernGL.
+The film uses built-in Kayal and Siddhant personas, not the production
+voice policy. Never promote the result on the strength of a technical
+stream check alone.
+
+Set `STUDIO_INSIGHTS=true` to use seven-day results on qualified live daily
+runs. Supply `STUDIO_ANALYTICS_REFRESH_TOKEN` for YouTube Analytics and
+`STUDIO_INSTAGRAM_INSIGHTS_TOKEN` for Instagram Insights in the protected
+environment. Use read-only scopes, not upload grants. Compare
+`audience-patterns.json` with `feedback.json` on the private volume. Category
+experiments require four distinct uploads and four comparable peers, similar
+runtime, sufficient reach/views, stronger like rate and sustained viewing
+and sharing. Missing measurements do not count as zero. Reviewed descriptions
+and tags live in each frozen SEO sidecar; confirmed copy is retained in the
+journal's `content_history` under `published_copy`.
+
 ## Source-bound factual checks
 
 The factual studio checks Tamil and English narration and overlays separately.
@@ -459,9 +521,11 @@ trial runs only that sandbox, one slot per run, and exports no live manifest.
 Failed integrity checks are not treated as missing trials. Sandbox media is
 not uploaded. In a public repo, live Reel artifacts may be downloadable by
 signed-in users during the one-day retention window, even if Meta fails.
-Scheduled runs start daily at 15:30 IST; recovery checks at :17 and :47
+Scheduled checks start daily at 15:30 IST. The shared studio calendar repeats
+Reel + Short, documentary (if enabled), Reel + Short, rest. This is a production
+window, not a guarantee of release. Recovery checks at :17 and :47
 also start pods and consume resources, even when idle. Test both slots.
-Supply `PEXELS_API_KEY` or `PIXABAY_API_KEY` for licensed stock footage.
+Stock keys are not required for the studio's procedural 3D shots.
 Inspect sandbox results on the state volume. No real publication should
 be enabled until complete films, voices, reviewer performance and costs
 are verified. For live schedules only, configure `YOUTUBE_CLIENT_ID`,

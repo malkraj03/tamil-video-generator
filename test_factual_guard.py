@@ -8,6 +8,10 @@ from semantic_trial import CASES, evaluate
 
 
 class FactChecks(unittest.TestCase):
+    def test_visual_question_is_not_a_transfer_of_ownership(self):
+        self.assertFalse(conflict("இந்தக் காட்சியில் உங்களுக்கு முதலில் என்ன தெரிகிறது?", ["A dam spans the river."]))
+        self.assertTrue(conflict("உங்களுக்கு 12 புத்தகங்கள் கொடுத்தார்கள்.", ["Ravi received 12 books."]))
+
     def test_entailment_requires_both_sides_and_never_grants_release(self):
         good = {case[1] for case in CASES.values()}
         result = evaluate(lambda note, text: .99 if text in good else .01)

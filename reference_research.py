@@ -1,4 +1,4 @@
-"""Read-only evergreen reference route. Evidence text and URLs come from MediaWiki, not a model."""
+"""Read-only retrieval from MediaWiki, public institutions and indexed journal abstracts."""
 import json
 import re
 from html.parser import HTMLParser
@@ -101,6 +101,32 @@ class Paragraphs(HTMLParser):
 
 # Only fixed public endpoints, never URLs supplied by a model or a retrieved document.
 OFFICIAL = {
+    "paddy winnower": ("Tamil Nadu Agricultural University: Paddy Winnower",
+                       "https://agritech.tnau.ac.in/agricultural_engineering/agriengg_ape_threshing_paddy_winnower.html"),
+    "peanut": ("Iowa State University Extension: Growing Peanuts in the Home Garden",
+               "https://yardandgarden.extension.iastate.edu/article/1997/5-2-1997/peanuts.html"),
+    "key bridge": ("NOAA: Francis Scott Key Bridge alternate channels",
+                   "https://nauticalcharts.noaa.gov/updates/the-office-of-coast-surveys-ongoing-response-"
+                   "to-the-francis-scott-key-bridge-disaster/"),
+    "coconut": ("Library of Congress: Coconut endosperm", "https://ask.loc.gov/science/faq/308429"),
+    "panama canal": ("Panama Canal Authority: Water-saving basins",
+                     "https://pancanal.com/en/first-panama-canal-water-saving-basin-filled-testing-process-begins/"),
+    "microirrigation": ("EPA: Microirrigation", "https://www.epa.gov/watersense/microirrigation"),
+    "composting": ("EPA: Composting at home", "https://www.epa.gov/recycle/composting-home"),
+    "insulation": ("Energy Star: Air sealing and insulation", "https://www.energystar.gov/saveathome/seal_insulate"),
+    "cool roof": ("EPA: Cool roofs", "https://www.epa.gov/heatislands/using-cool-roofs-reduce-heat-islands"),
+    "green roof": ("EPA: Green roofs", "https://www.epa.gov/heatislands/using-green-roofs-reduce-heat-islands"),
+    "heat pump": ("Energy Star: Air source heat pumps", "https://www.energystar.gov/products/air_source_heat_pumps"),
+    "hydraulic": ("OpenStax, Rice University: Pascal's Principle and Hydraulics",
+                  "https://openstax.org/books/university-physics-volume-1/pages/14-3-pascals-principle-and-hydraulics"),
+    "kallanai": ("Thanjavur District: Grand Anicut Canal",
+                 "https://thanjavur.nic.in/tourist-place/grand-anicut-canal/"),
+    "brihadisvara": ("Thanjavur District: Big Temple",
+                     "https://thanjavur.nic.in/tourist-place/big-brihadeeshwara-temple/"),
+    "kanchipuram": ("Kancheepuram District: GI silk saris",
+                    "https://kancheepuram.nic.in/about-district/gi-tag-product-kancheevaram-silks-and-sarees/"),
+    "parboiling": ("Tamil Nadu Agricultural University: Rice processing",
+                   "https://agritech.tnau.ac.in/postharvest/pht_cereal_rice_processing.html"),
     "tides": ("NOAA: What are tides?", "https://oceanservice.noaa.gov/facts/tides.html"),
     "ocean": ("NOAA: Why is the ocean salty?", "https://oceanservice.noaa.gov/facts/whysalty.html"),
     "moon": ("NASA: Moon Facts", "https://science.nasa.gov/moon/facts/"),
@@ -146,7 +172,8 @@ def fetch_pages(query, *, expanded=False, question=None):
         record("RESEARCH_PROVIDER_UNAVAILABLE", original_query=safe_text(query))
         raise requests.RequestException("No MediaWiki response")
     if not expanded:
-        for word in terms(query):
+        words = terms(query)
+        for word in [" ".join(pair) for pair in zip(words, words[1:])] + words:
             if word not in OFFICIAL:
                 continue
             title, url = OFFICIAL[word]
@@ -173,6 +200,46 @@ def fetch_pages(query, *, expanded=False, question=None):
     record("RETRIEVED", original_query=safe_text(query), expanded_queries=[safe_text(q) for q in variants],
            pages_retrieved=len(pages), usable_sentences=sum(len(p["sentences"]) for p in ranked))
     return ranked
+
+
+def journal_pages(subject):
+    """Retrieve abstracts, not generated summaries. Keep DOI links on a single host."""
+    data = _get("https://api.openalex.org/works", search=subject, per_page=4,
+                filter="type:article,is_retracted:false,has_abstract:true,language:en",
+                select="title,doi,primary_location,abstract_inverted_index,is_retracted").json()
+    pages = []
+    for article in data["results"][:4]:
+        source = (article.get("primary_location") or {}).get("source") or {}
+        url = article.get("doi") or ""
+        if (article.get("is_retracted") is not False or source.get("type") != "journal"
+                or not re.fullmatch(r"https://doi\.org/10\.\d{4,9}/[^\s<>]+", url)
+                or not article.get("title")):
+            continue
+        words = [(pos, word) for word, positions in (article.get("abstract_inverted_index") or {}).items()
+                 for pos in positions]
+        ordered = sorted(words)
+        if not ordered or any(i != pos for i, (pos, _) in enumerate(ordered)):
+            continue
+        abstract = " ".join(word for _, word in ordered)
+        if not re.search(r"retract(?:ed|ion)|withdrawn", article["title"], re.I):
+            pages.append(dict(url=url, title=article["title"], scholarly=True,
+                              sentences=list(sentences(abstract))))
+    return pages
+
+
+def short_pages(subject):
+    # Use the institution's own English title to disambiguate a one-word lookup.
+    if subject.casefold() in OFFICIAL:
+        subject = subject + " " + OFFICIAL[subject.casefold()][0].split(": ")[-1]
+    pages = fetch_pages(subject)
+    if any(p.get("official") for p in pages):
+        return pages
+    try:
+        research = journal_pages(subject)
+    except (requests.RequestException, KeyError, TypeError, ValueError, AttributeError):
+        record("JOURNAL_LOOKUP_UNAVAILABLE")
+        return pages
+    return rank_pages(research + pages, subject)
 
 
 def select_notes(raw, pages):

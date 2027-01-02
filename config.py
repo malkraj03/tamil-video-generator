@@ -98,9 +98,9 @@ INSTAGRAM_SERIES_FILE = STATE_DIR / "instagram_series_state.json"
 INSTAGRAM_MIN_PARTS = 8
 INSTAGRAM_MAX_PARTS = 10
 INSTAGRAM_REEL_MIN_SECS = 45
-INSTAGRAM_REEL_MAX_SECS = 75
+INSTAGRAM_REEL_MAX_SECS = 180
 SHORT_MIN_SECS = 35
-SHORT_MAX_SECS = 60
+SHORT_MAX_SECS = 180
 EDITORIAL_MIN_SCORE = 8.5
 AV_MIN_SCORE = 9
 SEO_MIN_SCORE = 9
@@ -120,10 +120,11 @@ VIDEO_HEIGHT = 1080
 VIDEO_FPS = 30
 VIDEO_TARGET_DURATION_MINS = 7
 LONG_OUTRO_SECONDS = 2
+PICTURE_VERSION = "cinematic-3d-4-clean"
 # Spend more bits on moving detail than on simple title cards.
-DELIVERY_VIDEO_PARAMS = ["-crf", "18", "-maxrate", "12M", "-bufsize", "24M",
+DELIVERY_VIDEO_PARAMS = ["-crf", "17", "-maxrate", "18M", "-bufsize", "36M",
                          "-pix_fmt", "yuv420p", "-movflags", "+faststart"]
-VIDEO_MIN_DURATION_SECS = 360
+VIDEO_MIN_DURATION_SECS = 5 * 60
 VIDEO_MAX_DURATION_SECS = 600
 # Publishing requires moving footage for every narrated shot.
 REQUIRE_MOTION_FOOTAGE = True
@@ -146,6 +147,7 @@ THUMB_WIDTH = 1280
 THUMB_HEIGHT = 720
 
 # ── Content categories (rotated daily) ───────────────────────
+PRACTICAL_CATEGORIES = ("Construction", "Agriculture", "Everyday products", "Vehicles", "Engineering")
 CONTENT_CATEGORIES = [
     "Tamil History",
     "Indian History",

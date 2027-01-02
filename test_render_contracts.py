@@ -18,8 +18,15 @@ from caption_engine import caption_pages, translate_captions, write_srt
 from tts_engine import SentenceAudio, TTSEngine, _master_voice
 from visual_engine import require_motion_coverage, require_motion_source, _pick_best_video_file
 from natural_speech import GeminiNarrator, delivery_style, select_narration_profile
+from render_review import playback_proxies
 from shorts_engine import _vertical_caption_pages
+from video_engine import _camera_filter
 from resilience import RejectedOutput, WaitingForProvider
+
+
+def director_response(scenes):
+    return json.dumps(dict(shots=[dict(scene=i, action=s["narration"], aligned=True,
+        visual_value=True, animation=True, transition=True, language=True, fix="") for i,s in enumerate(scenes)]))
 
 
 class RenderContracts(unittest.TestCase):
@@ -27,6 +34,18 @@ class RenderContracts(unittest.TestCase):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.enterContext(patch("model_routing.STATE_DIR", Path(directory.name)))
+
+    def test_stereo_pass_cannot_hide_a_clipped_fold_down(self):
+        def result(lufs, peak):
+            return SimpleNamespace(stderr=json.dumps(dict(input_i=str(lufs), input_tp=str(peak))))
+
+        for name, index in (("tv_mono", 1), ("phone_mono", 2)):
+            readings = [result(-15.48, -1.73), result(-18.68, -2.5), result(-19.85, -2.3)]
+            readings[index] = result(-19, .13)
+            with self.subTest(name=name), patch("render_review.subprocess.run", side_effect=readings), \
+                    self.assertRaisesRegex(ValueError, name):
+                playback_proxies("test.mp4")
+
     def test_recognized_speech_keeps_silence_and_rejects_wrong_transcript(self):
         from caption_engine import _aligned_cues
         sa = SentenceAudio("இது ஒரு test", Path("unused"), 2, 0, "Hook", gap_after_s=.2)
@@ -79,6 +98,7 @@ class RenderContracts(unittest.TestCase):
         from render_review import review_export
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)/"vertical.mp4"
+            path.write_bytes(b"review fixture")
             captions = path.with_suffix(".ta.srt")
             captions.write_text("test")
             files = Mock()
@@ -148,24 +168,28 @@ class RenderContracts(unittest.TestCase):
         from datetime import date
         from editorial_review import CRITERIA
         from fact_short import BEATS, _produce_topic
-        topic = dict(category="Science", evidence=[{"note": "fixture"}], sources=["https://example.org"])
+        urls = ["https://example.org", "https://example.net"]
+        topic = dict(category="Science", evidence=[dict(note=f"Example mechanism {word}.", sources=[url])
+                     for word,url in zip(("opens", "moves"), urls)], sources=urls)
+        questions = ["எப்படி இது?", "ஏன் இங்கே?", "அடுத்து என்ன?", "என்ன தெரிகிறது?", "புரிந்ததா?"]
         scenes = []
         for i, beat in enumerate(BEATS):
             scene = dict.fromkeys(("visual_prompt", "camera", "visual_style", "visual_query",
                                    "overlay_text", "music", "sound_effect", "transition"), "direction")
-            scenes.append(dict(scene, beat=beat, duration_seconds=3, narration=f"எப்படி {i}?", evidence_ids=[0]))
-        sheet = dict(topic="Example", why_interesting="Puzzle", hooks=["எப்படி 0!", "Why?", "Which?"],
+            scenes.append(dict(scene, beat=beat, duration_seconds=3, narration=questions[i], evidence_ids=[0,1]))
+        sheet = dict(topic="Example", why_interesting="Puzzle", hooks=["எப்படி இது!", "Why?", "Which?"],
                      titles=["A", "B", "C"], part_title="B", thumbnail_text="A clue", caption="Example",
                      hashtags=["Science"], scenes=scenes)
         bad = dict(sheet, scenes=[*scenes[:-1], dict(scenes[-1], beat="surprise")])
         good = dict(scores=dict.fromkeys(CRITERIA, 9), fixes=[], warnings=[], unsupported_claims=[])
         engine = SimpleNamespace(client=None, model_name="fixture", fallback_models=[])
+        checks = dict(checks=[dict(scene=i, status="supported", issues=[], sources=[0,1]) for i in range(len(scenes))])
         with patch("fact_short._generate_with_retry", side_effect=[json.dumps(bad), json.dumps(sheet)]) as ask, \
-                patch("editorial_review.request", return_value=json.dumps(good)) as audit, \
+                patch("editorial_review.request", side_effect=[json.dumps(good), json.dumps(checks), director_response(scenes)]) as audit, \
                 patch("fact_short._render", side_effect=lambda script: script):
             result = _produce_topic(engine, topic, date.today(), {})
         self.assertIn("Expected ordered beats", ask.call_args.args[2])
-        reviewed = json.loads(audit.call_args.args[1].split("\nDATA:")[1])[-1]
+        reviewed = json.loads(audit.call_args_list[0].args[1].split("\nDATA:")[1])[-1]
         self.assertEqual(reviewed["scenes"], result["scenes"])
         self.assertEqual(reviewed["hooks"][0], scenes[0]["narration"])
         self.assertEqual(reviewed["scenes"][0]["duration_seconds"], 1.5)
@@ -189,7 +213,7 @@ class RenderContracts(unittest.TestCase):
                                    lambda s: _check_directed_episode(json.dumps(s), 1), factual=False)
         replies = [weak, edit("One "), weak, edit("Two ")]
         with patch("editorial_review.can_revise_vertical", return_value=True):
-            with patch("editorial_review.request", side_effect=replies + [json.dumps(good)]):
+            with patch("editorial_review.request", side_effect=replies + [json.dumps(good), director_response(pilot["scenes"])]):
                 result = review()
             self.assertTrue(pilot_motion.matches(result))
             self.assertEqual(result["scenes"][0]["camera"], pilot["scenes"][0]["camera"])
@@ -288,6 +312,25 @@ class RenderContracts(unittest.TestCase):
             self.assertEqual(engine.used_topics, ["old lead", question])
             with self.assertRaisesRegex(RejectedOutput, "Current-event"):
                 engine.reference_first_short("Trending Topics")
+
+    def test_pitch_guides_question_but_cannot_supply_its_own_answer(self):
+        from gemini_engine import GeminiEngine
+        from reference_research import InsufficientResearch
+
+        engine = GeminiEngine.__new__(GeminiEngine)
+        engine.model_name, engine.fallback_models, engine.client = "primary", [], Mock()
+        engine.used_topics = []
+        pages = [dict(title=f"Page {i}", url=f"https://example.org/{i}",
+                      sentences=[f"Canal location {i}.", f"Opening year {i}."]) for i in (1, 2)]
+        pitch = dict(concept="Why does the boat rise?", visual="boat passing a fixed stripe",
+                     ending="UNVERIFIED_ANSWER")
+        with patch("gemini_engine.fetch_pages", return_value=pages), \
+                patch("gemini_engine._generate_with_retry", return_value="NONE") as ask, \
+                self.assertRaises(InsufficientResearch):
+            engine.reference_first_short("Engineering", subject_hint="canal lock", pitch=pitch)
+        self.assertIn(pitch["visual"], ask.call_args_list[0].args[2])
+        self.assertNotIn(pitch["ending"], ask.call_args_list[0].args[2])
+        self.assertFalse(engine.used_topics)
 
     def test_research_uses_grounding_links_not_the_generated_bibliography(self):
         from unittest.mock import Mock
@@ -535,16 +578,35 @@ class RenderContracts(unittest.TestCase):
         self.assertEqual([item.section for item in result], ["Hook", "Introduction"])
         self.assertEqual(result[-1].gap_after_s, 0)
         self.assertEqual(answer.gap_after_s, .3)
-        self.assertFalse(_complete_opening([hook, line("Introduction", 45)]))
+        self.assertEqual(len(_complete_opening([hook, line("Introduction", 75)])), 2)
+        self.assertFalse(_complete_opening([hook, line("Introduction", 165)]))
         self.assertFalse(_complete_opening([hook]))
 
-    def test_streamed_render_keeps_caption_timing_across_shots_and_matching_audio(self):
-        from PIL import Image
+    def test_camera_moves_preserve_frame_count_and_screen_direction(self):
+        # A white marker near the left edge travels left on a push or rightward pan.
+        def displacement(move):
+            camera = _camera_filter({"direction": {"camera": move + ": detail"}}, 31, 10)
+            raw = subprocess.check_output([
+                "ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=black:s=320x48:r=10:d=3.1",
+                "-vf", "drawbox=x=60:y=0:w=12:h=48:color=white:t=fill" + camera,
+                "-pix_fmt", "gray", "-f", "rawvideo", "-"])
+            self.assertEqual(len(raw), 31 * 320 * 48)
+            def marker(row):
+                return next(i for i, value in enumerate(row) if value > 128)
+            return marker(raw[-320:]) - marker(raw[:320])
+
+        self.assertEqual(displacement("locked"), 0)
+        for move in ("push in", "pan right"):
+            self.assertLess(displacement(move), -4)
+        for move in ("pull back", "pan left"):
+            self.assertGreater(displacement(move), 4)
+
+    def test_streamed_render_keeps_clean_picture_across_shots_and_matching_audio(self):
         from video_engine import VideoEngine
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             source = root / "footage.mp4"
-            subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=320x180:r=25",
+            subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=white:s=320x180:r=25",
                             "-t", "0.4", "-c:v", "libx264", str(source)], check=True)
             with (root / "check_combined.mp3").open("wb") as f:
                 Sine(220).to_audio_segment(duration=2000).export(f, format="mp3")
@@ -553,12 +615,8 @@ class RenderContracts(unittest.TestCase):
             sa = SentenceAudio("test", root / "unused", 2, 0, "Hook",
                                "one two three four five six seven eight nine ten eleven twelve", 0,
                                shot_weights=((0, 1), (1, 1)))
-            def overlay(page, theme):
-                img = Image.new("RGBA", (320, 180))
-                img.paste("red" if page.sentence.startswith("one") else "blue", (0, 0, 32, 32))
-                return img
             with patch("video_engine.TEMP_DIR", root), patch("video_engine.AUDIO_DIR", root), \
-                    patch("video_engine.VIDEO_DIR", root), patch.object(engine, "_make_subtitle_overlay", side_effect=overlay), \
+                    patch("video_engine.VIDEO_DIR", root), \
                     patch("video_engine.dialogue_mix", side_effect=lambda voice, *_: voice):
                 out = engine.compose([sa], [], [], "check", "check", [source, source])
             streams = json.loads(subprocess.check_output(["ffprobe", "-v", "error", "-show_streams",
@@ -566,10 +624,10 @@ class RenderContracts(unittest.TestCase):
             self.assertEqual([s["codec_name"] for s in streams], ["h264", "aac"])
             for stream in streams:
                 self.assertAlmostEqual(float(stream["duration"]), 4, delta=.05)
-            for t, dominant in (("0.5", 0), ("1.2", 0), ("1.8", 2)):
-                pixel = subprocess.check_output(["ffmpeg", "-v", "error", "-ss", t, "-i", str(out),
-                    "-frames:v", "1", "-vf", "crop=2:2:8:8", "-pix_fmt", "rgb24", "-f", "rawvideo", "-"])
-                self.assertGreater(pixel[dominant], 200)
+            for t in ("0.5", "1.2", "1.8"):
+                frame = subprocess.check_output(["ffmpeg", "-v", "error", "-ss", t, "-i", str(out),
+                    "-frames:v", "1", "-pix_fmt", "rgb24", "-f", "rawvideo", "-"])
+                self.assertGreater(min(frame), 245)
 
     def test_incomplete_revision_is_withheld_before_render(self):
         from gemini_engine import GeminiEngine
@@ -893,6 +951,15 @@ class RenderContracts(unittest.TestCase):
         self.assertAlmostEqual(sum(d for _, d in pages), 4)
         self.assertEqual((pages[0], pages[-1]), (original[0], original[-1]))
         self.assertEqual(caption_pages(sa), original)
+
+    def test_caption_does_not_hold_one_word_for_half_a_sentence(self):
+        text = "வண்டி முன்னாடி போகுது. சக்கரம் மட்டும் ஏன் பின்னாடி சுத்துற மாதிரி தெரியுது?"
+        sa = SentenceAudio(text, Path("fixture.wav"), 4, 0, "Explanation", gap_after_s=0,
+                           spoken_cues=[dict(text=text, en="Why?", start=0, end=4)])
+        pages = _vertical_caption_pages(sa, 1080)
+        self.assertEqual(pages[0][0], "வண்டி முன்னாடி போகுது.")
+        self.assertLess(pages[0][1], pages[1][1])
+        self.assertEqual(" ".join(line for line, _ in pages), text)
 
     def test_caption_pages_preserve_every_word(self):
         text = " ".join(f"word{i}" for i in range(31))

@@ -6,6 +6,12 @@
 !requirements-cloud.txt
 !config.json
 !assets/
+!assets/beacon.frag
+!assets/orbit.vert
+!assets/orbit.frag
+!assets/blue-marble.jpg
+!assets/lunar-face.jpg
+!assets/orbital-sky.jpg
 !assets/fonts/
 !assets/fonts/**
 !animation/

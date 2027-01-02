@@ -6,15 +6,29 @@ from functools import lru_cache
 
 import skia as sk
 
+import night_ink
+import tea_stage
+from courtyard_art import CourtyardArt, PROPS
 from film_art import Art, ease, gradient
 from resilience import RejectedOutput
 
-SETS = ("courtyard", "workbench", "night", "cinema", "cutaway")
+SETS = ("courtyard", "courtyard_dusk", "workbench", "night", "cinema", "cutaway", "tea_stall", "moon_lane")
+CAST = {"shopkeeper": "lead", "night_spirit": "visitor"}
+GEARS = {"drive_gear": 12, "driven_gear": 24}
+COMEDY_RIGS = """
+For a village comedy you can stage a two-person conversation in set tea_stall.
+Use art shopkeeper for the bearded adult male lead, night_spirit for a glowing female visitor.
+Their origin is between their eyes; use scale 0.50, y=350, lead x=150 and visitor x=396.
+Use expressive head tilts and movement toward or away from the action. Reuse each by name.
+The current speaker alone talks. Keep the important returning prop a separate named layer.
+Do not use these rigs for other identities. The foreground counter begins at y=540.
+"""
 CAMERAS = ("locked", "push", "pull", "track", "tilt")
 LAYER = {
     "name": {"type": "STRING"},
     "art": {"type": "STRING"},
-    "poses": {"type": "ARRAY", "items": {"type": "ARRAY", "items": {"type": "NUMBER"}}},
+    "poses": {"type": "ARRAY", "minItems": 2, "maxItems": 6,
+              "items": {"type": "ARRAY", "minItems": 4, "maxItems": 4, "items": {"type": "NUMBER"}}},
 }
 SCHEMA = {
     "type": "OBJECT",
@@ -32,8 +46,21 @@ SCHEMA = {
 BRIEF = """
 Direct an ORIGINAL illustrated motion film, not stock footage. For each scene add a motion object
 {set,move,layers}. Set is courtyard (Tamil fields and plaster wall), workbench (timber tabletop),
-night (stars), cinema (Third Bell auditorium) or cutaway (warm paper). Move is locked, push, pull,
+courtyard_dusk (same house at dusk), night (stars), cinema (auditorium), tea_stall or cutaway (warm paper).
+Use the following named art strings instead of approximating these props with basic shapes:
+clay_pot or cut_pot (same empty clay vessel, outside or open cross section, centre pivot, 300x276);
+tomato (64x58); paddy (golden rice stalk bundle 140x160); oil_lamp (lit earthen lamp 98x90).
+For a cited external gear reduction ONLY, use drive_gear then driven_gear as adjacent layers.
+Use two poses [180,360,1,0] to [180,360,1,360] for the small 12-tooth wheel and two
+[360,360,1,0] poses for the large 24-tooth wheel. The renderer locks their centres and
+turns the large wheel backwards half as far. Do not add a second independent drive.
+Match the scale of hands and props; use the cutaway only to show a narrated interior.
+Switch from clay_pot to cut_pot under a distinct layer name. Light flicker is not an action.
+Move is locked, push, pull,
 track or tilt. Prefer a locked master with real movement, then a closer view of the cause.
+Open mid-action on a telling detail, pull out to reveal its surroundings, then cut
+on movement to the consequence. For a push, keep the clue near centre and separate
+its silhouette from the background. Use track to follow travel, not as idle drift.
 Use one visual language: warm gouache shapes, restrained texture, consistent upper-right light,
 elliptical rims, contrast at contact. Make the story readable on mute. Carry objects, costume,
 location, hand and screen direction across cuts. Stage setup, action, visible consequence and hold.
@@ -117,12 +144,36 @@ def compile_scene(scene, library):
             raise RejectedOutput("Undefined or changed recurring illustration: " + name)
         if not isinstance(poses, list) or not 2 <= len(poses) <= 6 or not all(map(_pose_ok, poses)):
             raise RejectedOutput("Use 2–6 bounded poses [x,y,scale,degrees]")
-        detail += 8 if art in ("farmer", "hand") else len(parse_art(art))
+        if art in CAST and scene.get("speaker") not in CAST.values():
+            raise RejectedOutput("Dialogue rig requires a known fictional speaker")
+        comic = art in night_ink.ACTORS or art == "ink_bus"
+        detail += 8 if comic or art in CAST or art in PROPS or art in GEARS or art in ("farmer", "hand") else len(parse_art(art))
         layers.append({"art": art, "poses": poses})
+        if art in night_ink.ACTORS:
+            if (not isinstance(scene.get("characters"), list) or name not in scene["characters"]
+                    or any(row["art"] == art for row in layers[:-1])
+                    or any(key != name and value == art for key, value in library.items())):
+                raise RejectedOutput("Comic actor needs one matching cast identity")
+            layers[-1]["speaking"] = scene.get("speaker") == name
+        if art in CAST:
+            layers[-1]["speaking"] = scene["speaker"] == CAST[art]
         if name.startswith("held:"):
             if len(layers) < 2 or layers[-2]["art"] != "farmer":
                 raise RejectedOutput("Held prop must follow its actor")
             layers[-2]["grip"] = poses
+    gears = [i for i, layer in enumerate(layers) if layer["art"] in GEARS]
+    if gears:
+        if (len(gears) != 2 or gears[1] != gears[0]+1
+                or [layers[i]["art"] for i in gears] != list(GEARS)):
+            raise RejectedOutput("Expected one meshing drive and driven gear pair")
+        driver, follower = (layers[i] for i in gears)
+        x, y, scale, _ = driver["poses"][0]
+        if any(p[:3] != [x, y, scale] for p in driver["poses"]):
+            raise RejectedOutput("Gear axle cannot drift")
+        # Equal circular pitch. Half a tooth of phase puts a gap opposite a tooth.
+        follower["poses"] = [[x + 180*scale, y, scale, 7.5-p[3]/2] for p in driver["poses"]]
+        if not all(map(_pose_ok, follower["poses"])):
+            raise RejectedOutput("Driven gear outside drawing bounds")
     if detail < 8:
         raise RejectedOutput("Illustration lacks detail")
     return {"set": motion["set"], "move": motion["move"], "layers": layers}
@@ -136,6 +187,12 @@ def interpolate(poses, u):
 
 
 def background(a, setting, clock):
+    if setting == "moon_lane":
+        night_ink.lane(a, clock)
+        return
+    if setting == "tea_stall":
+        tea_stage.stall(a, clock)
+        return
     if setting == "cinema":
         a.theatre(clock)
         return
@@ -164,7 +221,7 @@ def background(a, setting, clock):
                 )
             a.oval("89472743", i * 239 % 600, y + 71, 49, 9, w=2)
         return
-    if setting == "courtyard":
+    if setting in ("courtyard", "courtyard_dusk"):
         a.box(gradient(0, 56, 0, 535, "6abed1", "d8efde"), -100, -100, 780, 619)
         for x, y in ((370, 180), (466, 224)):
             x += 4 * math.sin(clock * 0.3)
@@ -216,6 +273,10 @@ def background(a, setting, clock):
     for i in range(176):
         x, y = i * 127 % 680 - 60, i * 83 % 1050 - 50
         a.path("88432424", (x, y), (x + 6, y - 2, x + 12, y), w=1)
+    if setting == "courtyard_dusk":
+        a.box(gradient(0, 0, 0, 940, "110e3be0", "28214fac", "211a3ecf"), -200, -200, 940, 1360)
+        a.oval("fff0bf", 382, 183, 22)
+        a.glow(382, 183, 83, "ffdeac", .37)
 
 
 def hand(a):
@@ -297,7 +358,7 @@ def farmer(a, u, clock, walking, grip):
             a.oval("b56039", -5, 0, 18, 9)
 
 
-def draw(a, shot, u, clock, *, isolate=False):
+def draw(a, shot, u, clock, *, isolate=False, level=0):
     """Isolation pass removes camera, environment and idle loops for motion checks."""
     move = shot["move"]
     p = ease(u)
@@ -308,21 +369,33 @@ def draw(a, shot, u, clock, *, isolate=False):
         a.box("303030", 0, 0, 540, 960)
     else:
         with a.at(270 + dx * 0.38, 390 + dy * 0.38, 1 + (scale - 1) * 0.55), a.at(-270, -390):
+            # Pull focus onto the actors as the camera closes in. Keep technical
+            # drawings sharp, and clamp the blur so frame edges stay opaque.
+            focus = scale > 1.005 and shot["set"] not in ("cutaway", "workbench")
+            if focus:
+                sigma = (scale - 1) * 15
+                paint = sk.Paint()
+                paint.setImageFilter(sk.ImageFilters.Blur(sigma, sigma, sk.TileMode.kClamp))
+                a.c.saveLayer(None, paint)
             background(a, shot["set"], clock)
+            if focus:
+                a.c.restore()
     with a.at(270 + dx, 390 + dy, scale), a.at(-270, -390):
-        if isolate or shot["set"] not in ("courtyard", "workbench"):
-            _actors(a, shot, u, clock, isolate)
+        if isolate or shot["set"] not in ("courtyard", "courtyard_dusk", "workbench"):
+            _actors(a, shot, u, clock, isolate, level)
+            if not isolate and shot["set"] == "tea_stall":
+                tea_stage.counter(a, clock, 0)
             return
         # Reuse the exact posed silhouettes so the prop and both hands share one shadow.
         recorder = sk.PictureRecorder()
         canvas = recorder.beginRecording(sk.Rect.MakeLTRB(-600, -600, 1140, 1560))
-        _actors(Art(canvas), shot, u, clock, False)
+        _actors(Art(canvas), shot, u, clock, False, level)
         picture = recorder.finishRecordingAsPicture()
         shadow = sk.Paint()
         shadow.setColorFilter(sk.ColorFilters.Blend(0x64342442, sk.BlendMode.kSrcIn))
         shadow.setImageFilter(sk.ImageFilters.Blur(2, 2))
         with a.at(0, 0):
-            if shot["set"] == "courtyard":
+            if shot["set"] in ("courtyard", "courtyard_dusk"):
                 a.c.clipRect(sk.Rect.MakeLTRB(-100, 116, 305, 519))
                 a.c.translate(-68, 72)
                 a.c.scale(0.96, 0.9)
@@ -332,12 +405,42 @@ def draw(a, shot, u, clock, *, isolate=False):
         a.c.drawPicture(picture)
 
 
-def _actors(a, shot, u, clock, isolate):
+def _gear(a, teeth):
+    radius = 5*teeth
+    rim = "ffbe5d" if teeth == 12 else "70cbd0"
+    a.oval("152d3a", 0, 0, radius-8)
+    for j in range(teeth):
+        with a.at(0, 0, 1, j*360/teeth):
+            a.path(rim, (radius-12,-8), (radius+8,-5), (radius+8,5), (radius-12,8))
+    a.oval(rim, 0, 0, radius-14, w=9)
+    for angle in range(0, 360, 60):
+        with a.at(0, 0, 1, angle):
+            a.path(rim, (0,0), (radius-16,0), w=9)
+    a.oval("fff3cc", 0, 0, 15)
+    a.oval("233441", 0, 0, 8)
+    a.oval("ff5535", radius-15, 0, 8)
+    a.oval("fff8de", radius-15, 0, 8, w=2)
+
+
+def _actors(a, shot, u, clock, isolate, level):
     for layer in shot["layers"]:
         poses, art = layer["poses"], layer["art"]
         x, y, size, angle = interpolate(poses, u)
         with a.at(x, y, size, angle):
-            if art == "hand":
+            if art in GEARS:
+                _gear(a, GEARS[art])
+            elif art == "ink_bus":
+                night_ink.bus(a)
+            elif art in night_ink.ACTORS:
+                talk = level if layer["speaking"] and not isolate else 0
+                night_ink.actor(a, art == "ink_passenger", 0 if isolate else clock, talk,
+                                0 if isolate else min(1, abs(angle)/12))
+            elif art in PROPS:
+                CourtyardArt(a.c).prop(art, 0 if isolate else clock)
+            elif art in CAST:
+                talk = level if layer["speaking"] and not isolate else 0
+                tea_stage.actor(a, art == "night_spirit", 0 if isolate else clock, talk, 0, 0)
+            elif art == "hand":
                 hand(a)
             elif art == "farmer":
                 grip = (93, -169)

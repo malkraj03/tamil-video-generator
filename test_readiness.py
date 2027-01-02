@@ -1,6 +1,7 @@
 """Offline scheduled-worker rehearsal: no provider access or publication."""
 import hashlib
 import json
+import math
 import os
 import subprocess
 import sys
@@ -132,7 +133,8 @@ class ReadinessTests(unittest.TestCase):
                 patch.object(delivery, "validate_subtitles"), \
                 patch("fact_short.produce", return_value=(source, dict(part_title="test", caption="test",
                       thumbnail_text="How?", hashtags=[]))), patch.object(delivery, "validate"), \
-                patch.object(delivery, "video_covers"), patch.object(delivery, "review_export", return_value=report), \
+                patch.object(delivery, "video_covers", side_effect=lambda v,h,p,l: p.write_bytes(b"cover")), \
+                patch.object(delivery, "review_export", return_value=report), \
                 patch.object(delivery, "make_package", return_value=package), patch.object(delivery, "send_reel") as ig, \
                 patch.object(delivery, "YouTubeUploader") as yt:
             with budget.ledger() as state:
@@ -148,6 +150,10 @@ class ReadinessTests(unittest.TestCase):
             self.assertFalse((self.root/"staging-validation.json").exists())
             plan = delivery.read(bundle/"plan.json")
             self.assertEqual(delivery.approved_hash(plan, "short"), digest(source))
+            (bundle/"short.cover.jpg").write_bytes(b"wrong image")
+            with self.assertRaisesRegex(ValueError, "cover"):
+                delivery.approved_hash(plan, "short")
+            (bundle/"short.cover.jpg").write_bytes(b"cover")
             (bundle/"short.en.srt").write_text("replaced")
             with self.assertRaisesRegex(ValueError, "sidecar"):
                 delivery.approved_hash(plan, "short")
@@ -261,6 +267,15 @@ class ReadinessTests(unittest.TestCase):
         scene.update(location="cinema", characters=["Ravi"])
         self.assertIsNone(motion.character_plan(episode))
 
+    def test_lunar_marker_points_to_earth_only_when_locked_throughout_orbit(self):
+        for step in range(37):
+            x, y, angle = science_motion.orbit_pose(step / 36)
+            radians = math.radians(angle)
+            # Project the local left-facing marker onto the direction to Earth.
+            self.assertAlmostEqual((x*math.cos(radians)+y*math.sin(radians))/math.hypot(x,y), 1)
+        x, _, angle = science_motion.orbit_pose(.5, synchronous=False)
+        self.assertLess(x*math.cos(math.radians(angle)), 0)
+
     def test_lunar_diagram_needs_explicit_direction_and_cited_evidence(self):
         scene = dict(visual_query="moon synchronous rotation", visual_style="diagram",
                      narration="நிலவு", evidence_ids=[0])
@@ -290,6 +305,20 @@ class ReadinessTests(unittest.TestCase):
         pot["poses"][-1][0] = 410
         with self.assertRaisesRegex(ValueError, "out of reach"):
             motion.directed_plan([scene])
+
+    def test_animated_dialogue_only_moves_the_current_speakers_mouth(self):
+        layers = [dict(name="owner", art="shopkeeper", poses=[[145, 360, .5, 0], [172, 390, .5, 6]]),
+                  dict(name="ghost", art="night_spirit", poses=[[392, 345, .5, 0], [359, 322, .5, -3]])]
+        scene = dict(narration="டீ போடட்டுமா?", speaker="lead",
+                     motion=dict(set="tea_stall", move="locked", layers=layers))
+        for speaker, levels in (("lead", [.8, 0]), ("visitor", [0, .8])):
+            shot = motion.directed_plan([dict(scene, speaker=speaker)])[0][0][0]
+            surface = motion.sk.Surface(108, 192)
+            with patch("illustration.tea_stage.actor") as actor:
+                motion.pose(motion.Art(surface.getCanvas()), shot, .2, .5, 5, .8)
+            self.assertEqual([call.args[3] for call in actor.call_args_list], levels)
+        with self.assertRaisesRegex(ValueError, "fictional speaker"):
+            motion.directed_plan([dict(scene, speaker=None)])
 
     def test_vertical_direction_rejects_stock_only_camera_only_and_hidden_motion(self):
         with self.assertRaisesRegex(ValueError, "no stock"):
@@ -362,21 +391,20 @@ class ReadinessTests(unittest.TestCase):
             os.environ["PERFORMANCE_SNAPSHOT"] = json.dumps(dict(current=current, history=history[:2]))
             self.assertFalse(creative_hint("Instagram", "episodic Reel", "mystery"))
 
-    def test_real_vertical_composite_preserves_silence_and_first_frame(self):
+    def test_real_vertical_composite_keeps_cues_and_cards_off_picture(self):
         path = self.root/"motion.mp4"
         subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i",
-                        "testsrc2=size=270x480:rate=24:duration=1", "-c:v", "libx264", str(path)], check=True)
-        audio = SentenceAudio("எப்படி?", path, 9, 0, "Hook", gap_after_s=0,
+                        "color=white:size=270x480:rate=24:duration=2", "-c:v", "libx264", str(path)], check=True)
+        audio = SentenceAudio("எப்படி?", path, 2, 0, "Hook", gap_after_s=0,
                               spoken_cues=[dict(start=.2, end=1.5, text="எப்படி?", en="How?")])
         with patch.object(vertical, "TEMP_DIR", self.root):
             clip = vertical._vertical_narration_clip([path], audio, vertical._THEMES[0], 1080, 1920,
-                                                    scenes=[dict(beat="hook", camera="pan left")], opening="எப்படி?")
+                                                    scenes=[dict(beat="hook", overlay_text="எப்படி?")], synchronized=[0])
             try:
-                self.assertEqual(clip.duration, 9)
-                first, caption, later = [clip.get_frame(t) for t in (0, 1, 6)]
-                self.assertEqual(first.shape, (1920, 1080, 3))
-                self.assertTrue((first[250:380] != later[250:380]).any())
-                self.assertTrue((first[1150:1360] != caption[1150:1360]).any())
-                self.assertEqual(clip.get_frame(4).shape, first.shape)
+                self.assertEqual(clip.duration, 2)
+                for t in (0, 1, 1.8):
+                    frame = clip.get_frame(t)
+                    self.assertEqual(frame.shape, (1920, 1080, 3))
+                    self.assertGreater(frame.min(), 245)
             finally:
                 clip.close()

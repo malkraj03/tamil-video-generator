@@ -8,6 +8,7 @@ on:
       - speech_rehearsal.py
       - requirements-speech.txt
       - studio_media.py
+      - tamil_delivery.py
       - scripts/cloud_models.py
       - speech_verification.py
       - tamil_asr_probe.py

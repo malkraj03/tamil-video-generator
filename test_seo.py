@@ -28,6 +28,16 @@ def fixture(role, series):
 
 
 class SeoTests(unittest.TestCase):
+    def test_more_short_tags_do_not_expand_reel_limit(self):
+        tags = ["#Lighthouse", "#ஒளி", "#FresnelLens", "#தமிழ்", "#Navigation", "#Optics"]
+        seo._validate(dict(fixture("short", None), hashtags=tags), "short", None, [])
+        series = {"hashtag": "#ஒளி"}
+        reel = dict(fixture("vertical", series), hashtags=tags, hashtag_roles=["topic"]*6)
+        with self.assertRaisesRegex(ValueError, "number"):
+            seo._validate(reel, "vertical", series, [])
+        with self.assertRaisesRegex(ValueError, "Duplicate"):
+            seo._validate(dict(fixture("short", None), hashtags=tags+["#OPTICS"]), "short", None, [])
+
     def test_real_frames_and_separate_packages_with_mocked_research_and_review(self):
         import subprocess
         with tempfile.TemporaryDirectory() as directory:
@@ -121,6 +131,14 @@ class SeoTests(unittest.TestCase):
         for peer in peers:
             peer["metrics"] = {"opening_retention_percent": 80}
         self.assertIn("first clue", analyze(row, peers)["recommendations"][0])
+
+    def test_reel_watch_comparison_accounts_for_running_time(self):
+        row = dict(platform="Instagram", content_type="episodic Reel", category="Comedy", media_id="now",
+                   window_days=7, duration=50, metrics={"avg_watch_seconds": 30})
+        peers = [dict(row, duration=100, media_id=str(i), metrics={"avg_watch_seconds": 60}) for i in range(3)]
+        self.assertEqual(analyze(row, peers)["recommendations"], [])
+        longer = dict(row, duration=150, metrics={"avg_watch_seconds": 61})
+        self.assertIn("first clue", analyze(longer, peers)["recommendations"][0])
 
     def test_changed_upload_copy_cannot_reuse_frozen_package(self):
         import daily_delivery as delivery

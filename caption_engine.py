@@ -328,9 +328,12 @@ def transcribe_voice(audios, engine=None, cache_dir=None, repair=None):
                     record("TRANSCRIPT_MISMATCH", segment=sa.scene_idx, duration=sa.duration_s,
                            attempt=attempt + 1, **comparison(sa.sentence, exc.heard, story=sa.section == "Story"))
                     _verify_independent(sa, exc.heard)
-                if sa.speech_cache_path:
-                    sa.speech_cache_path.unlink(missing_ok=True)
-                campaign.rejected_take(sa.take_inputs, reject=True, pickup=sa.pickup, repair=sa.story_pickup)
+                if studio_ai.active() and sa.take_inputs and os.getenv("STUDIO_STAGE_DIR"):
+                    studio_ai.rejected_take(sa.take_inputs, reject=True, pickup=sa.pickup)
+                else:
+                    if sa.speech_cache_path:
+                        sa.speech_cache_path.unlink(missing_ok=True)
+                    campaign.rejected_take(sa.take_inputs, reject=True, pickup=sa.pickup, repair=sa.story_pickup)
                 if attempt or not repair or sa.pickup:
                     raise
                 repair(sa)
@@ -355,9 +358,10 @@ def transcribe_voice(audios, engine=None, cache_dir=None, repair=None):
 def _transcribe_one(sa, engine, cache_dir):
     # Check the isolated voice stem; background music can hide a missing passage.
     story = sa.section == "Story"
+    lossless = story or studio_ai.active()
     encoded = subprocess.run(["ffmpeg", "-nostdin", "-v", "info", "-nostats", "-i", str(sa.audio_path),
         "-vn", "-af", "silencedetect=noise=-50dB:d=0.3", "-ac", "1", "-ar", "24000",
-        "-f", "s16le" if story else "mp3", "-"],
+        "-f", "s16le" if lossless else "mp3", "-"],
         capture_output=True, check=True, timeout=120)
     intervals = [(float(a), float(b)) for a, b in re.findall(
         rb"silence_start: ([0-9.]+).*?silence_end: ([0-9.]+)", encoded.stderr, re.S)]
@@ -369,12 +373,15 @@ def _transcribe_one(sa, engine, cache_dir):
         raise TranscriptMismatch("Excessive silence in recorded narration")
     audio = encoded.stdout
     clip = None
-    if story:
+    if lossless:
         # Preserve weak final consonants and avoid MP3 encoder delay on short utterances.
         clip = AudioSegment(data=audio, sample_width=2, frame_rate=24000, channels=1)
         with clip.export(format="wav") as wav:
             audio = wav.read()
-    key = hashlib.sha256(b"spoken-cues-v1" + audio + sa.sentence.encode()).hexdigest()
+    namespace = b"spoken-cues-v1"
+    if studio_ai.active():
+        namespace += studio_ai.identity([studio_ai.policy(), sa.section]).encode()
+    key = hashlib.sha256(namespace + audio + sa.sentence.encode()).hexdigest()
     cached = cache_dir / (key + ".json") if cache_dir else None
     if cached and cached.exists():
         try:
@@ -419,6 +426,12 @@ def _recognize_draft(sa, engine, clip, audio, story, key):
               "properties": {k: {"type": "NUMBER" if k in ("start", "end") else "STRING"}
                              for k in ("start", "end", "text", "en")}}}
     def recognize(data, mime, duration, validate):
+        if studio_ai.active() and os.getenv("STUDIO_STAGE_DIR"):
+            # Cache the blind reading, not an approval. Compare again after every restore.
+            raw = campaign.stage("blind_asr", [mime, hashlib.sha256(data).hexdigest()],
+                lambda: studio_ai.generate("spoken_captions", [studio_ai.part(data, mime)], None, None, None, False))
+            validate(raw)
+            return raw
         return _generate_with_retry(engine.client, engine.model_name,
             [f"{prompt} The clip lasts {duration:.3f} seconds. Timestamps must not overlap or extend past its end.",
              studio_ai.part(data, mime)],
@@ -428,7 +441,7 @@ def _recognize_draft(sa, engine, clip, audio, story, key):
 
     def first_pass():
         try:
-            raw = recognize(audio, "audio/wav" if story else "audio/mpeg", sa.duration_s,
+            raw = recognize(audio, "audio/wav" if clip is not None else "audio/mpeg", sa.duration_s,
                             lambda raw: _aligned_cues(raw, sa, draft=True))
             if checkpointed:
                 _aligned_cues(raw, sa, draft=True)

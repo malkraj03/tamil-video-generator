@@ -76,13 +76,58 @@ def generate_thumbnail(text, scene_images, run_id):
                  THUMBNAIL_DIR / f"thumb_{run_id}.jpg")
 
 
-def video_covers(video, headline, destination, label="TAMIL STORIES", at=2.0, landscape=None):
-    # Crop away the burned-in masthead and subtitle UI; retain the visual clue.
-    frame = subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-ss", str(at), "-i", str(video),
-                            "-frames:v", "1", "-f", "image2pipe", "-c:v", "mjpeg", "-"],
-                           capture_output=True, check=True, timeout=45).stdout
-    with Image.open(BytesIO(frame)) as src:
-        photo = src.crop((0, int(src.height*.30), src.width, int(src.height*.71)))
+def portrait_cover(photo, headline):
+    """Full-bleed poster; keep the question inside a centred square crop."""
+    image = ImageOps.fit(photo.convert("RGB"), (1080, 1920), Image.Resampling.LANCZOS)
+    fade = Image.new("L", (1, 1920))
+    fade.putdata([round(255*min(1, max(0, (y-750)/425))) for y in range(1920)])
+    image.paste((4, 14, 28), (0, 0, 1080, 1920), fade.resize(image.size))
+    draw = ImageDraw.Draw(image)
+    for size in range(142, 30, -3):
+        font = _find_font(size)
+        font.set_variation_by_axes([850, 90])
+        lines = _wrap(headline, font, 925)
+        boxes = [draw.textbbox((0, 0), line, font=font) for line in lines]
+        height = sum(b[3]-b[1] for b in boxes) + 28*(len(lines)-1)
+        if height < 354 and all(b[2]-b[0] < 945 for b in boxes):
+            break
+    else:
+        raise ValueError("Headline too long for a mobile cover")
+    y = 1210-height//2
+    for j, (line, b) in enumerate(zip(lines, boxes)):
+        x = (1080-b[2]-b[0])//2
+        draw.text((x,y-b[1]),line,font=font,fill=GOLD if j==len(lines)-1 else CREAM,
+                  stroke_width=3,stroke_fill="#03111f")
+        y += b[3]-b[1]+28
+    return image
+
+
+def video_covers(video, headline, destination, label="TAMIL STORIES", at=None, landscape=None):
+    if at is None:
+        duration = float(subprocess.check_output(
+            ["ffprobe","-v","error","-show_entries","format=duration","-of","csv=p=0",str(video)],
+            text=True,timeout=20))
+        times = [duration*f for f in (.03,.12,.23,.34,.46,.57)]
+    else:
+        times = [at]
+    best, score = None, float("-inf")
+    for second in times:
+        frame = subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-ss", str(second), "-i", str(video),
+                                "-frames:v", "1", "-f", "image2pipe", "-c:v", "mjpeg", "-"],
+                               capture_output=True, check=True, timeout=45).stdout
+        if not frame:
+            continue
+        with Image.open(BytesIO(frame)) as src:
+            centre = src.crop((0, int(src.height*.22), src.width, int(src.height*.59)))
+            stats = ImageStat.Stat(centre.convert("L").resize((108,126)))
+            rank = stats.stddev[0] - abs(stats.mean[0]-120)*.22
+            if rank > score:
+                score, best = rank, src.convert("RGB")
+    if best is None:
+        raise ValueError("No decodable frame for cover")
+    photo = best.crop((0, int(best.height*.30), best.width, int(best.height*.71)))
+    if at is None and not landscape:
+        return _save(portrait_cover(best, headline), destination)
     _save(_cover(photo, headline, (1080,1920), label), destination)
     if landscape:
         _save(_cover(photo, headline, (1280,720), label), landscape)

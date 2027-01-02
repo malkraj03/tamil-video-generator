@@ -12,6 +12,7 @@ from daily_state import decrypt_snapshot, save
 
 IST = ZoneInfo("Asia/Kolkata")
 BUNDLES = {"A": ["instagram", "shorts"], "B": ["youtube"]}
+CALENDAR = ("A", "B", "A", None)
 TARGETS = {"instagram": [5, 7], "shorts": [5, 5], "youtube": [2, 2]}
 
 
@@ -61,6 +62,44 @@ def scheduled_time(day):
     return datetime.combine(date.fromisoformat(day), time(15, 30), IST)
 
 
+def studio_calendar():
+    return os.getenv("STUDIO_MODE") == "local" and phase() == "PHASE_3"
+
+
+def anchor_date(journal, today):
+    if journal.get("calendar_anchor"):
+        return date.fromisoformat(journal["calendar_anchor"])
+    # Migrate the last known bundle without using the number of completed jobs as a clock.
+    cycle = journal.get("cycle") or {}
+    first = date.fromisoformat(cycle["scheduled_date"]) if cycle.get("scheduled_date") else today
+    previous = cycle.get("current_slot") or next(iter(enabled_slots()), "A")
+    return first - timedelta(days=CALENDAR.index(previous))
+
+
+def calendar_slot(anchor, day):
+    offset = (day - anchor).days
+    return CALENDAR[offset % len(CALENDAR)] if offset >= 0 else None
+
+
+def next_release(anchor, after, slots):
+    for n in range(1, len(CALENDAR)+1):
+        day = after + timedelta(days=n)
+        slot = calendar_slot(anchor, day)
+        if slot in slots:
+            return slot, scheduled_time(day.isoformat())
+    raise ValueError("No enabled release slot")
+
+
+def release_window(journal, now):
+    """A delayed, frozen production can only resume on its own calendar slot."""
+    if not studio_calendar() or not journal.get("calendar_anchor"):
+        return True
+    now = now.astimezone(IST)
+    slot = journal["cycle"]["current_slot"]
+    return (slot in enabled_slots() and now >= scheduled_time(now.date().isoformat())
+            and calendar_slot(anchor_date(journal, now.date()), now.date()) == slot)
+
+
 def next_execution(start):
     if phase() == "PHASE_1":
         return start + timedelta(hours=48)
@@ -91,6 +130,8 @@ def due(journal, now):
     if (journal.keys() <= {"preflight_day"} and os.getenv("STUDIO_DEPLOYMENT") == "cloud"
             and os.getenv("DRY_RUN") == "true" and os.getenv("STUDIO_MANUAL_TRIAL") == "true"):
         return True
+    if studio_calendar() and calendar_slot(anchor_date(journal, now.date()), now.date()) not in enabled_slots():
+        return False
     return (day > journal.get("last_daily_slot", "") and now >= scheduled_time(day)
             and (deadline is None or now >= deadline))
 
@@ -98,6 +139,8 @@ def due(journal, now):
 def check_schedule(journal, now, created, dry):
     """Read-only preflight. Allow setup on the due date just before the exact deadline."""
     deadline = eligible_at(journal)
+    if studio_calendar() and calendar_slot(anchor_date(journal, now.date()), now.date()) not in enabled_slots():
+        return False
     if deadline and now.date() < deadline.date():
         return False
     if dry:
@@ -167,14 +210,20 @@ def claim(journal, day, run, *, now=None):
         return "done"
     if not cycle and journal.get("completed_day") == day and not journal.get("pending"):
         return "done"
+    deadline = next_execution(now)
+    if studio_calendar():
+        anchor = anchor_date(journal, now.date())
+        journal["calendar_anchor"] = anchor.isoformat()
+        _, deadline = next_release(anchor, now.date(), slots)
     journal.update(last_daily_slot=day, last_production_execution=now.isoformat(),
-                   next_eligible_execution=next_execution(now).isoformat(), production_phase=phase())
+                   next_eligible_execution=deadline.isoformat(), production_phase=phase())
     if not cycle and (journal.get("preparing") or journal.get("pending")):
         return "resume" if journal.get("pending") else "new"  # Drain pre-cycle work without relabeling it.
     if not cycle or cycle["publishing_status"] == "COMPLETE":
         index = last_index + 1
         journal["last_cycle_index"] = index
-        slot = next_slot(cycle["current_slot"] if cycle else None, slots)
+        slot = (calendar_slot(anchor, now.date()) if studio_calendar()
+                else next_slot(cycle["current_slot"] if cycle else None, slots))
         destinations = [d for d in BUNDLES[slot] if d in active]
         cycle = journal["cycle"] = dict(cycle_index=index, current_slot=slot, next_bundle=slot,
             cycle_id=f"slot-{index}-{day}", scheduled_date=day, publishing_status="PENDING",
@@ -214,6 +263,11 @@ def complete(journal, pending):
              next_bundle=next_slot(c["current_slot"], enabled_slots()),
              last_successful_publication=dict(cycle_id=c["cycle_id"], at=datetime.now(IST).isoformat(),
                  ids={d: r["id"] for d, r in pending["receipts"].items()}))
+    if studio_calendar() and journal.get("calendar_anchor"):
+        day = date.fromisoformat(journal["last_daily_slot"])
+        slot, when = next_release(anchor_date(journal, day), day, enabled_slots())
+        c.update(next_bundle=slot, next_scheduled_execution=when.isoformat())
+        journal["next_eligible_execution"] = when.isoformat()
 
 
 def cli():

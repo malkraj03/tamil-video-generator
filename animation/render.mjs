@@ -11,6 +11,8 @@ const args=process.argv.slice(2);
 const value=(flag,fallback)=>args.includes(flag)?args[args.indexOf(flag)+1]:fallback;
 const manifest=path.resolve(value('--manifest',path.join(root,'../temp/fridge_3d_storyboard.json')));
 const board=JSON.parse(fs.readFileSync(manifest,'utf8'));
+if(board.template_id==='cinematic' && board.shot.set==='beacon')
+  board.shader=fs.readFileSync(path.join(root,'../assets/beacon.frag'),'utf8');
 const width=Number(value('--width','720')),height=Number(value('--height','1280')),fps=Number(value('--fps','30'));
 if(![width,height,fps,board.duration].every(n=>Number.isFinite(n)&&n>0))throw Error('Invalid render dimensions or duration');
 const start=Number(value('--start','0')),end=Number(value('--end',board.duration));
@@ -63,8 +65,17 @@ if(!args.includes('--serve')){
     const exited=once(encoder,'exit');
     for(let frame=0;frame<Math.ceil((end-start)*fps);frame++){
       if(encoderError)throw encoderError;
-      await page.evaluate(([t,rate])=>window.exposeFrame(t,rate),[start+frame/fps,fps]);
-      const png=await page.screenshot({type:'png'});
+      let png;
+      if(['hydraulic_jack','wheel_camera','bridge_fingers','zipper','panama','baltimore','differential'].includes(board.template_id)){
+        const data=await page.evaluate(([t,rate])=>{
+          window.exposeFrame(t,rate);
+          return document.querySelector('canvas').toDataURL('image/png');
+        },[start+frame/fps,fps]);
+        png=Buffer.from(data.split(',')[1],'base64');
+      }else{
+        await page.evaluate(([t,rate])=>window.exposeFrame(t,rate),[start+frame/fps,fps]);
+        png=await page.screenshot({type:'png'});
+      }
       if(!encoder.stdin.write(png))await once(encoder.stdin,'drain');
       if(frame%(fps*5)===0)console.log(`Rendered ${(frame/fps).toFixed(0)} / ${(end-start).toFixed(1)} seconds`);
     }

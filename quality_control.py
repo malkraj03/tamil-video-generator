@@ -17,6 +17,7 @@ from pydub import AudioSegment
 from config import LONG_OUTRO_SECONDS, QC_MAX_FILE_SIZE_MB, QC_MIN_FILE_SIZE_MB, VIDEO_MIN_DURATION_SECS, VIDEO_MAX_DURATION_SECS
 
 logger = logging.getLogger(__name__)
+MASTER_PEAK = -4.6  # Leave headroom for AAC and band-limited mono playback.
 
 
 def master_video_audio(video_path: Path) -> dict:
@@ -25,7 +26,7 @@ def master_video_audio(video_path: Path) -> dict:
     def measure(path):
         process = subprocess.run([
             "ffmpeg", "-hide_banner", "-i", str(path), "-vn", "-af",
-            "loudnorm=I=-15:TP=-2.5:LRA=11:print_format=json", "-f", "null", "-"
+            f"loudnorm=I=-15:TP={MASTER_PEAK}:LRA=11:print_format=json", "-f", "null", "-"
         ], capture_output=True, text=True, check=True, timeout=300)
         return json.JSONDecoder().raw_decode(process.stderr[process.stderr.rfind("{"):])[0]
 
@@ -34,14 +35,14 @@ def master_video_audio(video_path: Path) -> dict:
     if not math.isfinite(loudness) or not math.isfinite(peak):
         raise ValueError("Final mix is silent or cannot be measured")
     # AAC encoding can introduce inter-sample overshoot; retain extra margin.
-    gain = min(-15.0 - loudness, -2.5 - peak)
+    gain = min(-15.0 - loudness, MASTER_PEAK - peak)
     needs_peak_control = loudness + gain < -16
     audio_filter = f"volume={gain:.3f}dB"
     if needs_peak_control:
         # A peak alone must not force an otherwise quiet voice to stay inaudible.
         # The measured second pass limits peaks while retaining normal speech dynamics.
         audio_filter = (
-            "loudnorm=I=-15:TP=-2.5:LRA=11:"
+            f"loudnorm=I=-15:TP={MASTER_PEAK}:LRA=11:"
             f"measured_I={before['input_i']}:measured_TP={before['input_tp']}:"
             f"measured_LRA={before['input_lra']}:measured_thresh={before['input_thresh']}:"
             f"offset={before['target_offset']}:linear=true"

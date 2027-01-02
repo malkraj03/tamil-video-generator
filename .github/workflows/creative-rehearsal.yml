@@ -33,6 +33,7 @@ on:
       - speech_benchmark.py
       - tiny_voice.py
       - studio_media.py
+      - tamil_delivery.py
       - tamil_asr_probe.py
       - speech_verification.py
       - requirements-studio.txt

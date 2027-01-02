@@ -18,12 +18,15 @@ logger = logging.getLogger(__name__)
 _SECTION_RE = re.compile(r"\[SECTION:\s*(.+?)\]", re.IGNORECASE)
 
 
+def dialogue_text(script, *, documentary=False):
+    return _SECTION_RE.sub(" ", script) if documentary else script
+
+
 def verify_narration(script, scenes, *, documentary=False):
     """The scene plan must cover the entire approved script in order."""
     if not isinstance(script, str) or not isinstance(scenes, list) or not scenes:
         raise ValueError("Missing approved narration or scene direction")
-    if documentary:
-        script = _SECTION_RE.sub(" ", script)
+    script = dialogue_text(script, documentary=documentary)
     spoken = []
     for scene in scenes:
         line = scene.get("narration") if isinstance(scene, dict) else None

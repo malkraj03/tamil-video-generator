@@ -20,6 +20,7 @@ jobs:
     timeout-minutes: 350
     env:
       STUDIO_MODE: local
+      STUDIO_CREATOR_CHANNELS: ${{ vars.STUDIO_CREATOR_CHANNELS }}
       STUDIO_HOME: ${{ vars.STUDIO_HOME }}
       STUDIO_MODELS: ${{ vars.STUDIO_MODELS }}
       STUDIO_MEDIA_PYTHON: ${{ vars.STUDIO_MEDIA_PYTHON }}
@@ -52,7 +53,11 @@ jobs:
         env:
           STUDIO_HOME: ${{ runner.temp }}/studio-tests
           DRY_RUN: 'true'
-        run: '"$STUDIO_PYTHON" -m unittest test_studio -q'
+        run: '"$STUDIO_PYTHON" -m unittest test_studio test_daily_cycle.StudioCalendarTests -q'
+      - name: Prepare locked Three.js renderer
+        run: |
+          npm ci --prefix animation --ignore-scripts --no-audit --no-fund
+          animation/node_modules/.bin/playwright install chromium
       - name: Refresh measured audience signals
         if: env.DRY_RUN == 'false' && env.STUDIO_RECOVERY != 'true' && vars.STUDIO_INSIGHTS == 'true'
         continue-on-error: true
@@ -90,6 +95,7 @@ jobs:
         if: env.DRY_RUN == 'false' && steps.build.outputs.manifest != ''
         env:
           STUDIO_MANIFEST: ${{ steps.build.outputs.manifest }}
+          YOUTUBE_CHANNEL_ID: ${{ vars.YOUTUBE_CHANNEL_ID }}
           YOUTUBE_CLIENT_ID: ${{ secrets.YOUTUBE_CLIENT_ID }}
           YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
           YOUTUBE_REFRESH_TOKEN: ${{ secrets.YOUTUBE_REFRESH_TOKEN }}

@@ -4,34 +4,33 @@ audio, subtitles, and background music.
 
 Uses Pillow for frame generation and moviepy for assembly.
 Produces a professional-looking video with:
-  - Per-sentence subtitle overlays burned into frames
+  - Clean footage with separate subtitle files
   - Ken Burns (slow zoom) on scene images
-  - Darkened image backgrounds for text readability
   - Intro and outro cards
   - Background music mixed under narration
 """
 
 import logging
-import math
+import hashlib
 import os
 import random
 import subprocess
 import tempfile
-from dataclasses import replace
 from functools import lru_cache
 from pathlib import Path
 from typing import List, Optional
 
+import numpy as np
 from moviepy.editor import CompositeVideoClip, ImageClip, VideoFileClip
 from moviepy.video.fx import all as vfx
 from PIL import Image, ImageDraw, ImageEnhance, ImageFont, features
 
-from caption_engine import caption_pages
 from model_routing import RouteWindow
 from config import (
     AUDIO_DIR, PROJECT_ROOT, TEMP_DIR, VIDEO_DIR,
     CHANNEL_NAME, CHANNEL_HANDLE, LONG_OUTRO_SECONDS, DELIVERY_VIDEO_PARAMS,
 )
+from studio_score import write_score
 from tts_engine import SentenceAudio
 
 logger = logging.getLogger(__name__)
@@ -69,6 +68,49 @@ def _wrap(text: str, font: ImageFont.FreeTypeFont, max_w: int) -> List[str]:
     return lines
 
 
+@lru_cache(maxsize=3)
+def _lens_matte(w, h):
+    """Soft edge falloff and a local contrast band, without dimming the subject."""
+    y, x = np.mgrid[0:1:257j, 0:1:257j]
+    portrait = h > w
+    radius = ((x - .5) * 1.55)**2 + ((y - .42) * 1.35)**2
+    edges = 48 * np.clip(radius, 0, 1)**2
+    band = 116 * np.exp(-((y - (.655 if portrait else .87)) / .115)**2)
+    alpha = Image.fromarray((edges + band).astype("uint8"))
+    matte = Image.new("RGBA", (w, h), (4, 10, 18))
+    matte.putalpha(alpha.resize((w, h), Image.Resampling.BICUBIC))
+    return matte
+
+
+def _caption_lines(draw, lines, font, cx, cy):
+    step = round(font.size * 1.45)
+    stroke = max(1, round(font.size * .065))
+    for i, line in enumerate(lines):
+        left, top, right, bottom = draw.textbbox((0, 0), line, font=font)
+        y = cy + (i - (len(lines) - 1) / 2) * step
+        xy = (round(cx - (left + right) / 2), round(y - (top + bottom) / 2))
+        draw.text(xy, line, font=font, fill="#fffaf0", stroke_width=stroke, stroke_fill="#090e17")
+
+
+def _camera_filter(scene, frames, fps):
+    """Sample a moving rectangle at subpixel precision before adding typography."""
+    move = scene.get("direction", scene).get("camera", "").partition(":")[0].strip().casefold()
+    if frames < 2 or move not in ("push in", "pull back", "pan left", "pan right"):
+        return ""
+    # Limit travel on brief inserts; ease to rest at the cut.
+    margin = min(.04, .014 * (frames - 1) / fps)
+    u = f"(0.5-0.5*cos(PI*on/{frames-1}))"
+    if move in ("pull back", "pan left"):
+        u = f"(1-{u})"
+    if move.startswith("pan"):
+        left, right, inset = f"{2*margin}*{u}", f"{2*margin}*(1-{u})", str(margin)
+    else:
+        left = right = inset = f"{margin}*{u}"
+    return (f",perspective=x0=W*{left}:y0=H*{inset}:x1=W*(1-{right}):y1=H*{inset}"
+            f":x2=W*{left}:y2=H*(1-{inset}):x3=W*(1-{right}):y3=H*(1-{inset})"
+            ":eval=frame:interpolation=cubic")
+
+
 def _draw_centered(draw, text, y, font, color, width):
     bbox = draw.textbbox((0, 0), text, font=font)
     tw = bbox[2] - bbox[0]
@@ -91,75 +133,13 @@ def _infer_music_mood(text: str) -> str:
     return "cinematic"
 
 
-def _generate_ambient_music(duration_s: float, out_path: Path, mood: str = "cinematic"):
-    sr = 22050
-    profiles = {
-        "playful": {"tones": [(147, .08), (220, .06), (294, .04)], "mod": .65, "shimmer": 440,
-                    "shimmer_amp": .012, "beat": 1.8, "beat_amp": .015},
-        "cinematic": {"tones": [(65, 0.12), (98, 0.09), (147, 0.07), (220, 0.04)], "mod": 0.045, "shimmer": 330, "shimmer_amp": 0.018, "beat": 0.0, "beat_amp": 0.0},
-        "mystery": {"tones": [(55, 0.14), (82, 0.10), (123, 0.07), (165, 0.05)], "mod": 0.032, "shimmer": 247, "shimmer_amp": 0.014, "beat": 0.0, "beat_amp": 0.0},
-        "cosmic": {"tones": [(73, 0.11), (110, 0.09), (146, 0.07), (220, 0.05)], "mod": 0.022, "shimmer": 392, "shimmer_amp": 0.020, "beat": 0.0, "beat_amp": 0.0},
-        "heritage": {"tones": [(98, 0.12), (147, 0.09), (196, 0.07), (262, 0.04)], "mod": 0.030, "shimmer": 294, "shimmer_amp": 0.012, "beat": 0.0, "beat_amp": 0.0},
-        "tension": {"tones": [(60, 0.12), (90, 0.09), (135, 0.07), (180, 0.05)], "mod": 0.065, "shimmer": 360, "shimmer_amp": 0.012, "beat": 0.18, "beat_amp": 0.012},
-    }
-    profile = profiles.get(mood, profiles["cinematic"])
-    channels = []
-    for right in (False, True):
-        tones = [(amp, freq * (1.01 if right else 1), "PI/7" if right else "0")
-                 for freq, amp in profile["tones"]]
-        tones.append((profile["shimmer_amp"], profile["shimmer"] * (.985 if right else 1),
-                      "PI/5" if right else "0"))
-        chord = "+".join(f"{amp}*sin(2*PI*{freq}*t+{phase})" for amp, freq, phase in tones)
-        expr = f"({chord})*(0.72+0.28*sin(2*PI*{profile['mod']}*t))"
-        if profile["beat"]:
-            expr += f"+{profile['beat_amp']*(.9 if right else 1)}*max(0,sin(2*PI*{profile['beat']}*t))^2"
-        channels.append(expr)
-    fade = min(3, duration_s / 2)
-    subprocess.run(["ffmpeg", "-nostdin", "-y", "-v", "error", "-f", "lavfi", "-i",
-                    f"aevalsrc='{'|'.join(channels)}':s={sr}:d={duration_s}", "-af",
-                    f"acompressor=threshold=0.04:ratio=2:attack=12:release=160,afade=in:d={fade},"
-                    f"afade=out:st={duration_s-fade}:d={fade}", "-b:a", "192k", str(out_path)],
-                   check=True, timeout=240)
-    logger.info(f"Generated ambient music: {duration_s:.0f}s ({mood})")
-
-
-# ── color themes ─────────────────────────────────────────────
-
-def dialogue_mix(narration, duration, mood, run_id, cues=None, accents=()):
-    """Mix the same recorded voice and mood score on either route."""
+def dialogue_mix(narration, duration, mood, run_id, cues=None, accents=(), destination="youtube"):
+    """Mix the same recorded voice and sample-aligned score on either route."""
     window = RouteWindow("score", ["ducked_music", "quiet_music"])
-    bed = TEMP_DIR / f"{run_id}_bed.mp3"
-    mix = TEMP_DIR / f"{run_id}_dialogue.m4a"
+    bed = TEMP_DIR / f"{run_id}_bed.wav"
+    mix = TEMP_DIR / f"{run_id}_dialogue.wav"
     try:
-        if cues:
-            with tempfile.TemporaryDirectory(dir=TEMP_DIR) as work:
-                root = Path(work)
-                names = []
-                for i, (seconds, color) in enumerate(cues):
-                    piece = root / f"cue-{i}.mp3"
-                    if color == "silence":
-                        subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i",
-                            "anullsrc=r=22050:cl=stereo", "-t", str(seconds), str(piece)], check=True, timeout=120)
-                    else:
-                        _generate_ambient_music(seconds, piece, color)
-                    names.append(f"file '{piece.name}'\nduration {seconds:.6f}\n")
-                (root / "score.txt").write_text("".join(names))
-                subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "concat", "-safe", "1",
-                    "-i", "score.txt", "-ar", "48000", "-ac", "2", str(bed.resolve())], cwd=root, check=True, timeout=240)
-        else:
-            _generate_ambient_music(duration, bed, mood=mood)
-        # Quiet, original diegetic accents only for corresponding shot directions.
-        # Mix into the bed before ducking, never into the dialogue bus.
-        if accents:
-            tones = [f"0.025*sin(2*PI*{freq}*(t-{at:.3f}))*exp(-14*max(0,t-{at:.3f}))*"
-                     f"between(t,{at:.3f},{at+.3:.3f})" for at, freq in accents if math.isfinite(at)]
-            with tempfile.TemporaryDirectory(dir=TEMP_DIR) as work:
-                scored = Path(work) / "accented.mp3"
-                subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-i", str(bed), "-f", "lavfi", "-i",
-                    f"aevalsrc='{'+'.join(tones)}':s=48000:d={duration}", "-filter_complex",
-                    "[0:a][1:a]amix=inputs=2:duration=first:normalize=0", "-b:a", "192k", str(scored)],
-                    check=True, timeout=300)
-                scored.replace(bed)
+        write_score(bed, duration, cues or [(duration, mood)], accents, destination)
         filters = {
             "ducked_music": "[0:a]asplit[voice][key];[key]apad[keypad];[1:a]volume=0.09[bed];"
                             "[bed][keypad]sidechaincompress=threshold=0.035:ratio=4:attack=18:release=300[duck];"
@@ -171,7 +151,7 @@ def dialogue_mix(narration, duration, mood, run_id, cues=None, accents=()):
                 subprocess.run([
                     "ffmpeg", "-nostdin", "-y", "-v", "error", "-i", str(narration), "-i", str(bed),
                     "-filter_complex", filters[route], "-map", "[mix]", "-t", str(duration),
-                    "-ar", "48000", "-ac", "2", "-c:a", "aac", "-b:a", "192k", str(mix),
+                    "-ar", "48000", "-ac", "2", "-c:a", "pcm_s24le", str(mix),
                 ], check=True, timeout=300)
             except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
                 if route == window.routes[-1]:
@@ -202,11 +182,16 @@ def score_cues(audios, scenes, default):
                 mood = "cinematic"
             else:
                 mood = default
-            if os.getenv("STUDIO_MODE") == "local" and duration >= 3 and sc.get("beat") == "surprise":
+            if (os.getenv("STUDIO_MODE") == "local" and duration >= 3 and mood != "silence"
+                    and (sc.get("beat") in ("surprise", "callback")
+                         or getattr(audio, "delivery_mood", "") == "discover")):
                 # Give the reveal a breath without moving the narration or picture.
                 cues.append((.45, "silence"))
                 duration -= .45
-            if cues and cues[-1][1] == mood:
+            if (getattr(audio, "delivery_mood", "") == "invite" and idx == audio.visual_shots[-1][0]
+                    and duration > .65 and mood != "silence"):
+                cues.extend([(duration-.6, mood), (.6, "silence")])
+            elif cues and cues[-1][1] == mood:
                 cues[-1] = (cues[-1][0] + duration, mood)
             else:
                 cues.append((duration, mood))
@@ -221,6 +206,8 @@ def sound_accents(audios, scenes):
             cue = str(scene.get("direction", scene).get("sound_effect", "")).casefold().strip()
             if cue in {"bell", "single bell", "brass strike", "soft chime", "soft tap", "clock tick"}:
                 accents.append((elapsed, 880 if cue not in {"soft tap", "clock tick"} else 240))
+            elif cue in {"surf", "ocean waves", "rain", "wind", "heartbeat"}:
+                accents.append((elapsed, ("surf" if cue == "ocean waves" else cue, seconds)))
             elapsed += seconds
     return accents
 
@@ -271,7 +258,7 @@ class VideoEngine:
         Returns:
             Path to final MP4.
         """
-        theme = random.choice(_THEMES)
+        theme = _THEMES[int(hashlib.sha256(title.encode()).hexdigest(), 16) % len(_THEMES)]
         scene_videos = scene_videos or []
         if any(self._scene_video(idx, scene_videos) is None
                for sa in sentence_audios for idx, _ in sa.visual_shots):
@@ -290,38 +277,25 @@ class VideoEngine:
             cursor = 0.0
             # Round absolute timeline boundaries, not individual durations:
             # otherwise fractional frames drift away from narration and SRT.
-            for chapter, sa in enumerate(sentence_audios):
-                pages = []
-                end = cursor
-                for i, (text, duration) in enumerate(caption_pages(sa)):
-                    start = round(end * self.fps)
-                    end += duration
-                    name = f"page-{chapter}-{i}.png"
-                    self._make_subtitle_overlay(replace(sa, sentence=text), theme).save(root / name)
-                    pages.append((start, round(end * self.fps), name))
+            for sa in sentence_audios:
                 for idx, duration in sa.visual_shots:
                     first = round(cursor * self.fps)
                     cursor += duration
                     last = round(cursor * self.fps)
                     if last <= first:
                         continue
-                    listing = []
-                    for begin, finish, name in pages:
-                        frames = min(last, finish) - max(first, begin)
-                        if frames > 0:
-                            listing.extend([f"file '{name}'", f"option framerate {self.fps}",
-                                            f"duration {frames / self.fps:.9f}"])
-                    (root / "captions.txt").write_text("\n".join(listing) + "\n")
                     target = f"shot-{len(segments)}.mp4"
                     logger.info("Rendering %s: %d frames", target, last - first)
-                    filters = (f"[0:v]fps={self.fps},scale={self.w}:{self.h}:force_original_aspect_ratio=increase,"
-                               f"crop={self.w}:{self.h},setsar=1,eq=brightness=-0.04[bg];[bg][1:v]overlay")
+                    camera = "" if os.getenv("STUDIO_MODE") == "local" else _camera_filter(
+                        scenes[idx] if idx < len(scenes) else {}, last-first, self.fps)
+                    filters = (f"fps={self.fps},scale={self.w}:{self.h}:force_original_aspect_ratio=increase:"
+                               f"flags=lanczos,crop={self.w}:{self.h},setsar=1{camera}")
                     window = RouteWindow("encoder", ["normal", "low_resource"])
                     for profile in window.routes:
                         threads = "2" if profile == "normal" else "1"
                         try:
                             encode(["-stream_loop", "-1", "-threads", threads, "-i", str(Path(scene_videos[idx]).resolve()),
-                                    "-f", "concat", "-safe", "0", "-i", "captions.txt", "-filter_complex", filters,
+                                    "-vf", filters,
                                     "-an", "-frames:v", str(last - first), "-c:v", "libx264", "-threads", threads,
                                     "-preset", "medium", *DELIVERY_VIDEO_PARAMS, target])
                         except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
@@ -445,60 +419,31 @@ class VideoEngine:
         Used both for burning into static image frames and for compositing
         over stock video clips.
         """
-        overlay = Image.new("RGBA", (self.w, self.h), (0, 0, 0, 0))
+        overlay = _lens_matte(self.w, self.h).copy()
         draw = ImageDraw.Draw(overlay)
+        scale = self.w / 1920
+        f_label = _find_font(round(28 * scale))
+        label = {"hook": "01   புதிர்", "introduction": "02   முதல் தடயம்",
+                 "background": "03   பின்னணி", "main content part 1": "04   தேடல்",
+                 "main content part 2": "05   சோதனை", "deep dive": "06   நுணுக்கம்",
+                 "conclusion": "07   விடை"}.get((sa.section or "").casefold(), sa.section or "கதை")
+        edge = round(64 * scale)
+        outline = dict(stroke_width=max(1, round(2 * scale)), stroke_fill="#090e17")
+        draw.text((edge, edge), label, font=f_label, fill=tuple(theme["accent"]), **outline)
+        brand = _find_font(round(23 * scale))
+        draw.text((self.w-edge, edge), "விளக்கக் காட்சிகள்", anchor="ra", font=brand, fill="white", **outline)
+        draw.text((self.w-edge, self.h-edge//2), CHANNEL_HANDLE, anchor="rb", font=brand,
+                  fill=(255, 255, 255, 190), **outline)
 
-        f_label = _find_font(28)
-        label = (sa.section or "STORY").upper()
-        label_bbox = draw.textbbox((0, 0), label, font=f_label)
-        label_w = label_bbox[2] - label_bbox[0]
-        label_h = label_bbox[3] - label_bbox[1]
-        chip = [(42, 34), (42 + label_w + 42, 34 + label_h + 24)]
-        draw.rounded_rectangle(chip, radius=18, fill=(0, 0, 0, 155), outline=(*theme["accent"], 230), width=2)
-        draw.text((63, 47), label, fill=(*theme["accent"], 255), font=f_label)
-
-        f_brand = _find_font(22)
-        brand = "ILLUSTRATIVE FOOTAGE"
-        brand_bbox = draw.textbbox((0, 0), brand, font=f_brand)
-        brand_w = brand_bbox[2] - brand_bbox[0]
-        brand_h = brand_bbox[3] - brand_bbox[1]
-        brand_box = [(self.w - brand_w - 94, 38), (self.w - 42, 38 + brand_h + 18)]
-        draw.rounded_rectangle(brand_box, radius=16, fill=(0, 0, 0, 120))
-        draw.text((brand_box[0][0] + 20, 47), brand, fill=(255, 255, 255, 200), font=f_brand)
-
-        f_sub = _find_font(40)
-        lines = _wrap(sa.sentence, f_sub, self.w - 180)
-        if len(lines) > 2 or any(f_sub.getlength(line) > self.w - 180 for line in lines):
+        limit = round(self.w * .91)
+        for size in (48, 44, 40):
+            f_sub = _find_font(round(size * scale))
+            lines = _wrap(sa.sentence, f_sub, limit)
+            if len(lines) <= 2 and all(f_sub.getlength(line) <= limit for line in lines):
+                break
+        else:
             raise ValueError("Spoken caption exceeds documentary safe area")
-        line_h = 55
-        sub_h = len(lines) * line_h + 54
-        sub_y = self.h - sub_h - 68
-
-        shadow_box = [(66, sub_y + 10), (self.w - 54, sub_y + sub_h + 12)]
-        draw.rounded_rectangle(shadow_box, radius=22, fill=(0, 0, 0, 95))
-        box = [(54, sub_y), (self.w - 66, sub_y + sub_h)]
-        draw.rounded_rectangle(box, radius=22, fill=(0, 0, 0, 178), outline=(*theme["accent"], 190), width=3)
-        draw.rectangle([(54, sub_y), (72, sub_y + sub_h)], fill=(*theme["accent"], 255))
-
-        y = sub_y + 24
-        for ln in lines:
-            bbox = draw.textbbox((0, 0), ln, font=f_sub)
-            tw = bbox[2] - bbox[0]
-            x = (self.w - tw) // 2
-            for dx, dy in [(4, 4), (-4, 4), (4, -4), (-4, -4)]:
-                draw.text((x + dx, y + dy), ln, fill=(0, 0, 0, 235), font=f_sub)
-            draw.text((x, y), ln, fill=(255, 255, 255, 255), font=f_sub)
-            y += line_h
-
-        f_wm = _find_font(24)
-        wm_text = CHANNEL_HANDLE
-        wm_bbox = draw.textbbox((0, 0), wm_text, font=f_wm)
-        wm_w = wm_bbox[2] - wm_bbox[0]
-        wm_h = wm_bbox[3] - wm_bbox[1]
-        wm_box = [(self.w - wm_w - 84, self.h - wm_h - 42), (self.w - 28, self.h - 24)]
-        draw.rounded_rectangle(wm_box, radius=14, fill=(0, 0, 0, 120))
-        draw.text((wm_box[0][0] + 18, wm_box[0][1] + 7), wm_text, fill=(255, 255, 255, 165), font=f_wm)
-
+        _caption_lines(draw, lines, f_sub, self.w / 2, self.h * .87)
         return overlay
 
     # ── helpers ──────────────────────────────────────────────
@@ -531,11 +476,11 @@ class VideoEngine:
         return p if p.exists() else None
 
     def _video_sentence_clip(self, video_path: Path, sa: SentenceAudio,
-                             theme: dict, dur: float, with_captions=True):
+                             theme: dict, dur: float, with_captions=False):
         """Build a sentence clip using a stock video as the background.
 
         The video is trimmed/looped to `dur`, resized to cover the frame,
-        darkened for subtitle readability, with the subtitle overlaid.
+        and optionally composited with the subtitle.
         """
         try:
             clip = VideoFileClip(str(video_path), audio=False)
@@ -552,8 +497,6 @@ class VideoEngine:
         # Resize to cover the target frame (crop excess)
         clip = self._resize_cover(clip, self.w, self.h)
 
-        # Darken for subtitle readability
-        clip = clip.fx(vfx.colorx, 0.9)
         if not with_captions:
             return clip.set_duration(dur)
 

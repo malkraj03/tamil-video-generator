@@ -36,6 +36,23 @@ class CloudTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             cloud.stage_env(dict(self.env, STUDIO_MANIFEST="a"*64), "publish")
 
+    def test_feedback_only_uses_dedicated_credentials_on_live_daily_run(self):
+        env = dict(self.env, STUDIO_INSIGHTS="true", STUDIO_INSTAGRAM_INSIGHTS_TOKEN="insights",
+                   STUDIO_ANALYTICS_REFRESH_TOKEN="metrics", YOUTUBE_REFRESH_TOKEN="upload")
+        with self.assertRaises(ValueError):
+            cloud.stage_env(env, "feedback")
+        env["GITHUB_EVENT_NAME"] = "schedule"
+        for field, value in (("CLOUD_RECOVERY", "true"), ("CLOUD_PUBLISH", "false"),
+                             ("STUDIO_INSIGHTS", "false")):
+            with self.assertRaises(ValueError):
+                cloud.stage_env({**env, field: value}, "feedback")
+        settings = cloud.stage_env(env, "feedback")
+        self.assertEqual(settings["ENABLE_AUTONOMOUS_PUBLISHING"], "false")
+        self.assertEqual(settings["STUDIO_INSTAGRAM_INSIGHTS_TOKEN"], "insights")
+        self.assertNotIn("INSTAGRAM_ACCESS_TOKEN", settings)
+        self.assertNotIn("YOUTUBE_REFRESH_TOKEN", settings)
+        self.assertNotIn("STUDIO_ANALYTICS_REFRESH_TOKEN", cloud.stage_env(env, "prepare"))
+
     def test_separate_publish_context_requires_manifest(self):
         self.env["GITHUB_EVENT_NAME"] = "schedule"
         with self.assertRaises(ValueError):

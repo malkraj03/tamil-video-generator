@@ -14,26 +14,115 @@ bundled with this code. Do not retire a working channel or turn on publishing
 until the replacement has produced acceptable complete films.
 
 ```text
-15:30 IST -> daily_cycle: A (Reel + separate Short), B (documentary if enabled)
-  -> fiction: new season bible -> continuity-aware episode
-  -> factual: discovery -> retrieved pages -> evidence selection -> script
+15:30 IST -> daily_cycle: Reel + Short / documentary / Reel + Short / rest
+  -> Instagram: original serialized fiction -> episode payoff and confirmed handoff
+  -> YouTube Short: verified evergreen question -> illustrated demonstration
+  -> documentary: search leads -> retrieved pages -> evidence selection -> script
   -> shot direction + motion preflight -> independent editorial + safety veto
   -> expressive TTS -> blind ASR -> exact normalized speech -> bilingual SRT
-  -> Skia / licensed footage -> measured cuts, score, effects -> FFmpeg master
+  -> 3D scene blocking and rendering -> measured cuts, score, effects -> FFmpeg master
   -> decode, levels, geometry, sync -> full AV review -> visual SEO + audit
   -> persistent manifest -> recheck exact files -> receipt-protected delivery
   -> platform IDs -> optional seven-day feedback -> future creative prompts
 ```
 
+## Release calendar
+
+The first local studio claim anchors a repeating four-day IST calendar in the
+delivery journal. The two short-form films share a day, not a script. Day 2
+is reserved for long form, day 4 for rest. With all formats enabled a normal
+28 days has 14 Reels, 14 Shorts and 7 documentaries. Disabling a format
+doesn't move the others into its slot. Long-only trials begin on a long day.
+Existing journals use their last scheduled bundle to establish the anchor.
+Missed dates aren't backfilled. A pending bundle keeps priority and can block
+later slots until its next matching day; never substitute an unreviewed film.
+15:30 is the production start window, not a guaranteed upload minute.
+
+## Learning between productions
+
+The local writer reads the last ten distinct first-draft reviews for the
+same format from previous cycle directories in `work/`. A problem must occur
+at least twice to produce a reminder. Only fixed editing advice enters the
+prompt, never raw reviewer instructions. Approved drafts count toward the
+window so old issues age out. Removing old checkpoints removes those lessons.
+These are editorial observations, not audience results or factual sources.
+
+With live insights enabled, the daily job checks for completed seven-day
+windows. Compare only the same platform, format and category with at least
+four distinct publications. For Reels, divide average watch time by runtime
+before comparing different lengths. This ratio can exceed 100% with replays;
+it is not the percentage of viewers who finished. Treat changes as ideas to
+test, not proof of what caused them. No automatic model retraining or changes
+to approval thresholds occur. New factual claims still require fresh evidence.
+
+The live insights job writes `audience-patterns.json` next to `feedback.json`.
+It compares opening lines (why, how, what-if, other question or statement)
+within the latest 30 eligible releases for each platform, format and category.
+Require at least 100 views (YouTube) or accounts reached (Instagram) per item,
+three distinct examples and three alternative openings. An experiment needs
+at least 10% higher median exposure and shares per thousand, at least one
+share per thousand, and no decline in median relative watch time. These are
+exploration heuristics, not significance tests. Matching pitch styles can
+break ranking ties but cannot override quality, evidence or novelty checks.
+The report also shows likes and, when available, saves or subscriber gains.
+
+## Discovery and qualification
+
+Long-form local narration now separates questions and reveals from nearby
+explanations at scene boundaries. The line controls delivery, not the approved
+transcript. Parler uses an acoustic description; the Maya sandbox uses
+punctuation only. The reading and the final mix still need blind verification.
+
+For the private canal comparison, the alternative is `mlx-community/svara-tts-v1-4bit`
+at revision `d84be02bd6e3688262c84941f14d5b1d24a2c362` in `temp/svara-local`
+with `mlx-lm==0.32.2` and the pinned 24 kHz SNAC snapshot (`snac==1.2.1`).
+This is a local audition, not an approved studio voice. With the existing
+Apple Silicon audition environments, an empty `temp/canal-session` and a
+fresh output name, the build sequence is:
+
+```bash
+source .venv/bin/activate
+export HF_HUB_OFFLINE=1
+PYTHONPATH="$PWD/temp/svara-lib" temp/maya-env/bin/python svara_audition.py full Female
+temp/indic-speak-env/bin/python svara_audition.py decode
+temp/studio-mlx-asr/bin/python svara_audition.py listen
+python canal_film.py narrated
+temp/studio-mlx-asr/bin/python canal_audit.py listen narrated
+python canal_audit.py audit narrated
+```
+
+For an alternate performance, append chapter-shot pairs (zero-based, e.g.
+`2-8 5-7`) to the first generation command, then decode and listen again
+before rendering. Similarity ranks private readings only; it cannot approve
+an export. The renderer refuses to replace a previous film.
+
+Discovery rotates Tamil autocomplete prompts, India search leads and optionally
+up to three public YouTube channel feeds (`STUDIO_CREATOR_CHANNELS`, comma-separated
+UC IDs). Feed titles must be at most 30 days old. These leads are not audience
+metrics. Only verified factual productions contribute cited notes with their
+source URLs to `content_history` in the existing delivery journal. Old notes
+can inspire related questions; writers must obtain evidence again.
+
+Run `python voice_check.py` in a configured local studio to compare both
+speakers against three Tamil diagnostic lines each. This consumes local route
+budget and writes no media. It tests transcription agreement, not naturalness
+or licensing. A match never overrides final speech or audiovisual review.
+
+Run `python account_check.py` to check read access without an upload.
+Set `YOUTUBE_CHANNEL_ID` to the intended channel ID (also a repository
+variable for scheduled delivery). The studio checks all outstanding
+destinations before sending any files. Read access does not prove write
+permission. Never include tokens in reports.
+
 ## Repository audit and migration boundary
 
 | Area | Legacy coupling | Studio decision |
 |---|---|---|
-| `gemini_engine`, `instagram_story_engine` | SDK client, topic and season prompts, grounded search, reference selection, chapter writing, shot queries, metadata | Reuse business logic; early local dispatch, no Google Search or SDK client. Factual Shorts ask for a new subject, then a question supported by retrieved passages. Exclude breaking-news claims without current evidence. |
-| `first_season`, `pilot_handoff`, `pilot_motion`, `automation_runner`, `vertical_motion` | Fixed initial season, pilot asset and optional reviewed camera directions | Fresh local state creates a generative season. No import of past pending copies. Preserve old readers, fixture artwork, offline auditions and tests. Both Actions workflows omit pilot inputs. |
+| `gemini_engine`, `instagram_story_engine` | SDK client, topic and season prompts, grounded search, reference selection, chapter writing, shot queries, metadata | Local dispatch. Shorts require cited research and a second host. Recent India searches can inform discovery, not verify events. |
+| `first_season`, `pilot_handoff`, `pilot_motion`, `automation_runner`, `vertical_motion` | Fixed initial season, pilot asset and optional reviewed camera directions | Keep private fixtures outside the scheduled path. Use the studio's own series cursor, not legacy inventory. |
 | `fact_short`, `generate_once`, `screenplay_engine`, `editorial_review` | Direct and indirect creative model calls, scorecard, revision budget | Independent selection and review routes. Up to two copy revisions for verticals, one for long. Distinct chapters, footage and measured runtime for long form, not a montage of Shorts. |
 | `natural_speech`, `tts_engine`, `caption_engine`, `speech_verification` | Gemini interactions, audio parts, fallback voices, Lite captioning | Local fixed speaker mapping, lossless speech cache, local recognition, word/timing validation, translation only after alignment. Legacy casting names are stable slot labels, not Google voices. No Edge/cloud fallback. |
-| `visual_engine`, `illustration`, `instagram_reel_engine`, `video_engine`, `animation/` | Directed drawing language, stock provenance, pilot-specific rigs, scoring | Preserve procedural scenes, preflight motion and audio-driven cuts. Repair invalid individual motion objects before approval. Optional chapter dip, timed reveal pause and existing speech ducking. Stock motion needed for long films. No new paid image service or universal 3D generator. |
+| `cinematic`, `illustration`, `instagram_reel_engine`, `video_engine`, `animation/` | Motion preflight, 3D sets, camera moves, scoring | Render the approved action after speech alignment. Check the finished geometry, depth, shadows and acting in both sandbox slots. The set library is limited, not a universal 3D generator. |
 | `render_review`, `seo_package`, `seo_performance` | Gemini Files uploads, audio/video, reference portraits, JPEG inputs and review | Local full-file AV worker; separate visual copy and review models; measured feedback only. Dedicated content moderation is new, not a legacy Gemini moderation API. |
 | `free_tier`, `quota_limits`, `production_budget`, `model_routing`, `campaign`, `recovery_check`, `editorial_benchmark`, `scripts/quota_observation.py` | Google project/key fingerprints, Flash/Lite/TTS reservations, manual proof and route controls | Preserve legacy controls and Supabase references. Independent SQLite admission and content-addressed files for the local worker. Do not import old approvals. |
 | `daily_delivery`, `daily_cycle`, `publish_prepared`, uploaders, `short_inventory` | Some legacy publication paths require Gemini configuration or promotion proof even after rendering | Reuse exact-file gates, episode handoff, platform receipt journal and scheduling. YouTube's Google OAuth client is not generative AI. Old inventory is not an implicit input. |
@@ -58,6 +147,65 @@ recording, source, service terms or generated footage.
 | [Indic Parler](https://huggingface.co/ai4bharat/indic-parler-tts) | Local speech, no provider quota; limited by speech length, hardware and tokenizer. | Selected reference engine for Tamil, English, named speakers and expressive narration. Test code switching, naturalness and speaker consistency. Confirm rights before monetization. Also audition Indic-Speak. Piper is light but needs a suitable licensed Tamil voice; Coqui implementations and XTTS checkpoints have distinct language and licensing constraints. No silent voice downgrade. |
 | [faster-whisper](https://github.com/SYSTRAN/faster-whisper), [Qwen2.5 Omni](https://huggingface.co/Qwen/Qwen2.5-Omni-7B) | Offline ASR and AV, no external quotas. AV context checked against the actual model configuration. No tools needed. | Test large multilingual ASR against Tamil negations, names and numbers. Omni is a candidate, not a certified Tamil editor. Media preprocessing samples video; it cannot establish every frame is sound. Oversize films must be withheld, not silently shortened. |
 
+## Illustrated genres
+
+The village illustration benchmark is `videos/pot-study/paatti.mp4`, a private
+style reference, not release approval. The motion renderer shares the clay
+vessel, cross-section and tomato art with that study. Named `paddy` and
+`oil_lamp` props and `courtyard_dusk` extend the same scene language. Camera
+motion and flame flicker do not count as subject action.
+
+New Instagram seasons prefer Horror and Comedy in turn, based on verified
+history. Active seasons keep their established genre and handoff. Educational
+Shorts prefer Agriculture, with other researchable subjects as fallbacks;
+fiction is not a substitute for failed research. Preferences apply only to
+novel, usable pitches and never override evidence, review or release gates.
+
+## Audience decisions
+
+Reviewers return 1–10 scores, not a self-declared pass. Hook, storytelling,
+originality and retention carry 15 points each; spoken language and visual
+potential 10 each; emotional value and ending 5 each. Those maxima total 90.
+`quality_report.total_score` is `100 * raw_score / 90`, compared before rounding.
+90+ is excellent, 85+ very good, 80+ revise, below 80 retire this candidate.
+The independent 8.5/10 floor on all 13 editorial criteria still applies.
+Facts, required fixes, scene-by-scene direction, moderation and completed media
+are vetoes. No score predicts observed watch time.
+
+Local draft decisions live in `STUDIO_STAGE_DIR/<draft-id>.quality.json`.
+`editorial_review.quality_report` (documentary: `quality_report`) records the
+script verdict, points, revision history and shot findings. `pending_media` is
+not permission to publish. See the hash-bound `<role>.review.json` for the
+actual export review and the verified content-history row for the cycle ID.
+The director only reviews the plan; it never certifies the encoded animation.
+Failed attempts are not publications. A rejected local Short can move through
+the remaining ranked ideas (at most three total); an episode has at most one
+alternate staging, preserving published canon. A local documentary gets one
+replacement after editorial rejection. Quota or provider holds do not authorize
+a replacement. Existing per-provider budgets still apply to each review.
+
+## Apple Silicon speech sandbox
+
+For private trials only, `DRY_RUN=true` allows the following two optional
+media routes. These do not replace the Linux worker defaults or qualify a
+commercial voice. Both require local files under `STUDIO_MODELS` and separate
+Python 3.12 workers. Keep the normal policy's per-model quota limits.
+
+- `speech: ["maya-tamil-8bit"]`, `voices: {"Sulafat":"Jahnavi","Charon":"Vasant"}`.
+  Use `STUDIO_SPEECH_PYTHON` with `mlx-audio==0.6.13`, `mlx==0.33.0` and
+  `pydub==0.25.1`. Model digest
+  `22a0b2b34617cb09fe95d6fb5cbeed55269845a35eb5a6692230ea08dfa1c99f`.
+  `maya_audition.py` pins the revision, tokenizer and local Mimi codec;
+  put `maya-mimi.safetensors` next to the model directory. The worker reads
+  approved punctuation, not prose acting instructions. A retake uses a
+  different seed, not time stretching or pitch shifting.
+- `asr: ["ta-audition-asr"]`. Use `STUDIO_ASR_PYTHON` with `mlx-whisper==0.4.3`,
+  `mlx==0.33.0`, `numba==0.61.2`. The pinned four-bit `weights.npz` digest
+  is `862bbc832b05f3f4ec19dd632b701d61a6d3f5c7906360a10d72a79870642a80`.
+  The worker receives audio without the intended words. Word timings and
+  normalized speech must agree before translation. A second rejected take
+  blocks the cycle. Restarting does not clear the rejection.
+
 ## One-time installation
 
 1. Use one dedicated, restricted Linux Actions runner labelled `tamil-studio`.
@@ -68,7 +216,7 @@ recording, source, service terms or generated footage.
    exclusive access and backups. The marker prevents accidental runner reset.
    No automatic import from the old `automation-state` branch: reconcile active
    uploads, series and unsent inventory before cutover.
-2. Install FFmpeg/ffprobe, Tamil Noto fonts, Skia system dependencies, Python
+2. Install Node 22 with npm, Chromium system libraries, FFmpeg/ffprobe, Tamil Noto fonts, Skia system dependencies, Python
    3.12 and Ollama. Use `python3 -m venv .venv`, `source .venv/bin/activate`,
    `pip install -r requirements-studio.txt`. Keep the runner's actual venv
    outside the checkout. Run Ollama on loopback port 11434 with cloud disabled.
@@ -116,9 +264,9 @@ recording, source, service terms or generated footage.
 }
 ```
 
-5. For long form provide `PEXELS_API_KEY` or `PIXABAY_API_KEY` as a secret
-   on an unbilled account, or a licensed local footage library. Enable
-   `STUDIO_LONG=true` for alternating bundles. A daily slot is 15:30 IST;
+5. For local rendering run `npm ci --prefix animation --ignore-scripts`
+   and `animation/node_modules/.bin/playwright install chromium`. Enable
+   `STUDIO_LONG=true` for the four-day calendar. The daily check is 15:30 IST;
    Actions is not a real-time scheduler. Recovery checks at :17 and :47
    resume existing work only. Manual dispatch is sandbox only, subject to
    the slot time. Sandbox and live state are separate; sandbox is not a
@@ -164,7 +312,42 @@ Even a clean screen never changes the model policy. Qwen3 32B (Ollama ID
 substituted boreholes for wells. A Tamil-language follow-up preserved the
 wells but dropped uncertainty. Neither attempt qualifies it for production.
 
-Local factual Shorts and documentaries also require an editor check for each
+### Private two-voice study
+
+`tea_dialogue.py` is a fixed original 15-turn performance fixture, not
+writer output. In a Python 3.12 environment with NumPy, pydub and ONNX
+Runtime, provision `tiny_voice.provision(Path("temp/short-tiny-voices"))`
+and run `python tea_dialogue.py`. Then in the studio environment use
+`DRY_RUN=true STUDIO_MODE=local python tea_preview.py --name tea-study-01`.
+Use a new folder name for each render. The study is marked as a preview;
+its captions are script-derived, not an ASR receipt. It cannot promote
+either narrator or authorize publication. Retain the voice attribution
+in `technical.json` with the film. The Indic Tiny performance in this study
+was rejected for robotic delivery. Keep it as a negative example, not a voice
+fallback, even if transcription or mastering subsequently improves.
+
+For a dry comparison on Apple Silicon, use an isolated Python 3.12 environment
+with `mlx-audio==0.6.13` and `pydub`. Place the MLX conversion
+`aruntemme/maya2-native-mlx-8bit` at revision
+`ee18411e5f4f69dcd526b66d2b18dbb8e2f21c8e` in `temp/maya-tamil-8bit`.
+Use `tokenizer-e351c8d8-checkpoint125.safetensors` from
+`kyutai/moshiko-pytorch-bf16` revision `2bfc9ae6e89079a5cc7ed2a68436010d91a3d289`
+as `temp/maya-mimi.safetensors`.
+Run `HF_HUB_OFFLINE=1 python maya_audition.py videos/voice-comparison`.
+This uses built-in voices only. It groups consecutive lines into conversational
+turns and preserves raw takes alongside a level-matched WAV. Never use these
+recordings as production approvals. A transcription match does not certify
+naturalness.
+
+The studio renderer can independently use `tea_stall`, `shopkeeper` and
+`night_spirit`. Dialogue layers react to speaker identity and amplitude,
+not phoneme timing. Actor reuse alone does not qualify as a prop callback.
+Final audio must stay at or below -1 dBTP in stereo and in both simulated
+mono playback paths. The mono simulations are not listening tests.
+
+### Factual review
+
+Local factual Reels and documentaries also require an editor check for each
 scene before moderation. The check uses numbered retrieved notes and the
 scene's evidence IDs, when present. Missing rows or invalid references fail
 closed. Unsupported statements and quantities absent from the cited notes

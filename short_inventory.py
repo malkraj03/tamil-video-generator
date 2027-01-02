@@ -298,10 +298,13 @@ def publish_one(journal, dest, folder):
             yt = delivery.YouTubeUploader()
             if not yt.youtube:
                 raise RuntimeError("YouTube authentication unavailable")
-            _publish_once(delivery.JOURNAL, receipts, dest, path,
+            video_id = _publish_once(delivery.JOURNAL, receipts, dest, path,
                           lambda: yt.upload_video(str(path), item["title"], item["description"], item["tags"],
                                                   category_id=item["category_id"], privacy_status="public"),
                           persist=lambda *_: save(delivery.JOURNAL, journal))
+            if item.get("thumbnail_sha256"):
+                receipts[dest]["thumbnail_set"] = bool(yt.set_thumbnail(video_id, str(folder / "short.cover.jpg")))
+                save(delivery.JOURNAL, journal)
     journal.setdefault("publication_log", {}).setdefault(journal["last_daily_slot"], {})[dest] = receipts[dest]
     c = journal["cycle"]
     c.setdefault("receipts", {})[dest] = receipts[dest]

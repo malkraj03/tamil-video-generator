@@ -46,6 +46,9 @@ def approved_hash(plan, role):
     fingerprint = _fingerprint(BUNDLE / f"{role}.mp4")
     if fingerprint != plan[role]["sha256"]:
         raise ValueError("Release file hash mismatch")
+    if role == "short" and "thumbnail_sha256" in plan[role]:
+        if _fingerprint(BUNDLE / "short.cover.jpg") != plan[role]["thumbnail_sha256"]:
+            raise ValueError("Short cover changed after preparation")
     if "sidecars" in plan[role]:
         expected = plan[role]["sidecars"]
         if expected != release_sidecars(role):
@@ -99,18 +102,23 @@ def pack(path, role, title, description, keywords=(), production=None, journal=N
     if production is not None:
         shutil.copyfile(path.with_suffix(".ta.srt"), spoken)
         if role == "short":
-            video_covers(path, production["thumbnail_text"], BUNDLE / "short-cover.jpg", "TAMIL FACTS")
+            label = "ORIGINAL FICTION" if production.get("profile") else "TAMIL FACTS"
+            cover = BUNDLE / "short.cover.jpg"
+            video_covers(path, production["thumbnail_text"], cover, label)
+            extras["thumbnail_sha256"] = _fingerprint(cover)
     if role == "vertical":
         label = "SIDE B   /   TAKE 17" if extras.get("premiere") else (
             f"STORY   /   PART {extras['part_number']}" if extras.get("series_id") else "TAMIL FACTS")
         headline = "இது யார் குரல்?" if extras.get("premiere") else title.split("|")[0].strip()
+        if production and production.get("thumbnail_text") and not extras.get("premiere"):
+            headline = production["thumbnail_text"]
         cover = BUNDLE / "vertical-cover.jpg"
         candidate = BUNDLE / "vertical-poster.mp4"
         window = RouteWindow("cover", ["designed", "motion_frame"])
         try:
             extras["cover_offset_ms"] = 2000
             if window.routes[0] == "designed":
-                video_covers(path, headline, cover, label, 13 if extras.get("premiere") else 2)
+                video_covers(path, headline, cover, label, 13 if extras.get("premiere") else None)
                 offset = attach_cover(path, cover, candidate)
                 if extras.get("series_id"):
                     _check_vertical(candidate, config.INSTAGRAM_REEL_MIN_SECS, config.INSTAGRAM_REEL_MAX_SECS)
@@ -135,7 +143,7 @@ def pack(path, role, title, description, keywords=(), production=None, journal=N
             master, role, production, spoken, portraits=portraits), model=budget.CREATIVE)
         (BUNDLE / f"{role}.review.json").write_text(json.dumps(report, ensure_ascii=False), encoding="utf-8")
         history = journal.get("seo_openings", {}).get(role, []) + journal.get("queued_openings", {}).get(role, [])
-        package = campaign.stage("seo", [review_input, report, history], lambda: make_package(
+        package = campaign.stage("seo", [review_input, report, history, extras.get("thumbnail_sha256")], lambda: make_package(
             master, role, production, report, spoken, previous=history), model=budget.STRUCTURED)
         destination = BUNDLE / f"{role}.seo.json"
         destination.write_text(json.dumps(package, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -149,7 +157,8 @@ def pack(path, role, title, description, keywords=(), production=None, journal=N
 
 
 def story(draft_file=None, journal=None):
-    result = run_instagram_pipeline(skip_upload=True, draft_file=draft_file)
+    options = {"studio_journal": journal} if os.getenv("STUDIO_MODE") == "local" else {}
+    result = run_instagram_pipeline(skip_upload=True, draft_file=draft_file, **options)
     if not result.get("success"):
         if result.get("rejected"):
             raise RejectedOutput(result["error"])
@@ -196,8 +205,8 @@ def _brand_assets(plan, needed):
                 return [BUNDLE/sheet, *(BUNDLE/f"{role}.{suffix}" for suffix in
                                         ("mp4", "en.srt", "ta.srt", "review.json", "seo.json"))]
 
-            plan[role] = campaign.stage("approved_master", [plan["day"], role, bool(os.getenv("TAMIL_ASR_MODEL_DIR"))],
-                                        produce, masters)
+            master_key = [config.PICTURE_VERSION, plan["day"], role, bool(os.getenv("TAMIL_ASR_MODEL_DIR"))]
+            plan[role] = campaign.stage("approved_master", master_key, produce, masters)
             if campaign.active():
                 approved_hash(plan, role)
         except Exception as exc:
@@ -285,7 +294,7 @@ def add_long(plan, resolution):
         return [master, master.with_suffix(".ta.srt"), master.with_suffix(".en.srt"), Path(manifest["thumbnail_path"])]
 
     if os.getenv("STUDIO_MODE") == "local":
-        manifest = campaign.stage("documentary_master", [resolution, plan["cycle_id"]],
+        manifest = campaign.stage("documentary_master", [config.PICTURE_VERSION, resolution, plan["cycle_id"]],
                                   render_documentary, documentary_files)
     else:
         manifest = render_documentary()
@@ -568,8 +577,9 @@ def deliver(plan, journal, artifact, run_id, destinations, *, freeze_only=False)
                                             category_id=item.get("category_id", "27"),
                                             privacy_status="public"),
                     persist=lambda *_: save(JOURNAL, journal))
-                if channel == "youtube":
-                    receipts[channel]["thumbnail_set"] = bool(yt.set_thumbnail(video_id, str(BUNDLE / "thumbnail.jpg")))
+                if channel == "youtube" or (role == "short" and item.get("thumbnail_sha256")):
+                    poster = "thumbnail.jpg" if channel == "youtube" else "short.cover.jpg"
+                    receipts[channel]["thumbnail_set"] = bool(yt.set_thumbnail(video_id, str(BUNDLE / poster)))
                     if not receipts[channel]["thumbnail_set"]:
                         LOG.warning("Video uploaded but YouTube did not accept the custom thumbnail")
                     save(JOURNAL, journal)

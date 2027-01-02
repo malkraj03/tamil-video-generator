@@ -4,7 +4,7 @@ Instagram reel renderer for serialized story episodes.
 Creates a 1080x1920 vertical reel with:
 - expressive Tamil-English narration
 - verified moving footage for every scene
-- bold subtitle overlays for retention
+- independent Tamil and English subtitle tracks
 - complete narration timed to the destination's duration window
 """
 
@@ -18,12 +18,14 @@ from typing import Dict, List, Optional
 from moviepy.editor import AudioFileClip, CompositeAudioClip, concatenate_videoclips
 
 import campaign
+import cinematic
 import first_season
 import pilot_motion
 import studio_ai
 import science_motion
 import vertical_motion
-from config import (DELIVERY_VIDEO_PARAMS, INSTAGRAM_REEL_MAX_SECS, INSTAGRAM_REEL_MIN_SECS,
+from audience_quality import require_report
+from config import (DELIVERY_VIDEO_PARAMS, PICTURE_VERSION, INSTAGRAM_REEL_MAX_SECS, INSTAGRAM_REEL_MIN_SECS,
                     SHORT_MIN_SECS, SHORT_MAX_SECS, VIDEO_DIR, TEMP_DIR)
 from shorts_engine import SHORT_HEIGHT, SHORT_WIDTH, _THEMES, _vertical_narration_clip
 from video_engine import dialogue_mix, _infer_music_mood, score_cues, sound_accents
@@ -58,6 +60,8 @@ def _episode_to_tts_scenes(episode: Dict) -> List[Dict]:
         scenes.append({
             "section": sc.get("overlay_text") or episode.get("part_title", "Episode"),
             "reply": bool(second and sc.get("speaker") == second),
+            "emotion": sc.get("emotion", ""),
+            "beat": sc.get("beat"),
             "narration": narration,
             "sentences": _split_sentences(narration),
         })
@@ -74,7 +78,7 @@ def render_instagram_reel(episode: Dict, run_id: str, *, purpose="story") -> Opt
             raise ValueError("No rendered media")
         return episode
 
-    restored = campaign.stage("render", [purpose, episode, os.getenv("TAMIL_ASR_MODEL_DIR", "") != ""],
+    restored = campaign.stage("render", [PICTURE_VERSION, purpose, episode, os.getenv("TAMIL_ASR_MODEL_DIR", "") != ""],
         render, lambda _: [master, master.with_suffix(".ta.srt"), master.with_suffix(".en.srt")])
     episode.update(restored)
     return master
@@ -86,9 +90,17 @@ def _render(episode, run_id, purpose):
     Returns the local path to the mp4, or None if the episode is too short.
     """
     scenes = _episode_to_tts_scenes(episode)
-    if purpose == "facts":
+    if purpose in ("facts", "explainer", "comedy"):
         for index, scene in enumerate(scenes):
-            scene["section"] = "Hook" if index == 0 else "Explanation"
+            scene["section"] = "Hook" if index == 0 else ("Story" if purpose == "comedy" else "Explanation")
+            if purpose == "comedy":
+                scene["reply"] = episode["scenes"][index]["speaker"] == "visitor"
+            else:
+                scene["reply"] = False
+        if purpose == "comedy" and studio_ai.active():
+            voices = studio_ai.policy()["voices"]
+            if voices["Charon"].strip().casefold() == voices["Sulafat"].strip().casefold():
+                raise RejectedOutput("Comedy needs two distinct qualified speakers")
     if not scenes:
         logger.warning("Instagram reel render skipped: no scenes")
         return None
@@ -104,11 +116,16 @@ def _render(episode, run_id, purpose):
             record("PILOT_NARRATION", script_id=campaign.digest(lines)[:16],
                    edited_scenes=[i for i, (old, new) in enumerate(zip(original, lines)) if old != new])
 
-    native = (vertical_motion.character_plan(episode) if purpose == "story"
+    require_report(episode.get("editorial_review", {}), episode["scenes"], purpose in ("facts", "explainer"))
+    native = (vertical_motion.character_plan(episode) if purpose in ("story", "comedy")
               else science_motion.lunar_plan(episode))
     plan = vertical_motion.directed_plan(episode["scenes"], native)
     if len(plan) != len(scenes):
         raise RejectedOutput("Illustration and spoken scene counts disagree")
+    blocking = cinematic.plan(episode["scenes"], portrait=True,
+                              explainer=purpose in ("facts", "explainer")) if studio_ai.active() else None
+    if blocking:
+        episode["cinematic_shots"] = blocking
 
     def footage_for(key, generate):
         def acquire():
@@ -127,7 +144,10 @@ def _render(episode, run_id, purpose):
 
     voice = episode.get("casting", {}).get("voice") or os.getenv(
         "INSTAGRAM_GEMINI_TTS_VOICE" if purpose == "story" else "GEMINI_TTS_VOICE", "auto")
-    if purpose == "facts" and campaign.active():
+    if purpose in ("facts", "explainer") and studio_ai.active():
+        voice = studio_ai.explainer_voice()
+        episode["narrator_slot"] = voice
+    elif purpose == "facts" and campaign.active():
         voice = staging_voice("short")
     tts = TTSEngine(voice=os.getenv("INSTAGRAM_TTS_VOICE", "ta-IN-PallaviNeural"),
                     purpose="story" if purpose == "story" else "short",
@@ -142,17 +162,20 @@ def _render(episode, run_id, purpose):
     transcribe_voice(sentence_audios, cache_dir=TEMP_DIR / "caption_cache", repair=tts.repair_chapter)
     combined_audio = tts.combine_audio(sentence_audios, run_id)
     total = sum(sa.clip_duration_s for sa in sentence_audios)
-    min_secs, max_secs = ((INSTAGRAM_REEL_MIN_SECS, INSTAGRAM_REEL_MAX_SECS) if purpose == "story"
+    min_secs, max_secs = ((INSTAGRAM_REEL_MIN_SECS, INSTAGRAM_REEL_MAX_SECS) if purpose in ("story", "explainer")
                           else (SHORT_MIN_SECS, SHORT_MAX_SECS))
     if not min_secs <= total <= max_secs:
         raise ReelDurationError(total)
-    if purpose == "facts" and not 1 <= sentence_audios[0].duration_s <= 2:
+    if purpose != "story" and not 1 <= sentence_audios[0].duration_s <= 2:
         raise HookTimingError(sentence_audios[0].duration_s)
     chapters = [vertical_motion.align(sa, plan) for sa in sentence_audios]
     audio_keys = [(campaign.file_hash(sa.audio_path), sa.gap_after_s) for sa in sentence_audios]
-    key = ["directed-motion", plan, chapters, audio_keys]
-    scene_videos = footage_for(key, lambda: vertical_motion.render(
-        TEMP_DIR / "character-motion" / campaign.digest(key), sentence_audios, chapters))
+    key = ["directed-motion", PICTURE_VERSION, plan, chapters, audio_keys, blocking]
+    if blocking:
+        scene_videos = footage_for(key, lambda: cinematic.render(blocking, sentence_audios, portrait=True))
+    else:
+        scene_videos = footage_for(key, lambda: vertical_motion.render(
+            TEMP_DIR / "character-motion" / campaign.digest(key), sentence_audios, chapters))
     elapsed = 0.0
     for audio in sentence_audios:
         for idx, duration in audio.visual_shots:
@@ -169,14 +192,14 @@ def _render(episode, run_id, purpose):
     clips = []
     identity = episode.get("series_id") or episode.get("category") or episode["part_title"]
     theme = _THEMES[int(hashlib.sha256(identity.encode()).hexdigest(), 16) % len(_THEMES)]
-    if purpose == "story":
-        theme = dict(theme, accent=(250, 182, 87), label="ORIGINAL FICTION")
-    elif purpose == "facts":
-        theme = dict(theme, label="ILLUSTRATION / NOT TO SCALE")
+    if purpose in ("story", "comedy"):
+        theme = dict(theme, accent=(250, 182, 87), label="கற்பனைக் கதை")
+    elif purpose in ("facts", "explainer"):
+        theme = dict(theme, accent=(96, 232, 212), label="விளக்கப் படம் / அளவுப்படி அல்ல")
     for sa in sentence_audios:
         clip = _vertical_narration_clip(
             scene_videos, sa, theme, SHORT_WIDTH, SHORT_HEIGHT,
-            scenes=episode["scenes"] if purpose == "facts" else None, opening=episode.get("thumbnail_text"),
+            scenes=episode["scenes"] if purpose in ("facts", "explainer") else None,
             synchronized=range(len(plan)))
         if studio_ai.active() and clips:
             previous = episode["scenes"][sa.scene_idx - 1]
@@ -195,12 +218,14 @@ def _render(episode, run_id, purpose):
     if purpose != "story" and mood == "cinematic":
         mood = "playful"
     cues = score_cues(sentence_audios, episode["scenes"], mood)
-    if purpose == "story" and len(cues) == 1:
+    if purpose == "story" and len(cues) == 1 and cues[0][1] != "silence":
         duration, color = cues[0]
         ending = sentence_audios[-1].visual_shots[-1][1]
-        cues = [(duration - ending, color), (ending, "silence" if color != "silence" else mood)]
+        if duration > ending:
+            cues = [(duration - ending, color), (ending, "silence")]
     mix = dialogue_mix(combined_audio, video.duration, mood, run_id, cues,
-                       sound_accents(sentence_audios, episode["scenes"]))
+                       sound_accents(sentence_audios, episode["scenes"]),
+                       "instagram" if purpose in ("story","explainer") else "shorts")
     narration = AudioFileClip(str(mix))
     video = video.set_audio(CompositeAudioClip([narration]).set_duration(video.duration))
 

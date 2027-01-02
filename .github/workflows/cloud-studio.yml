@@ -34,6 +34,7 @@ jobs:
       CLOUD_MODEL_SET: ${{ vars.CLOUD_MODEL_SET }}
       STUDIO_VOLUME_ID: ${{ vars.STUDIO_VOLUME_ID }}
       STUDIO_POLICY: ${{ vars.STUDIO_POLICY }}
+      STUDIO_CREATOR_CHANNELS: ${{ vars.STUDIO_CREATOR_CHANNELS }}
       STUDIO_SANDBOX_SLOT: ${{ inputs.slot || vars.STUDIO_SANDBOX_SLOT }}
       STUDIO_LONG: ${{ vars.STUDIO_LONG }}
       CLOUD_PUBLISH: ${{ vars.CLOUD_PUBLISH }}
@@ -58,6 +59,16 @@ jobs:
       - name: Attach persistent state and read-only models
         id: pod
         run: python cloud_studio.py start
+      - name: Refresh seven-day audience measurements
+        if: github.event_name == 'schedule' && env.CLOUD_RECOVERY != 'true' && env.CLOUD_PUBLISH == 'true' && vars.STUDIO_INSIGHTS == 'true'
+        continue-on-error: true
+        env:
+          STUDIO_INSIGHTS: 'true'
+          STUDIO_ANALYTICS_REFRESH_TOKEN: ${{ secrets.STUDIO_ANALYTICS_REFRESH_TOKEN }}
+          STUDIO_INSTAGRAM_INSIGHTS_TOKEN: ${{ secrets.STUDIO_INSTAGRAM_INSIGHTS_TOKEN }}
+          YOUTUBE_CLIENT_ID: ${{ secrets.YOUTUBE_CLIENT_ID }}
+          YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
+        run: python cloud_studio.py feedback
       - name: Generate and verify in the cloud
         id: build
         env:
@@ -93,6 +104,7 @@ jobs:
         if: github.event_name == 'schedule' && env.CLOUD_PUBLISH == 'true' && steps.build.outputs.manifest != ''
         env:
           STUDIO_MANIFEST: ${{ steps.build.outputs.manifest }}
+          YOUTUBE_CHANNEL_ID: ${{ vars.YOUTUBE_CHANNEL_ID }}
           YOUTUBE_CLIENT_ID: ${{ secrets.YOUTUBE_CLIENT_ID }}
           YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
           YOUTUBE_REFRESH_TOKEN: ${{ secrets.YOUTUBE_REFRESH_TOKEN }}

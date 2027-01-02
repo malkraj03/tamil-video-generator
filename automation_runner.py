@@ -21,10 +21,12 @@ import pilot_handoff
 import campaign
 import first_season
 import studio_ai
+import content_strategy as strategy
 from production_budget import CREATIVE, VOICE
 from daily_cycle import enabled_formats
 from generate_once import run_pipeline
 from editorial_review import review_vertical
+from audience_quality import CandidateRejected
 from instagram_reel_engine import render_instagram_reel, ReelDurationError
 from instagram_story_engine import InstagramStoryEngine, _check_directed_episode, _check_episode
 from instagram_uploader import InstagramUploader
@@ -62,7 +64,7 @@ def _story_script(engine, state):
     return episode
 
 
-def run_instagram_pipeline(skip_upload: bool = False, *, draft_file=None) -> dict:
+def run_instagram_pipeline(skip_upload: bool = False, *, draft_file=None, studio_journal=None) -> dict:
     result = {
         "success": False,
         "series_id": None,
@@ -77,6 +79,15 @@ def run_instagram_pipeline(skip_upload: bool = False, *, draft_file=None) -> dic
         engine = InstagramStoryEngine()
         if draft_file:
             engine.state_file = draft_file
+        if studio_journal is not None:
+            active = engine.load_state()
+            if active and not engine.remaining_parts(active):
+                active = None
+            ideas = strategy.discover("vertical", studio_journal, active)
+            engine.direction = ideas[0]
+            engine.studio_journal = studio_journal
+        existing_series = (campaign.stage("existing_series", studio_journal["cycle"]["cycle_id"],
+                                          lambda: bool(active)) if studio_journal is not None else False)
         state = campaign.stage("story_bible", {}, engine.ensure_active_series, model=CREATIVE)
         episode = _story_script(engine, state)
         if campaign.active():
@@ -95,26 +106,62 @@ def run_instagram_pipeline(skip_upload: bool = False, *, draft_file=None) -> dic
             if not studio_ai.active():
                 candidate = pilot_motion.direct(candidate, directions)
             validate = _check_directed_episode if candidate.get("continuity_state") else _check_episode
+            def check(s):
+                validate(json.dumps(s), candidate["part_number"])
+                if studio_journal is not None:
+                    strategy.check_episode(s, state)
+                    strategy.check_copy(s, studio_journal, engine.direction)
+
             approved = review_vertical(engine, candidate, {"series_bible": state.get("series_bible"),
                 "finale": candidate["part_number"] == len(state["parts"]),
                 "previous": state.get("continuity_state"), "outline": candidate.get("outline"),
                 "season_number": state.get("season_number", 1),
-                "handoff": candidate.get("continuity_state")},
-                lambda s: validate(json.dumps(s), candidate["part_number"]), factual=False)
+                "handoff": candidate.get("continuity_state"), "direction": getattr(engine, "direction", None),
+                "recent": strategy.recent(studio_journal) if studio_journal is not None else []},
+                check, factual=False)
             if pilot_motion.matches(candidate) and not pilot_motion.matches(approved):
                 raise ValueError("Revised pilot no longer matches directed motion; review the shot plan")
             approved["finale"] = candidate["part_number"] == len(state["parts"])
+            if studio_journal is not None:
+                approved["creative_direction"] = engine.direction
+                approved["theme"] = state["theme"]
+                approved["category"] = state["theme"]
             state["pending_episode"] = approved
             engine.save_state(state)
             return approved
         stage = "episode editorial review"
         review_inputs = [episode, directions] if directions else episode
-        episode = campaign.stage("editorial", review_inputs, lambda: review(episode), model=CREATIVE)
+        try:
+            episode = campaign.stage("editorial", review_inputs, lambda: review(episode), model=CREATIVE)
+        except CandidateRejected:
+            if studio_journal is None or len(ideas) < 2:
+                raise
+            # Retry one alternate staging, never skip a published episode or reset its cast.
+            engine.direction = ideas[1]
+            if existing_series:
+                state = dict(state)
+                state.pop("pending_episode", None)
+            else:
+                def replacement():
+                    engine.prior_hooks = state.get("season_history", [])
+                    outline = engine.generate_series_outline()
+                    if outline["one_line_hook"].casefold() in {h.casefold() for h in engine.prior_hooks}:
+                        raise CandidateRejected("Repeated replacement series")
+                    return dict(outline, season_history=engine.prior_hooks, season_number=state["season_number"])
+                state = campaign.stage("replacement_bible", engine.direction, replacement, model=CREATIVE)
+            episode = campaign.stage("replacement_episode", [state, engine.direction],
+                                     lambda: engine.expand_next_part(state), model=CREATIVE)
+            episode = campaign.stage("editorial", [engine.direction, episode], lambda: review(episode), model=CREATIVE)
+        if studio_journal is not None:
+            strategy.check_episode(episode, state)
+            strategy.check_copy(episode, studio_journal, engine.direction)
+            episode["FINAL_APPROVED_SCENE_PLAN"] = episode["scenes"]
         if campaign.active() or studio_ai.active():
             state["pending_episode"] = episode
             state["casting"] = episode["casting"]
             engine.save_state(state)
-        run_id = datetime.now().strftime("ig_%Y%m%d_%H%M%S")
+        run_id = ("ig_" + campaign.digest(studio_journal["cycle"]["cycle_id"])[:20] if studio_journal is not None
+                  else datetime.now().strftime("ig_%Y%m%d_%H%M%S"))
         try:
             stage = "narration, captions or rendering"
             reel_path = render_instagram_reel(episode, run_id)
@@ -123,6 +170,8 @@ def run_instagram_pipeline(skip_upload: bool = False, *, draft_file=None) -> dic
             duration = exc.duration
             episode = campaign.stage("revised_editorial", [episode, duration],
                 lambda: review(engine.revise_episode_duration(episode, duration)), model=CREATIVE)
+            if studio_journal is not None:
+                episode["FINAL_APPROVED_SCENE_PLAN"] = episode["scenes"]
             if campaign.active() or studio_ai.active():
                 state["pending_episode"] = episode
                 engine.save_state(state)

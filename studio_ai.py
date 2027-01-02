@@ -2,6 +2,7 @@
 import base64
 import hashlib
 import json
+import logging
 import os
 import shutil
 import sqlite3
@@ -35,11 +36,26 @@ def file_digest(path):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def cached_stage(name, inputs, operation, paths=None):
-    folder = Path(os.environ["STUDIO_STAGE_DIR"])
+def stage_file(name, inputs):
     key = identity([name, inputs, os.environ["PRODUCTION_FORMAT"], os.environ["GITHUB_SHA"], policy()])
-    target = folder / (key + ".json")
+    return Path(os.environ["STUDIO_STAGE_DIR"]) / (key + ".json")
+
+
+def rejected_take(inputs, *, reject=False, pickup=False):
+    """Remember a failed read before attempting the next one, including across restarts."""
+    if reject:
+        cached_stage("failed_pickup" if pickup else "failed_read", inputs, lambda: True)
+        return
+    if stage_file("failed_pickup", inputs).exists():
+        raise RejectedOutput("Narration and its pronunciation pickup were both rejected")
+    return stage_file("failed_read", inputs).exists()
+
+
+def cached_stage(name, inputs, operation, paths=None):
+    target = stage_file(name, inputs)
+    folder, key = target.parent, target.stem
     if target.exists():
+        logging.info("%s", json.dumps(dict(stage=name, state="restore", key=key[:16])))
         saved = json.loads(target.read_text())
         if identity([key, saved["result"], saved["files"]]) != saved["hash"]:
             raise ValueError("Studio stage integrity mismatch")
@@ -51,6 +67,7 @@ def cached_stage(name, inputs, operation, paths=None):
             Path(path).parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(source, path)
         return saved["result"]
+    logging.info("%s", json.dumps(dict(stage=name, state="start", key=key[:16])))
     result = operation()
     files = []
     for path in paths(result) if paths else []:
@@ -87,6 +104,8 @@ def policy():
         p["cloud_runtime"] = os.environ["STUDIO_RUNTIME_ID"]
     if os.getenv("DRY_RUN") != "true" and p.get("qualified_for_tamil_and_commercial_use") is not True:
         raise ValueError("Studio routes have not been qualified")
+    if p.get("explainer_voice", "Charon") not in ("Charon", "Sulafat"):
+        raise ValueError("Unknown explainer narrator slot")
     for role in TEXT_ROLES + MEDIA_ROLES:
         routes = p[role]
         if not isinstance(routes, list) or not routes:
@@ -99,10 +118,21 @@ def policy():
                 raise ValueError("Invalid studio quota")
     def pins(role):
         return {p["limits"][name]["digest"] for name in p[role]}
+    if "maya-tamil-8bit" in p["speech"]:
+        if (os.getenv("DRY_RUN") != "true" or p.get("voices") != {"Sulafat": "Jahnavi", "Charon": "Vasant"}
+                or p["limits"]["maya-tamil-8bit"]["digest"] != "22a0b2b34617cb09fe95d6fb5cbeed55269845a35eb5a6692230ea08dfa1c99f"):
+            raise ValueError("Maya requires the pinned Jahnavi/Vasant sandbox policy")
+    if "ta-audition-asr" in p["asr"] and (os.getenv("DRY_RUN") != "true" or
+            p["limits"]["ta-audition-asr"]["digest"] != "862bbc832b05f3f4ec19dd632b701d61a6d3f5c7906360a10d72a79870642a80"):
+        raise ValueError("MLX Whisper requires its pinned sandbox policy")
     if (pins("writer") & (pins("editor") | pins("moderation")) or pins("seo") & pins("seo_review")
             or len(p["speech"]) != 1):
         raise ValueError("Require independent reviewers and a fixed narrator")
     return p
+
+
+def explainer_voice():
+    return policy().get("explainer_voice", "Charon")
 
 
 def reserve(model, role, limits, fallback, now):
@@ -233,7 +263,9 @@ def invoke(role, payload, on_attempt=None):
             answer = send(model, dict(payload, role=role), limits)
         except (requests.RequestException, OSError, subprocess.SubprocessError) as exc:
             if isinstance(exc, subprocess.CalledProcessError) and exc.returncode == 42:
-                raise RejectedOutput("Complete media review unavailable; refusing partial approval") from None
+                if role == "av_review":
+                    raise RejectedOutput("Complete media review unavailable; refusing partial approval") from None
+                raise RejectedOutput(f"Invalid {role} take; refusing provider substitution") from None
             response = getattr(exc, "response", None)
             delay = response.headers.get("Retry-After", "") if response is not None else ""
             health(model, False, int(delay) if delay.isdecimal() else 0)
