@@ -41,6 +41,11 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
+      - name: Install Skia libraries for editorial tests
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libgl1 libegl1
+          python -c 'import ctypes; ctypes.CDLL("libEGL.so.1"); ctypes.CDLL("libGL.so.1")'
       - name: Validate scoring and factual safeguards before inference
         run: |
           export STUDIO_HOME="$RUNNER_TEMP/isolated"
